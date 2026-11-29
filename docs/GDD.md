@@ -1,0 +1,198 @@
+# THE GREENLIGHT
+## Game Design Document — v1.0 (working draft)
+
+> Every masterpiece begins with a decision.
+
+**Genre:** Interactive 2D cinema management and business simulation  
+**Platforms:** Desktop and landscape mobile  
+**Initial target:** Windows and Android (proposed)  
+**Game mode:** Offline-first single-player (proposed)  
+**Status:** Pre-development; no gameplay implementation completed.
+
+## 1. Vision and design pillars
+
+The player establishes and manages a film production house in a living global cinema industry. The objective is to create movies, build professional relationships, manage financial risk and establish a lasting cinematic legacy. The game has no mandatory victory condition; the player defines their ambitions.
+
+- **Living world:** Other studios, talent, distributors, exhibitors and streaming companies act independently, using the same underlying gameplay and financial rules as the player.
+- **Creative and commercial freedom:** Produce independent dramas, regional cinema, global blockbusters, franchises or experimental films.
+- **Unpredictable outcomes:** Budget, star power and hype do not guarantee success. Small films may become sleeper blockbusters; expensive films may fail.
+- **Meaningful interaction:** Meetings, counteroffers, news, public announcements, live bookings, awards and decisions are gameplay, not decorative reports.
+- **Collaboration:** No permanently assigned rival studios. Companies may collaborate on one project and compete for audiences or limited screening capacity on another.
+- **Persistent legacy:** Movies, careers, financial results, awards and records remain in the world after release.
+
+## 2. Career creation
+
+Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Database editor is a future option.
+
+New career flow:
+1. Select production-house country and operating currency.
+2. Enter studio name and founder details; select or create a logo.
+3. Choose starting capital (presets or custom amount proposed).
+4. Choose start year, database options and difficulty (proposed; rules pending).
+5. Review setup and generate a seeded fictional world.
+6. Enter studio headquarters and receive initial opportunities.
+
+A studio's country determines its home market, not a restriction on where it can produce or release films. Store monetary amounts in their transaction currencies; reporting currency conversion must not alter historical cash flows.
+
+## 3. Living cinema world
+
+Each new career generates an internally consistent industry with established companies, actors, directors, writers, technicians, distributors, exhibitors, technology partners, OTT platforms, historical films, records, franchises and ongoing projects. Historical generation, new talent, ageing and retirement are proposed extensions of the confirmed autonomous world.
+
+Companies have finances, reputation, capacity, preferences, relationships and independent strategies. They develop scripts, negotiate contracts, produce films, market them, release them, license streaming rights, form partnerships, build franchises and arrange re-releases without player involvement. They may expand or fail. The player can inspect publicly known projects, not confidential budgets or contracts unless disclosed or directly involved.
+
+World generation must respect chronology, ages, debut dates, company founding dates, ownership, filmographies and franchise continuity. A deterministic seed is proposed for reproducibility.
+
+## 4. Calendar and time
+
+Time advances by player-controlled in-game intervals, not real-world elapsed time (proposed). Allow day/week/month advancement and finer release-day intervals. Process intervening events in chronological order; pause for important decisions according to preferences. Routine activities continue automatically as simulation time advances.
+
+Proposed cadence: hourly booking and live release updates; daily project progress and box office; weekly demand and business review; monthly economic and operating accounts; yearly ageing, historical summaries and selected awards. Actual events occur on their scheduled dates rather than being forced into these intervals.
+
+## 5. Economy and financial management
+
+Each market has population, cinema demand, income, inflation, ticket prices, screen capacity, exchange rates, taxes, OTT adoption and technology availability. Markets evolve over time. Studio accounts track cash, committed costs, receivables, liabilities, production spending, marketing and contractual revenues. Separate cash received, accrued earnings, gross revenue and profit. Model local currency settlements and conversion consistently.
+
+Financing, loans, investor agreements and co-productions are proposed options. Co-production contracts distinguish funding contribution, ownership, IP rights, profit shares, creative authority, credits and decision rights. Never assume equal ownership just because two studios contribute equally.
+
+## 6. Talent and careers
+
+Actors, directors, writers and technicians have independent careers and availability. Suggested attributes include acting or craft skill, genre suitability, market-specific popularity, professionalism, ambition, remuneration, creative preferences, reliability, relationships and hidden potential. Talent can accept or reject projects based on story, role, fee, schedule and personal preferences.
+
+Auditions, screen tests and chemistry reports help evaluate candidates without revealing exact hidden outcomes. Contracts may include fees, instalments, profit participation, billing, dates, creative approval and multi-film options. Scheduling conflicts must be respected. Newcomers can become stars; veterans can decline, recover, retire or change professions (proposed). Filmographies and awards update from actual simulated events.
+
+## 7. Movie development and greenlight
+
+Projects originate from studio concepts, writer scripts, director narrations, actor proposals, adaptations, sequels, remakes or commissioned originals. Directors may independently develop a screenplay and approach multiple studios. The player can request a narration, review a script, negotiate terms, request revisions, approve development or decline. A declined project can succeed elsewhere.
+
+Project record: working title, concept, genre, language, intended audience, script status, director, roles, estimated budget, schedule, rights and creative goals. Script quality is uncertain; reports represent estimates, not guaranteed outcomes. Greenlight commits approved funds and moves the project toward pre-production.
+
+## 8. Movie production lifecycle
+
+| Stage | Key decisions and activities | Exit condition |
+|---|---|---|
+| Development | Concept, script drafts, director and lead cast, rights | Approved project |
+| Pre-production | Supporting cast, crew, locations, sets, rehearsals, equipment, permits, scheduling, budget | Essential readiness checks met |
+| Shooting | Scene progress, crew morale, expenses, delays, reshoots, schedule conflicts | Principal photography complete |
+| Post-production | Editing, VFX, dubbing, music, sound, colour, mastering, screening, certification | Release-ready version approved |
+| Marketing & distribution | Trailer, campaign, exhibitors, distributors, release planning | Required release agreements and deliverables ready |
+| Exhibition | Bookings, screenings, reviews, word of mouth, expansion | Run ends or is extended |
+| Streaming & legacy | OTT release, settlements, awards, renewals, re-releases | Catalogue remains available |
+
+Activities may overlap: post-production can begin during shooting, marketing can begin before completion, and distribution/OTT negotiations can occur early. The player manages key creative and financial decisions; routine crew activity is automated. Production incidents may include weather, schedule conflicts, overruns, technical failures and delays. Suspension, cancellation or revival are proposed options.
+
+## 9. Marketing, announcements and showcases
+
+Announce projects, casting, titles, first looks, teasers, songs, trailers and release dates. Choose announcement timing and marketing spending by channel and market. Studios can organize showcases with multiple movie or franchise announcements. Leaks and rumours may precede confirmation. Media and fan reactions affect awareness, anticipation, sentiment, expectations and purchase intent; these are distinct metrics. Excess promotion may cause fatigue (proposed). Trailers can help or harm interest. No campaign guarantees success.
+
+## 10. Distribution and exhibition
+
+**Confirmed direction:** No outright theatrical rights purchases and no state-wise rights selling. Producers retain ownership and collaborate with one or more distribution partners on share-based agreements. State-wise analytics remain available. All autonomous studios have the same opportunities.
+
+Distributors have coverage, exhibitor relationships, finances, marketing capability and reputation. They negotiate exhibition, delivery, release dates, additional shows, local promotion and settlement. Exhibitors operate cinemas, screens and showtimes independently and evaluate expected returns. Multiple partners may cover different networks without buying state rights. Avoid duplicate screen and ticket counting; assign each screening to one accountable agreement or an explicit shared settlement allocation.
+
+**Open decision:** Final revenue-sharing formula. Discussed options include fixed percentages, weekly changes (e.g. 70% first week / 50% second week), performance-linked shares, minimum floors, milestone tiers, peak-demand protection, short renewals, decreasing marginal commissions and mid-run renegotiation. The 70% example was provisionally interpreted as the combined producer/distributor share after ticket taxes, before distributor commission; this is not approved. The user deferred this discussion. Do not implement these percentages as final rules.
+
+New partners joining successful films, lead distributor coordination, exclusivity scope and expense recovery remain proposed. Contracts must be honoured; amendments require agreement or a pre-agreed adjustment mechanism. Exhibitors and distributors must have viable economics and may refuse terms. Producer earnings continue with movie performance, not a fixed acquisition price.
+
+## 11. Cinema scheduling and screen formats
+
+Exhibitors schedule screenings based on runtime, cleaning intervals, opening hours, technical compatibility, demand and contract commitments. A physical screen can host multiple movies or formats at different times. Capacity is finite; no overlapping shows or duplicate counting.
+
+Support standard 2D, 3D, large-format (IMAX-inspired), premium projection/audio, motion/environmental effects, panoramic formats and specialist film exhibition. Luxury seating is an exhibition attribute, not necessarily a distinct mastering format. Fictional technology companies are proposed for the default world.
+
+Premium workflows may involve specialized cameras, rentals, mastering, conversion, approval and additional costs. Producers can negotiate technology partnerships and premium slots. Limited availability creates release-date trade-offs. Successful smaller films may later receive compatible premium remasters, subject to feasibility and demand. Track format-specific bookings, collections and records. Premium ticket prices are market-dependent; no automatic revenue multiplier or guaranteed benefit. Technology and screen networks evolve over time.
+
+## 12. Release and CineBook
+
+Support regional, domestic, international, staggered, limited, festival and direct-streaming releases; hybrid windows are subject to agreements. Markets have different languages, localization, certification, ticket prices, time zones and release dates. Distribution partners coordinate expansion.
+
+CineBook (working fictional name) is an in-game ticket booking service inspired by real booking platforms. Show interested counts, booking opening time, tickets in the last hour and last 24 hours, cumulative bookings, advance gross, occupancy, sold-out shows, rankings, cancellations, city/country/language/format filters and theatre seat-map previews. Data applies to the player's films and other studios' films. The release centre can advance time through hourly updates and display milestones, reviews and requests for additional shows.
+
+Bookings cannot exceed available seats. A ticket booked in advance is recognized in the appropriate screening's theatrical collection, not counted again as an additional revenue source. Refunds and cancellations adjust records. Seat maps may be generated from aggregate booking counts for performance.
+
+## 13. Box office and word of mouth
+
+Demand depends on awareness, star power, genre, audience fit, release timing, pricing, accessibility, marketing, competition, reviews and satisfaction. Hidden movie quality is not equal to popularity. After release, audience reactions and recommendations influence future demand. Cinemas can add or reduce future shows within contract limits; international distribution can expand if viable.
+
+Core accounting invariant: gross collection equals the sum of valid screening ticket receipts (excluding separately tracked fees if defined). Net collection deducts applicable ticket taxes. Contractual settlement distributes net receipts among exhibitors, distributors and producers, with any agreed expenses and format fees explicitly accounted for. Recognize revenue once and transfer cash on settlement dates. Exact formula awaits section 10 decisions.
+
+No arbitrary ₹2,000 crore or $3 billion ceiling. High collections must emerge from demand, repeat attendance, ticket prices, market capacity, distribution and time. Support front-loaded hits, steady films, sleeper hits, flops, cult films and international breakouts. Commercial verdicts are based on costs and contractual receipts, not gross alone. Track local, global, original-run and lifetime records; inflation-adjusted and admissions records are proposed.
+
+## 14. OTT and ancillary licensing
+
+Independent streaming platforms have subscribers, markets, content budgets, preferences and acquisition executives. Fictional equivalents inspired by Netflix, Prime Video and Hotstar are proposed. Players initiate or receive offers before or after theatrical release, arrange screenings and negotiate licensing fees, duration, territory, languages, exclusivity, theatrical windows, payment timing and optional performance bonuses. Signed fixed fees remain binding after unexpected theatrical success.
+
+Streaming performance includes views, viewing hours, completion and rankings where data is available. Track country-level popularity and contract-specific bonuses. A theatrical flop can become a streaming success. Contracts expire and may be renewed or sold to other platforms when rights permit. Prevent overlapping incompatible exclusive grants. OTT original commissions are proposed; series and player-owned platforms remain optional. Satellite, music, remake, merchandising and other ancillary rights are possible later systems, separate from theatrical distribution.
+
+## 15. Franchises and cinematic universes
+
+Create a universe with a title, theme, characters, continuity and planned phases. Plan films, sequels, prequels, spin-offs, crossovers and reboots. Planned projects are not automatically funded or greenlit. Track actor versus character identity, casting continuity, rights ownership, story timeline, franchise reputation and audience fatigue. Cameos and post-credit scenes may generate speculation. Other studios independently develop franchises and can collaborate on crossovers where agreements permit.
+
+## 16. Movie clashes and historic release days
+
+Multiple movies can release on the same day. Compare advance bookings, available screens, forecasts, audience overlap, format availability and daily collections. Producers can maintain, move or stagger release dates or negotiate additional shows. Multiple movies may succeed; a smaller third film can outperform highly anticipated releases. Record historic combined box office days without assigning permanent rivals.
+
+## 17. Interactive industry, news and social media
+
+Producer inbox delivers proposals, contract responses, production reports, crises, distributor requests and opportunities. Important decisions can pause time. Meetings support branching dialogue and counteroffers with actual game-state consequences. News and social feeds report announcements, rumours, casting discussions, trailer reactions, records and negotiations. Distinguish verified facts from speculation, private knowledge and public information. Fan polls, interviews and studio PR choices are proposed. Generate news from actual events rather than inventing contradictory world states.
+
+## 18. Awards and festivals
+
+Regional, national and international awards and festivals have eligibility rules, dates, categories, submissions and jury or public voting processes. Results depend on performances, film quality, eligibility and relevant preferences; campaigning may affect visibility. Interactive ceremonies feature nominations, winner reveals, music and 2D effects with skip options. Preserve award history and career achievements. Festival premieres may generate acquisitions or publicity. No award is guaranteed by budget or player status.
+
+## 19. Movie library, re-releases and legacy
+
+Maintain permanent movie profiles, original and subsequent release runs, contracts, credits, reviews, awards, box office history and franchise links. Demand may revive through anniversaries, viral scenes, sequels, nostalgia or festival attention. Producers or partners can propose re-releases, restorations, director's cuts, premium versions, new language releases and marathons. Respect existing rights and streaming windows. Track separate run collections and lifetime totals without double counting. Repeat releases may face audience fatigue. No fixed re-release count cap is proposed.
+
+## 20. Studio management and progression
+
+Track studio reputation, balance, active projects, partnerships, catalogue and achievements. Hire creative, casting, production, finance, legal, marketing and distribution staff (proposed). Delegation can automate routine approvals within limits while preserving player control over key decisions. New business opportunities include rights auctions, film markets and co-productions. Owning cinemas, distribution companies, VFX firms or OTT platforms is a possible future expansion, not a confirmed launch feature.
+
+## 21. Interface and presentation
+
+Interactive 2D presentation, not purely text. Desktop and mobile share the same gameplay; mobile is landscape. Use responsive layouts, collapsible navigation, readable tables, touch targets, animated counters, charts, seat maps, franchise trees, award scenes, sound and transitions. All important entities should link to their profiles. Provide search, filters, accessible contrast, reduced motion and event skip options (proposed).
+
+Approved Blue Eclipse palette: `#0F0E47`, `#272757`, `#505081`, `#8686AC`. No green UI theme. Exact typography, logo and final screen designs are deferred. Proposed navigation: Home, Inbox, Calendar, Productions, Talent, Industry Productions, Production Houses, Partnerships, Distribution, Exhibitors, CineBook, Box Office, OTT, Franchises, News, Awards, Finances, World and History.
+
+## 22. Technical direction (candidate, not benchmark-proven)
+
+Godot 4 for 2D presentation, GDScript for UI, C++20 for simulation, GDExtension for native integration, SQLite for persistent data, SCons for native builds, Python for tools, Git for version control. Compatibility renderer initially; validate on devices. Separate simulation logic from UI. Use seeded randomness, event scheduling, aggregated audience demand, indexed queries, batch transactions and immutable financial records where appropriate. Keep saves local; export/import and cloud sync are proposed later features.
+
+A project-specific benchmark must verify Windows and Android native builds, database persistence, long-term simulation correctness, memory, frame times and calendar advancement. Published component benchmarks do not prove whole-game performance. Technical details belong in the TDD.
+
+## 23. First playable milestone
+
+Build a smaller fictional world (proposed: 5 markets, 25 studios, 200 actors, 50 directors, 75 writers, 15 distributors, 20 exhibitors, 5 OTT companies and 500 historical movies). World size is a test configuration, not a final cap. Complete one end-to-end movie cycle with basic autonomous studios, proposals, contracts, production, marketing, release, bookings, word of mouth, settlement and save/load. Use a simple share-based prototype only after defining or explicitly labeling provisional settlement rules. Add advanced formats, OTT depth, franchises, ceremonies and other interactions incrementally.
+
+Acceptance: the player can create a career, complete a movie, see other studios act independently, observe different outcomes from different choices/seeds, reconcile all financial records, and save/reload without state corruption. Desktop and landscape Android builds must be tested.
+
+## 24. Decision register
+
+| Decision | Status |
+|---|---|
+| Title: The Greenlight; Blue Eclipse, no green | Confirmed |
+| Desktop and landscape mobile; interactive 2D | Confirmed |
+| New career world generation; autonomous studios/talent; evolving markets | Confirmed |
+| No fixed rival studios; co-production and collaboration | Confirmed |
+| Full movie lifecycle, international release, re-release | Core direction |
+| Cinematic universes, showcases, interactive news/social, awards, clashes | Confirmed feature direction |
+| Unpredictable sleeper hits, large global collection potential | Confirmed |
+| Hourly booking tracker and OTT negotiations | Confirmed feature direction |
+| Share-based multi-distributor partnerships; no outright or state-wise rights sale | Confirmed |
+| Exact distribution/exhibition settlement and sleeper protection | Deferred / unresolved |
+| Premium screen formats | Discussed; detailed rules proposed |
+| New talent, historical world depth, ageing, calendar controls | Proposed details |
+| Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |
+| Offline-first, initial platform order, world sizes, difficulty | Proposed |
+| Series, owned OTT/cinemas, cloud sync, database editor | Optional / future |
+| Final UI, brand licensing, trademark clearance | Deferred |
+
+All illustrative company names, costs, percentages, screen counts and fictional examples from design discussions are placeholders, not simulation constants. This draft consolidates design direction, not completed software or finalized balancing.
+
+## 25. Next documents
+
+- `TDD.md` — architecture, module boundaries, engine APIs, deterministic simulation, profiling and build pipeline.
+- `DATABASE_DESIGN.md` — entities, relationships, constraints, migrations and save model.
+- `ROADMAP.md` — milestone backlog, dependencies and acceptance tests.
+
+Maintain the decision register as the design evolves. Update this document when a mechanic is approved or changed.

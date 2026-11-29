@@ -1,0 +1,434 @@
+# THE GREENLIGHT
+## Technical Design Document — v1.0 (working draft)
+
+> Every masterpiece begins with a decision.
+
+| Field | Value |
+|---|---|
+| Design baseline | GDD.md v1.0 |
+| Genre | Interactive 2D cinema management simulation |
+| Architecture | Offline-first, modular native simulation with Godot presentation (proposed) |
+| Initial platforms | Windows x64 and Android ARM64 (proposed) |
+| Future platforms | iOS, macOS, Linux |
+| Mobile orientation | Landscape |
+| Status | Pre-development; architecture not yet implemented or benchmarked |
+
+## 1. Purpose and scope
+
+This document translates the GDD into implementable module boundaries, interfaces, scheduling, persistence, correctness requirements and test plans. The GDD controls gameplay intent; the TDD controls implementation. The separate DATABASE_DESIGN.md will define the complete relational schema, and ROADMAP.md will define delivery milestones. Technical choices below are proposed unless explicitly described as confirmed gameplay constraints.
+
+The core game must operate without a server, paid AI API or network connection. The player and autonomous companies use the same business rules. Rendering, notifications and presentation must never determine financial or simulation outcomes. The final UI design is deferred; Blue Eclipse remains the approved palette.
+
+### Non-goals for the first playable version
+
+- Full global world population, per-person audience simulation, online multiplayer or cloud synchronization.
+- Player-owned cinema chains or OTT platforms, web series and a database editor.
+- Final distribution revenue percentages, guaranteed box office outcomes or fixed rival studios.
+- Photorealistic 3D graphics or real-world brand licensing.
+
+## 2. Candidate technology stack
+
+| Component | Technology / approach |
+|---|---|
+| Game engine | Godot 4, stable release pinned after compatibility testing |
+| Presentation | GDScript, Control nodes, CanvasItem, Theme resources |
+| Simulation | C++20, standard library, standalone domain core |
+| Bridge | GDExtension and compatible godot-cpp version |
+| Rendering | Compatibility renderer initially; test Mobile renderer if useful |
+| Animation/audio | AnimationPlayer, Tween, AudioStreamPlayer |
+| Persistence | SQLite through native C/C++ API, prepared statements |
+| Native builds | SCons for GDExtension; CMake or SCons for standalone core/tests, choose one after spike |
+| Tests | GoogleTest, Google Benchmark, Godot integration tests |
+| Utilities | Python for seed generation, validation and analysis |
+| Version control | Git, GitHub, CI builds |
+
+Pin Godot, godot-cpp, SQLite, compiler and Android SDK/NDK versions in a toolchain manifest after the first build spike. Do not assume arbitrary versions are compatible. Published component benchmarks motivate this candidate stack but do not establish end-to-end performance.
+
+## 3. Layered architecture
+
+```mermaid
+flowchart TD
+    UI[Godot 2D scenes and GDScript] --> BR[GDExtension bridge]
+    BR --> APP[Application commands and queries]
+    APP --> CORE[Pure C++ simulation domain]
+    APP --> REP[Repository interfaces]
+    CORE --> EV[Domain events and rules]
+    REP --> SQL[SQLite adapter]
+    EV --> APP
+    APP --> VIEW[Read models and event summaries]
+    VIEW --> BR
+```
+
+| Layer | Owns | Must not own |
+|---|---|---|
+| Presentation | Controls, charts, scene transitions, audio, input | Authoritative state, business formulas |
+| Bridge | Variant conversion, command dispatch, progress signals | Business decisions, SQL |
+| Application | Command validation, orchestration, transaction boundaries, queries | Rendering |
+| Domain | Entities, policies, simulation clock, deterministic events | Godot types, filesystem, SQL |
+| Persistence | Repositories, migrations, snapshots, transactions | Gameplay decisions |
+| Tooling | Seed data, benchmarks, diagnostics | Required runtime services |
+
+Dependencies point inward toward domain interfaces. The core compiles and runs as a standalone testable library without Godot. Use explicit dependency injection for repositories, random streams and policies; avoid a global mutable singleton for game state.
+
+## 4. Repository layout
+
+```text
+the-greenlight/
+  docs/
+    GDD.md
+    TDD.md
+    DATABASE_DESIGN.md
+    ROADMAP.md
+    decisions/
+  game/
+    project.godot
+    scenes/
+    scripts/
+    components/
+    themes/
+    assets/
+    native/
+      greenlight.gdextension
+      bin/                 # generated native libraries
+  engine/
+    include/greenlight/
+    src/domain/
+    src/application/
+    src/persistence/
+    src/bridge/
+    tests/
+    benchmarks/
+    SConstruct
+  database/
+    migrations/
+    seed_data/
+  tools/
+    world_generator/
+    data_validator/
+    economy_balancer/
+  .github/workflows/
+  README.md
+  .gitignore
+```
+
+Keep generated binaries, local careers, build caches and credentials out of Git. Commit migrations, source assets, version manifests and small reproducible test fixtures.
+
+## 5. Simulation module catalogue
+
+| Module | Inputs | Outputs / responsibilities |
+|---|---|---|
+| World | Seed, era, market config | Consistent starting world, historical records and ongoing projects |
+| Calendar | Commands, scheduled events | Logical time, event queue, pause reasons |
+| Economy | Market indicators, history | Inflation, FX, ticket affordability, capacity growth |
+| Talent | Offers, preferences, availability | Contracts, careers, popularity, filmography |
+| Studio AI | Finances, opportunities, staff | Projects, negotiations, collaborations, independent strategies |
+| Development | Concepts, scripts, talent, IP | Script revisions, greenlight decisions |
+| Production | Task dependencies, staff, costs | Progress, delays, approved movie versions |
+| Marketing | Campaigns, announcements | Awareness, anticipation, sentiment, purchase intent |
+| Distribution | Demand, partner networks, contracts | Distribution agreements, coverage, expansion requests |
+| Exhibition | Screens, runtime, constraints | Scheduled compatible screenings and capacity |
+| Booking | Demand, inventory, prices | Sales, cancellations, hourly summaries |
+| Box office | Valid screenings, reviews | Gross/net, attendance, word of mouth, records |
+| Finance | Costs, contracts, receipts | Ledger entries, liabilities, receivables, settlements |
+| Premium formats | Technology availability, versions | Mastering tasks, compatible screening options, format fees |
+| OTT | Platform budgets, rights, performance | Offers, licenses, streaming reports, bonuses |
+| Franchise | IP, characters, chronology | Planned phases, continuity, releases |
+| Media | Domain events, disclosure permissions | News, rumours, inbox, social reactions |
+| Awards | Eligible films, voting rules | Nominations, results, career achievements |
+| Legacy | Completed runs, rights, demand revival | Re-release proposals, archive, lifetime records |
+
+Cross-module interactions use explicit application orchestration or typed domain events, not arbitrary mutation of another module's state. Circular economic feedback occurs on scheduled future ticks, not recursive immediate calls.
+
+## 6. Identity and domain model
+
+Use stable integer identifiers within each career, typed IDs in C++, and separate identity from display names. Store dates as integer simulation minutes from a defined epoch; markets carry local offsets/time-zone rules for show scheduling. Version configuration, rule sets and save schemas independently.
+
+Important aggregates: Career, Studio, Person, Project, Movie, MovieVersion, ReleaseRun, Contract, Cinema, Screen, Screening, BookingBucket, Market, Franchise, AwardEvent, LedgerTransaction and InboxDecision. A project is not automatically a released movie; one movie may have multiple versions and runs. A physical screen can support multiple formats, but each screening has exactly one actual format category for reporting.
+
+### Project lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Development
+    Development --> PreProduction: Greenlight
+    PreProduction --> Shooting: Readiness validated
+    Shooting --> PostProduction: Principal photography complete
+    PostProduction --> ReleaseReady: Required versions approved
+    ReleaseReady --> Released: First screening
+    Released --> Catalogue: Run closes
+    Catalogue --> Released: New release run
+```
+
+The diagram is a simplified primary lifecycle. Marketing, licensing, mastering and distribution are independent workstreams with their own state and can overlap shooting/post-production. Re-release creates a new run rather than resetting previous history. Suspension, cancellation and revival are proposed transitions requiring explicit validation. Multiple active territorial runs may coexist.
+
+## 7. Command and query API
+
+Proposed bridge surface (names illustrative; all commands return structured errors rather than silent failures):
+
+```cpp
+// Pure C++ interface sketch, not compilable implementation.
+struct CommandEnvelope {
+    CommandId id;
+    CareerId career;
+    uint64_t expected_revision;
+    CommandPayload payload;
+};
+struct CommandResult {
+    bool ok;
+    ErrorCode error;
+    uint64_t revision;
+    std::vector<EventSummary> events;
+};
+class GameService {
+public:
+    CommandResult execute(const CommandEnvelope& command);
+    QueryResult query(const QueryRequest& request) const;
+    AdvanceResult advance_until(SimTime target, const PausePolicy& policy);
+};
+```
+
+| Command family | Examples |
+|---|---|
+| Career | CreateCareer, LoadCareer, ExportSave, AdvanceTime |
+| Development | RequestNarration, CommissionScript, GreenlightProject |
+| Talent | MakeOffer, CounterOffer, SignContract |
+| Production | ApproveTask, ApproveBudgetChange, ResolveIncident |
+| Marketing | ScheduleAnnouncement, LaunchTrailer, ApproveCampaign |
+| Release | SelectPartners, SignDistributionAgreement, ScheduleRelease |
+| Exhibition | ProposeAdditionalShows, ApproveExpansion |
+| OTT | SubmitLicenseOffer, AcceptLicense, SchedulePremiere |
+| Legacy | ProposeRerelease, SubmitFestivalEntry |
+
+All commands validate ownership/authority, funds, dates, prerequisites, contract conflicts and revision. Retries with the same command ID must not duplicate transactions. Queries use pagination, filters and stable sorting; never expose mutable engine objects to UI. Return public vs private read models based on player permissions. Commands and queries use batch DTOs to limit bridge overhead. DTOs use typed fields and explicit units; reject invalid enums and malformed data at the boundary.
+
+Godot bridge example methods: `submit_command(Dictionary)`, `request_page(Dictionary)`, `advance_async(int, Dictionary)`, `request_cancel()`. Signals: `simulation_progress`, `simulation_finished`, `decision_required`, `command_completed`, `engine_error`. These are planned interface names, not existing APIs.
+
+## 8. Deterministic calendar and event processing
+
+Represent events with event ID, due logical minute, priority, sequence number, type, entity references and payload version. Order by `(due_time, priority, sequence)`; persist the next sequence and queue. Events at identical times follow an explicit dependency priority. A scheduled event cannot move the clock backwards.
+
+```text
+advance_until(target):
+  validate target and current career state
+  while next_event.time <= target:
+    if cancellation requested: stop at last committed boundary
+    take next due-time batch in deterministic order
+    begin transaction
+    apply required events and validate invariants
+    schedule future events and update clock/state
+    persist ledger, queue and RNG state atomically
+    commit; publish summaries
+    if unresolved blocking decision: return PAUSED
+  persist advancement to target (unless paused)
+  return COMPLETED
+```
+
+Process only applicable events; skip periods with no required work. Hourly booking buckets are used around active release windows, daily production and screening updates, periodic economy/AI reviews and actual scheduled award dates. Advancing a month must process the same relevant events as advancing one day at a time with identical decisions. Pause at a well-defined event boundary; never apply later events past an unresolved blocking choice. Repeated events must have bounded work and cannot schedule an infinite same-time loop.
+
+### Determinism
+
+Use a documented, versioned PRNG algorithm with explicitly defined integer sampling and stream derivation from career seed, module, entity and event identifiers. Do not rely on unordered container iteration or platform-dependent standard random distribution implementations for replay. Persist stream states or deterministic counters. Use fixed-point or integer arithmetic for money and threshold-sensitive calculations; document floating-point tolerances elsewhere. Stable sorting and deterministic merging of worker results are required. Cross-platform replay parity is a test goal, not yet demonstrated.
+
+## 9. Procedural world generation
+
+Generate configuration and reference data first, then markets/companies, people, historical events, credits/franchises, present-day projects and scheduled events. Generate plausible history chronologically, either through simplified historical simulation or constrained generation. Validate dates, ownership, filmographies, available capital, age and schedules before publishing the career. A failed generation must not leave a partially valid save.
+
+Use fictional names from curated language-aware pools with unique IDs (duplicate display names may exist). Seed input, generator version and data-pack hashes are saved. Start with GDD MVP sizes: 5 markets, 25 studios, 200 actors, 50 directors, 75 writers, 15 distributors, 20 exhibitors, 5 OTT platforms and 500 historical movies. These are proposed test fixtures, not hard caps.
+
+## 10. Autonomous industry decisions
+
+Use rule-based utility scoring with constrained actions, not paid language-model APIs. Generate feasible actions first, score them using preferences, expected return, risk, reputation, available funds and schedule, then choose through seeded uncertainty. Estimates must not read hidden future box office outcomes. The player and NPC actions enter the same validation and execution path.
+
+Studios may independently originate projects, negotiate, co-produce, release, expand, license and re-release films. Distributor and exhibitor decisions follow their own capacity and economic objectives. Use periodic planning events and event-triggered reassessment. Prevent overspending, double-booking, incompatible licensing and infinite negotiation loops. Public news exposes only allowed facts or explicitly labelled rumours. No permanent rivalry flags.
+
+## 11. Production and talent scheduling
+
+Represent production as a dependency graph of tasks with estimated duration, required crew/equipment, resource reservations, budget and progress. Tasks may run concurrently only when dependencies and resource availability allow. Validate permits, signed contracts and approved funds before relevant work starts. Delays propagate to dependent tasks and release readiness. A budget overrun creates an expense or approval request according to delegation policy, not a silent cash adjustment.
+
+Talent commitments use time intervals, availability and agreed travel/rest buffers where modelled. Prevent overlapping incompatible work. Store contract revisions and payment milestones. Script, role suitability, chemistry and performance contribute to hidden quality; exact weights are unresolved. Reports provide imperfect estimates, not guaranteed scores. Version all balancing parameters.
+
+## 12. Distribution and exhibition engine
+
+Confirmed constraints: no outright theatrical rights purchases; no state-wise rights selling; ownership stays with the producer subject to co-production/IP agreements; multiple share-based distribution partners may collaborate. Geography remains available for analytics and operational coverage.
+
+Model distribution contracts separately from exhibition agreements. Each screening references one accountable distribution assignment or an explicit allocation among partners whose weights sum to 100%. Deduplicate physical screens by ID; compute show counts separately. Partner coverage is potential access, not confirmed capacity. Validate signed contract dates, non-overlap/exclusivity scopes and amendments prospectively.
+
+Scheduling: filter cinemas by market, compatible movie version, available time, certification and contract eligibility. Allocate shows based on expected demand, expected exhibitor contribution, operating costs and existing commitments. Enforce runtime plus turnaround, local operating hours and physical capacity. Preserve already-booked screenings unless an explicit cancellation/refund process runs. Dynamic expansion can add future shows and partner agreements where permitted.
+
+### Settlement policy boundary — unresolved GDD decision
+
+```cpp
+// Illustrative interface; no production revenue percentages are selected.
+class ITheatricalSettlementPolicy {
+public:
+    virtual SettlementBreakdown calculate(
+        const ScreeningReceipts& receipts,
+        const ContractSnapshot& terms,
+        const PerformanceContext& context) const = 0;
+    virtual ~ITheatricalSettlementPolicy() = default;
+};
+```
+
+Support versioned policies for fixed shares, weekly shares, demand triggers, floors, marginal tiers and renegotiation without hardcoding any as final. A prototype may use a labelled test-only fixed split to verify accounting. The 70%/50% examples are not approved. Contract snapshots must define bases, rounding, effective periods, fee order and expenses. Historical settlements must not change when rules are updated. New partner joining, lead distributor and sleeper-hit protection are proposed mechanics awaiting approval.
+
+## 13. CineBook and audience simulation
+
+Store aggregate inventory by screening and ticket tier, with timestamped sales/cancellations. A booking operation checks remaining capacity atomically. Sales rate is constrained by demand, ticket affordability, availability, time to show and conversion probability. Audience cohorts are aggregated by market, language, genre affinity, price sensitivity and other approved attributes; no individual human simulation required.
+
+Hourly report: sum valid booking activity in the trailing 60 simulation minutes (define gross bookings and net bookings separately). Also expose trailing 24 hours, cumulative sales, sold-out shows, advance gross and occupancy. Filters aggregate the same underlying records across city, country, language and format. Seat-map previews may derive stable seat patterns from counts and seed; they are illustrative, not additional sales. Keep booked tickets and attended admissions distinct.
+
+At screening completion, recognize valid ticket receipts once, account for refunds and no-shows according to policy, and update admissions/reviews. Advance cash collection is a separate event from recognition. A cancellation after recognition creates an explicit reversal rather than deleting history.
+
+## 14. Box office and word-of-mouth model
+
+Proposed calculation pipeline, not finalized balancing formulas:
+
+```text
+market audience pool + awareness + genre/celebrity appeal
+  -> potential demand adjusted for price, availability and competition
+  -> allocate demand among feasible screenings (bounded by capacity)
+  -> ticket receipts and attendance
+  -> audience satisfaction based on movie quality and expectations
+  -> smoothed recommendations and repeat-viewing demand
+  -> next-period demand and exhibitor schedule review
+```
+
+Use a shared audience pool per market/time window so same-day clashes do not manufacture independent demand without limit. Distinguish unmet demand from sold tickets. Word of mouth should affect future demand, not rewrite earlier receipts. Smooth noisy early ratings, account for sample size, and allow uncertainty and regional differences. No hardcoded blockbuster verdict based on budget; no artificial gross cap. Track original runs, reruns, format, territory, admissions and lifetime aggregates without double counting.
+
+Gross = sum valid ticket receipts for screenings (defined fee scope). Net = gross minus applicable ticket taxes. Producer receipts follow the signed settlement policy, not gross. Profit includes applicable expenses and other recognized revenue. Record cash settlement independently. Exact tax/fee bases and quality/demand calibration remain open.
+
+## 15. Financial engine and currency
+
+Use signed 64-bit integer minor units per currency with checked arithmetic and wider intermediates for multiplication; reject overflow. Store currency code and currency-specific scale. Store FX as explicit rational or fixed-point quote with date, source market and direction. Never add different currencies without conversion. Preserve original amounts and historical conversion rates; reporting currency changes do not alter ledger history.
+
+Use balanced journal entries per currency; cross-currency transfers use explicit FX clearing legs and rounding/realized FX entries as needed. Track cash, receivables, payables, committed budgets, expenses and revenue separately. Reservations are not cash expenses. Each recognition/settlement has a unique business key. Ensure distributions reconcile to the eligible receipt base including taxes/fees/rounding and each entity's applicable accounts. Reversals reference original entries. Financial entries are immutable after commit.
+
+Example test-only invariant: net receipts of 100 monetary units distributed as 45 exhibitor, 5 distributor, 50 producer reconcile exactly to 100; this is not a proposed commercial rate. Co-production profit allocations are separate from funding shares and theatrical settlement.
+
+## 16. Premium formats, OTT and other systems
+
+Premium formats: separate physical screen capabilities, movie masters, format category, technology partner and optional fees. Mastering jobs create approved versions with delivery requirements. A screen may show different formats at different times; never double count a premium screening under both standard and premium totals. Technology availability depends on the simulated era. Premium conversion is not a guaranteed return.
+
+OTT: model offers, counteroffers, rights grants, content budgets, start/end dates, territories, languages, exclusivity and theatrical windows. Validate overlapping incompatible grants; scope rights by actual market/language sets and interval overlap. Streaming metrics and bonus obligations derive from qualified performance according to contract definitions. Fixed signed licenses do not reprice automatically. Renewals create new contracts. Other ancillary rights are separate rights types.
+
+Franchises: separate characters from performers; store film chronology and release chronology separately. Planned phases do not create spending until authorized. Crossovers require appropriate IP permissions. Track public announcements independently of internal plans.
+
+Awards: schedule eligibility, submission, nomination and voting events. Persist results before ceremony playback; skip/replay cannot reroll winners. News: generate templates from domain events, deduplicate, classify source reliability and visibility. Rumours reference plausible but unverified information and never mutate factual records. Re-releases: new ReleaseRun linked to the same Movie and compatible version, rights and scheduling validation required.
+
+## 17. SQLite persistence and save model
+
+One authoritative database per career is proposed, plus a small save index/settings store. Use Godot's writable user directory resolved through the bridge; never save to packaged assets. Enable foreign keys for every connection, use prepared statements, explicit transactions and indexes based on measured queries. Evaluate WAL mode on actual devices; one writer owns state, readers use separate connections or immutable read models. Configure busy timeout and avoid long-lived read transactions. Serialize write commands through the simulation service.
+
+| Data group | Candidate tables |
+|---|---|
+| Career metadata | career, schema_version, rule_version, rng_state, scheduled_event, processed_command |
+| World | market, currency, fx_rate, studio, person, relationship |
+| Production | project, script, role, talent_contract, task, resource_reservation, movie, movie_version, credit |
+| Distribution | distributor, distribution_contract, exhibition_contract, cinema, screen, release_run, screening, screening_assignment |
+| Booking | ticket_inventory, booking_bucket, screening_receipt, daily_box_office |
+| Finance | account, journal_entry, journal_line, settlement, commitment |
+| OTT and IP | platform, license, rights_grant, streaming_report, franchise, character |
+| Media/legacy | inbox_item, decision, news_item, award_event, award_result, record |
+
+This is an entity inventory, not final DDL. The database design document must define exact columns, unique constraints, foreign keys, indices and migration order. Historical aggregates can be materialized but must be rebuildable from authoritative records or retained summaries under a documented archival policy.
+
+Save/restore: commit at event boundaries, on manual save and before safe exit. Use SQLite backup API or coordinated checkpoint/close for exports; do not copy only a live WAL database file. Store save format version, rules hash, world seed and current logical time. Validate imported saves, restrict paths, limit data size and run integrity checks. Back up before migrations; failed migration leaves original intact. Unsupported newer versions are rejected clearly. Keep a rotating backup policy (count TBD). Test interrupted writes, disk-full handling and process termination on Android. Never promise zero data loss beyond the last successful commit.
+
+## 18. Threading and responsiveness
+
+Godot main thread owns scene tree, UI and audio. A dedicated simulation worker owns authoritative state and serialized database writes. Optional worker pool computes independent read-only proposals from immutable snapshots; merge outputs deterministically before committing. Never mutate scene nodes from native worker threads. Queue progress and completion events to the main thread using a safe polling/dispatch mechanism. Do not block rendering while advancing time.
+
+Pause/cancel requests are cooperative at transaction boundaries. Disable conflicting player commands while simulation runs; permit read-only views from the last committed snapshot. Backpressure limits pending UI notifications. Batch bridge messages and coalesce noncritical progress updates. No uncontrolled thread-per-studio model. Profile before parallelizing; SQLite single-writer constraints and synchronization may dominate.
+
+## 19. Godot presentation and cross-platform design
+
+Use reusable Control scenes for shell/navigation, inbox, contract editor, project timeline, charts, market tables, film/person profiles, CineBook seat maps and ceremony scenes. Responsive containers, collapsible sidebar and scrollable panels adapt to landscape phones and desktop. Do not shrink desktop text into unreadable mobile layouts. Support touch, mouse, keyboard, safe areas, different aspect ratios, text scaling and reduced motion. Orientation locked to landscape on mobile; validate Android lifecycle and future iOS orientation behaviour.
+
+Blue Eclipse tokens: background `#0F0E47`, panels `#272757`, controls `#505081`, accents `#8686AC`; no green theme. Choose accessible text and status contrast later. Animated counters interpolate presentation values from committed reports; never change actual collections. Award and showcase playback consumes stored results. Virtualize/paginate large lists, avoid thousands of persistent Control nodes and avoid continuous redraw of static charts. Use pooled widgets only where profiling supports it.
+
+## 20. Performance and benchmark plan
+
+Create standalone C++ benchmarks and a Godot integration test scene. Use fixed seeds, release builds, identical datasets and recorded toolchain versions. Test at least one low/mid-range Android device and the development Windows PC; record device model, OS, CPU, RAM, thermal state and renderer. Compare multiple runs, median and p95, not a single fastest run. Measure correctness alongside speed.
+
+| Test workload | Proposed initial acceptance target |
+|---|---|
+| MVP world generation | <= 30 s Android |
+| One in-game day, MVP | p95 <= 1 s Android; <= 0.5 s Windows |
+| One month, MVP | <= 15 s Android; <= 5 s Windows, absent blocking decisions |
+| Typical dashboard interaction | 60 FPS target, p95 frame time near/below 16.7 ms on reference devices |
+| Paginated database search | p95 <= 200 ms Android; <= 100 ms Windows |
+| Career load, MVP | <= 5 s Android; <= 3 s Windows |
+| Peak process memory, MVP | aspirational <= 500 MB Android; <= 1 GB Windows |
+| Long run | 10-year automated smoke test, then 100-year stress test |
+
+Large-world fixture: 500 studios, 5,000 actors, 1,000 directors, 25,000 historical movies, 1,000 active projects, 400 distributors, 60 platforms, 195 markets, up to 200,000 screen records and 1 million financial records. These are benchmark inputs, not release commitments. Run increasing sizes, measure CPU, memory, database growth, frame-time spikes, sustained battery/thermal effects and calendar throughput. No individual seat/person loops across the entire world; aggregate background markets while preserving the same rules and accounting. Optimize event frequency, indexes, batch writes and data layout based on traces. Benchmark targets are proposed, not achieved.
+
+## 21. Testing strategy
+
+| Level | Required cases |
+|---|---|
+| Unit | Money rounding/overflow, RNG, demand bounds, task dependencies, contract evaluation |
+| Property/invariant | No oversold seats, no duplicate screenings, balanced ledger, no double recognition, valid rights |
+| Determinism | Same seed/commands give equivalent state; day vs week advancement; save/reload parity |
+| Integration | C++ bridge, SQLite transactions, migrations, create/load/export career |
+| Scenario | Low-budget sleeper hit, opening blockbuster, flop, multi-distributor release, clash, OTT expiry, rerun |
+| NPC parity | Autonomous and player companies execute identical validated rules |
+| UI | Landscape scaling, filters, event pause, accessible controls, ceremony replay without reroll |
+| Recovery | Disk full, interrupted save, invalid import, cancelled simulation, duplicate command |
+| Stress | Decades of history, growing databases, prolonged play and low-memory devices |
+
+Use deterministic fixtures to force rare scenarios for testing, not scripted outcomes in normal careers. For gameplay balancing, run many independent seeds and inspect distributions of profitability, concentration, screen utilization and bankruptcies. Validate hidden information is not leaked through public queries. Use sanitizers on supported desktop builds and native crash diagnostics. Require regression tests for financial and persistence defects.
+
+## 22. Build and release pipeline
+
+1. Install a pinned stable Godot 4 release and export templates; select matching godot-cpp revision.
+2. Configure Windows C++ compiler, SCons and standalone test build; compile a minimal GDExtension.
+3. Configure Android SDK/NDK/JDK versions required by the chosen Godot release; build native ARM64 library and package it with SQLite.
+4. Run a smoke scene that executes a native calculation, creates a writable database and reloads a record on Windows and a physical Android device.
+5. CI runs standalone unit tests, data validation, native library build and integration smoke tests where supported. Store benchmark baselines as artifacts with configuration metadata.
+6. Package debug builds for internal testing, then optimized signed release builds. Keep signing secrets outside repository; test release builds before publishing.
+
+Future platform exports require platform-specific native libraries and signing, including a macOS/Xcode environment for iOS. Exact toolchain versions and deployment instructions must be verified against the selected engine release. Do not assume desktop native binaries work on mobile.
+
+## 23. Security, reliability and diagnostics
+
+Offline-first does not eliminate malformed files or local data risks. Validate imported data, use parameterized SQL, bound lengths/counts, restrict file access and avoid executing user-provided scripts in data packs. Keep logs local and omit personal identifiers or credentials. Provide clear failure messages and safe recovery. Optional crash reporting/cloud sync must be explicitly designed later. Debug tools may expose internal state only in development or clearly labelled sandbox modes.
+
+## 24. Implementation milestones and exit gates
+
+| Gate | Deliverable | Exit criteria |
+|---|---|---|
+| T0 | Toolchain spike | Native call and SQLite read/write on Windows and Android |
+| T1 | Benchmark harness | Reproducible seeded workload, timing/memory baseline |
+| T2 | World/calendar/save | Valid seeded world, chronological events, save/reload parity |
+| T3 | Autonomous studios and production | Player and NPC complete projects with contracts and expenses |
+| T4 | Release vertical slice | Show scheduling, bookings, word of mouth, provisional settlement and reconciled ledger |
+| T5 | First playable | One complete career movie loop, usable landscape UI and stable saves |
+| T6 | Advanced modules | OTT, premium formats, franchises, awards, reruns, richer media incrementally |
+| T7 | Optimization and release readiness | Device profiling, long-run tests, balancing, signed builds |
+
+This is a technical dependency order, not a time estimate. Final distribution policy must be approved before production balancing; a test-only policy unblocks technical validation. UI prototypes may be built throughout, while final visual polish remains deferred.
+
+## 25. Decision and risk register
+
+| Item | Status / mitigation |
+|---|---|
+| Godot + GDScript + C++20 + SQLite | Candidate selected; confirm with T0/T1 |
+| Offline-first, Windows/Android first | Proposed; no backend required for MVP |
+| Mobile landscape and Blue Eclipse | Confirmed |
+| Same rules for autonomous and player studios | Confirmed; shared command path |
+| No fixed rivals or outright/state-wise theatrical sales | Confirmed; schema and validation constraints |
+| Exact revenue sharing and sleeper protection | Deferred; policy interface only |
+| Demand/quality formulas, economy parameters | Open; versioned configuration and simulation tests |
+| Native compilation and ABI compatibility | Risk; early Android integration test |
+| Large world memory/database growth | Risk; aggregates, profiling and archival policy |
+| Deterministic multithreading | Risk; stable merge and replay tests |
+| Cross-platform save compatibility | Target; test schema/PRNG/rules parity |
+| Brand names, trademarks and content assets | Deferred; fictional defaults and licensed assets |
+| Final UI, cloud sync, owned businesses, series | Deferred or optional |
+
+## 26. Next documents and immediate action
+
+Next: DATABASE_DESIGN.md (ER relationships, DDL, constraints, indexes, migrations and ledger schema), then ROADMAP.md (prioritized backlog, dependencies and acceptance criteria). The first coding task is the T0 native integration spike, not the complete game. Keep an architecture decision record for each significant change and update the GDD when gameplay rules change.
+
+**Completion note:** This is a technical design working draft derived from GDD v1.0. No code, benchmark results, final settlement policy, complete SQL schema or platform compatibility tests are claimed as completed. All interfaces, targets and technical algorithms are proposed designs requiring implementation and validation.
