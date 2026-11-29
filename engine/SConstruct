@@ -1,0 +1,31 @@
+#!/usr/bin/env python
+
+env = SConscript("third_party/godot-cpp/SConstruct")
+
+env.Append(CPPPATH=["src/bridge"])
+
+# Remove existing C++ standard flags
+env.Replace(
+    CXXFLAGS=[
+        flag for flag in env["CXXFLAGS"]
+        if not str(flag).startswith(("/std:", "-std="))
+    ]
+)
+
+# Set C++20
+if env.get("is_msvc", False):
+    env.Append(CXXFLAGS=["/std:c++20"])
+    env.Replace(SHLIBPREFIX="")
+else:
+    env.Append(CXXFLAGS=["-std=c++20"])
+
+sources = Glob("src/bridge/*.cpp")
+
+library = env.SharedLibrary(
+    target="../game/native/greenlight"
+           + env["suffix"]
+           + env["SHLIBSUFFIX"],
+    source=sources
+)
+
+Default(library)
