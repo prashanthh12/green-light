@@ -2,7 +2,10 @@
 
 env = SConscript("third_party/godot-cpp/SConstruct")
 
-env.Append(CPPPATH=["src/bridge"])
+env.Append(CPPPATH=[
+    "src/bridge",
+    "third_party/sqlite"
+])
 
 # Remove existing C++ standard flags
 env.Replace(
@@ -20,6 +23,10 @@ else:
     env.Append(CXXFLAGS=["-std=c++20"])
 
 sources = Glob("src/bridge/*.cpp")
+
+sources += [
+    "third_party/sqlite/sqlite3.c"
+]
 
 library = env.SharedLibrary(
     target="../game/native/greenlight"
