@@ -1,0 +1,338 @@
+# THE GREENLIGHT
+## Development Roadmap — v1.0 (working draft)
+
+**Project:** Interactive 2D global cinema management simulation  
+**Baseline:** GDD v1.0, TDD v1.0, Database Design Document v1.0  
+**Candidate stack:** Godot 4, GDScript, C++20, GDExtension, SQLite, SCons  
+**Platforms:** Windows and Android landscape first (proposed); macOS, Linux and iOS later  
+**Delivery approach:** Offline-first, incremental vertical slices; Blue Eclipse visual direction.
+
+## 1. Purpose and development policy
+
+This roadmap translates the existing design documents into an ordered, testable implementation backlog. It is a dependency plan, not a calendar estimate or a claim that any feature is implemented. The player and autonomous companies must share the same simulation rules. Develop a small complete movie lifecycle before expanding the world or adding advanced features. Basic UI, tests, database migrations and documentation accompany every module; final visual polish is later.
+
+Source references: `docs/GDD.md` §§1–25; `docs/TDD.md` §§2–26 (especially T0–T7 exit gates); `docs/DATABASE_DESIGN.md` §§5, 14–20. Where this roadmap introduces tasks, priorities or test fixtures, they are proposed implementation choices, not newly approved gameplay rules.
+
+## 2. Current baseline
+
+| Item | Status |
+|---|---|
+| GDD, TDD, DDD v1.0 | Working drafts available |
+| Core reference SQLite schema | Prototype available; earlier smoke tests recorded in schema_validation.txt |
+| Technology stack | Candidate selected; native integration and performance not yet proven |
+| ROADMAP.md | This working draft |
+| Design decision register | GDD/TDD contain initial registers; dedicated register proposed |
+| Game code, native builds, device benchmarks | Not established by the supplied documents |
+
+## 3. Master milestone map
+
+| Gate | Deliverable | Depends on | Exit evidence |
+|---|---|---|---|
+| T0 | Toolchain and native integration | Documentation baseline | Windows + physical Android smoke builds |
+| T1 | Benchmark harness | T0 | Reproducible baseline reports |
+| T2 | Career, world, calendar, saves | T1 | Seeded world and replay tests |
+| T3 | Autonomous studios and movie production | T2 | Player/NPC production scenario and reconciled expenses |
+| T4 | Theatrical release vertical slice | T3 | Screening-to-settlement integration tests |
+| T5 | First playable career | T4 | Complete movie loop on both initial platforms |
+| T6 | Advanced gameplay modules | T5 | Individual feature acceptance suites |
+| T7 | Optimization, alpha/beta and release | T6 (approved launch scope) | Device tests, balancing, signed release builds |
+
+```mermaid
+flowchart TD
+    T0[Native integration] --> T1[Benchmark baseline]
+    T1 --> T2[World, calendar, saves]
+    T2 --> T3[Studios and production]
+    T3 --> T4[Distribution, exhibition, box office]
+    T4 --> T5[First playable career]
+    T5 --> T6[Advanced systems]
+    T6 --> T7[Optimization and release]
+```
+
+## 4. T0 — Development environment and native integration
+
+**Goal:** Prove the candidate stack works on both initial platforms before investing in gameplay.
+
+- [ ] Initialize repository, documentation, `.gitignore`, issue tracker and build instructions.
+- [ ] Select and pin a stable Godot 4 release, matching export templates and godot-cpp revision.
+- [ ] Install Git, Python, SCons, Windows C++ build tools and configure Android SDK/NDK/JDK versions required by the selected engine release.
+- [ ] Create the minimal Godot project, C++20 standalone core and GDExtension bridge; configure debug and release builds.
+- [ ] Integrate SQLite into the native build. Enable foreign keys for each connection; use parameterized statements and explicit transactions.
+- [ ] Create a smoke scene calling a native calculation, creating a database in a writable application directory, inserting and reading a record and verifying rollback.
+- [ ] Close and reopen the app; verify persistent data and export/import a tiny career fixture.
+- [ ] Export Windows and Android ARM64 builds, run on a physical Android device in landscape, verify native library loading and UI scaling.
+- [ ] Add CI for standalone C++ tests and schema smoke tests; document build commands, versions and known limitations.
+
+**Exit gate:** both platforms execute the native calculation and SQLite round trip, survive restart, and pass a rollback test. Build logs and device details are committed or attached to the milestone. If native packaging fails, resolve it or revisit the stack before T2. No full game UI is needed.
+
+## 5. T1 — Reproducible performance benchmark
+
+- [ ] Implement seeded synthetic data generation and a standalone C++ benchmark runner (Google Benchmark is a proposed tool).
+- [ ] Benchmark representative event processing, entity queries, batched writes, ledger posting and save loading. Label synthetic workloads clearly; they do not yet represent the final simulation.
+- [ ] Create a Godot stress scene with paginated tables, updating counters and charts; measure frame times and memory while the native worker runs.
+- [ ] Run optimized builds on the Windows reference PC and a low/mid-range physical Android device. Record versions, OS, CPU, RAM, renderer, thermal conditions, dataset, seed and run count.
+- [ ] Report median and p95 where applicable, peak memory, database growth, and correctness checks. Repeat the benchmark after T2, T4, T5 and T7 using actual simulation workloads.
+- [ ] Record bottlenecks and decisions in `docs/decisions/`; avoid optimizing based on a single fastest run.
+
+**Exit gate:** reproducible baseline, documented hardware, verified results and an explicit stack go/no-go decision. Initial synthetic benchmarks cannot prove final game performance.
+
+### Benchmark targets (TDD §20)
+
+| Metric | Windows MVP | Android MVP |
+|---|---:|---:|
+| World generation | Measure baseline | ≤30 s |
+| Advance one day (p95) | ≤0.5 s | ≤1 s |
+| Advance one month, no blocking decisions | ≤5 s | ≤15 s |
+| Paginated search (p95) | ≤100 ms | ≤200 ms |
+| Career load | ≤3 s | ≤5 s |
+| Typical UI | 60 FPS target | 60 FPS target |
+| Peak process memory (aspirational) | ≤1 GB | ≤500 MB |
+| Long-run stability | 10-year smoke, 100-year stress | 10-year smoke, 100-year stress |
+
+These are proposed targets, not achieved benchmarks. Track p95 frame time near/below 16.7 ms as well as FPS. Large-world stress fixture: 500 studios, 5,000 actors, 1,000 directors, 25,000 historical movies, 1,000 active projects, 400 distributors, 60 platforms, 195 markets, up to 200,000 screen records and 1 million financial records. Scale gradually; this is not a release-size commitment.
+
+## 6. T2 — Career creation, living world, calendar and persistence
+
+### T2.1 Persistence foundation
+- [ ] Review `database/reference/schema_core.sql` against DDD; treat it as reference, not a production migration.
+- [ ] Implement versioned migrations, repositories, transaction boundaries and parameterized queries for career/world groups.
+- [ ] Implement one database per career, stable entity IDs, seed/rule versions, persisted RNG state, event queue and processed-command identifiers.
+- [ ] Provide safe save/load, backup/export/import and migration tests. Test interrupted writes and malformed imports.
+
+### T2.2 Career creation and procedural world
+- [ ] Define initial career presets before implementation: country, currency, language/market, studio name/logo, budget and start date (remaining defaults provisional).
+- [ ] Generate fictional markets, currencies, companies/roles, people/professions, historical films and relationships; validate all references and starting finances.
+- [ ] Create the player's production company and an initial readable world dashboard. Establish market-specific talent attributes and historical profiles.
+- [ ] Use a small seeded world fixture. Verify identical seed/rules produce equivalent starting state.
+
+### T2.3 Calendar and commands
+- [ ] Implement deterministic event ordering, game clock, continue/advance controls, blocking decisions and command/query boundary.
+- [ ] Run simulation work away from the UI thread; send immutable snapshots/results back to Godot. Keep authoritative writes serialized and commit at explicit boundaries.
+- [ ] Test day vs week advancement equivalence when no blocking decision intervenes, save/reload parity and duplicate command rejection.
+
+**Exit gate:** create, advance, save, close, reload and inspect a valid world. No time advancement may skip due events. Re-run seeded tests on Windows and Android.
+
+### Initial world fixture (GDD §23; proposed)
+
+| Entity | Count |
+|---|---:|
+| Markets | 5 |
+| Studios | 25 |
+| Actors | 200 |
+| Directors | 50 |
+| Writers | 75 |
+| Distributors | 15 |
+| Exhibitors | 20 |
+| OTT companies | 5 |
+| Historical movies | 500 |
+
+OTT companies may exist as generated background entities before OTT gameplay is implemented. Scale is subject to measured performance.
+
+## 7. T3 — Autonomous studios, development and production
+
+### T3.1 Shared company decision engine and finance foundation
+- [ ] Define actor/company attributes, goals, budget constraints and decision cadence; approve only the rules needed for this slice.
+- [ ] Implement NPC proposals and project evaluation through the same validated commands used by the player. No permanent rival assignment.
+- [ ] Implement financial accounts, balanced journal entries, commitments, expenses and cash checks using integer minor units; currency conversion and rounding policy must be explicit.
+- [ ] Test NPC parity, insufficient funds, conflicting commitments and replay determinism.
+
+### T3.2 Movie development and talent
+- [ ] Build proposal inbox, director narration, script revisions, roles and greenlight/reject actions.
+- [ ] Implement auditions, casting, talent offers and contracts, fee obligations and schedule reservations.
+- [ ] Approve an initial movie quality model: screenplay, direction, acting and technical components; separate quality from popularity and revenue. Version weights; use bounded uncertainty, not budget-guaranteed outcomes.
+- [ ] Implement project budget and progress UI, searchable people and company profiles, notifications.
+
+### T3.3 Production and basic marketing
+- [ ] Implement pre-production, shooting and post-production task dependencies, staff scheduling, delays, expenses and completion.
+- [ ] Create movie/version/credit records and quality assessments after production; keep private assessments distinct from public information.
+- [ ] Add basic announcements, trailer/campaign actions, awareness, anticipation and associated costs. Store campaign history.
+- [ ] Test low-budget/high-quality and high-budget/low-quality fixtures, overlapping talent reservations and failed/cancelled production.
+
+**Exit gate:** both player and NPC can independently develop and finish a movie, with valid contracts, no incompatible reservations, traceable expenses and persisted movie records. The NPC path cannot bypass player constraints.
+
+## 8. T4 — Distribution, exhibition, CineBook and box office
+
+This is the main commercial simulation vertical slice. Resolve design details in dependency order rather than waiting to implement every possible contract type.
+
+### T4.1 Distribution and settlement policy
+- [ ] Discuss and approve contract scope, nonexclusive collaboration, assignment ownership, revenue basis, fees/tax/expense order, settlement timing, and sleeper-hit protection before final balancing.
+- [ ] Preserve confirmed rules: producer retains theatrical rights; no outright purchase, no state-wise rights sales, multiple distributors permitted, same rules for NPCs.
+- [ ] Implement versioned signed terms and prospective amendments; assign each screening uniquely or use an explicitly validated allocation if approved.
+- [ ] Implement a clearly labelled test-only settlement policy if final percentages remain unresolved. It must not silently become a release default.
+- [ ] Verify allocation sums, nonduplication, rounding, idempotent settlement and balanced journal postings.
+
+### T4.2 Exhibition and release planning
+- [ ] Generate cinemas/screens, standard 2D capabilities, capacities and schedules; support compatible movie versions.
+- [ ] Implement distributor/exhibitor negotiations, release runs and show allocation. Prevent overlapping shows, including turnaround time.
+- [ ] Support multiple markets and competing films using shared capacity; start with a small standard-format network.
+- [ ] Add release planner and theatre availability views; reserve advanced premium formats for T6.
+
+### T4.3 CineBook and audience demand
+- [ ] Approve provisional demand model and inputs: awareness, talent appeal, genre fit, price, available seats, competition and word of mouth.
+- [ ] Implement aggregated inventory, booking/cancellation buckets and hourly booking statistics. Enforce capacity; derive seat-map presentation without simulating every customer worldwide.
+- [ ] Implement live simulated clock, opening-day booking dashboard and daily reports. No real-world ticket integration required.
+- [ ] Ensure advance bookings are not recognized again as extra box office receipts.
+
+### T4.4 Box office, word of mouth and finance
+- [ ] Calculate screening receipts, gross/net, audience response and demand updates; record currency and rate snapshots as required.
+- [ ] Implement adaptive scheduling, repeat viewing and growth/decline driven by actual simulated demand.
+- [ ] Allocate revenue through agreed policy; separate gross, producer receipts, costs and profit. Generate settlement reports and corrections without mutating posted history.
+- [ ] Test opening blockbuster, flop, sleeper hit, same-day clash, multiple distributors, refunds and insufficient capacity. Use deterministic fixtures for rare outcomes, not scripted normal careers.
+
+**Exit gate:** a released movie has valid screenings, bookings, receipts, audience feedback and a reconciled ledger. No duplicate revenue or oversold seats. Test-only contracts remain explicitly labelled; production balancing requires approval of the real policy.
+
+## 9. T5 — First playable version (MVP)
+
+- [ ] Connect all previous slices into one uninterrupted career flow: career creation → proposal → development → production → marketing → distribution → release → financial results → next project.
+- [ ] Add functional landscape navigation, inbox, movie/talent profiles, studio finance view, live box office, CineBook and time controls. Use Blue Eclipse basics, scalable fonts and touch targets; defer final art polish.
+- [ ] Ensure other studios continue acting throughout the career; player may decline opportunities, run out of money or succeed according to rules.
+- [ ] Provide autosave/manual save, safe reload, clear error messages and versioned save metadata.
+- [ ] Run full loop on Windows and physical Android; test different seeds/choices and pause/resume. Re-run actual simulation benchmarks.
+
+**MVP definition of done:** player completes one movie and can begin another; NPCs complete projects independently; financial records reconcile; saves survive restart; release-day interface is usable and benchmark gaps are documented. If settlement remains provisional, label the build a technical prototype rather than a balanced public alpha.
+
+**Out of scope for MVP:** full premium-format catalog, deep OTT negotiations, cinematic universes, animated award ceremonies, detailed re-releases, rich social media, owned theatres/OTT services, series, cloud sync, final graphics and maximum world size.
+
+## 10. T6 — Advanced gameplay modules
+
+Implement incrementally after T5; each row is a separate feature gate. Suggested order may be revised based on dependencies and playtesting.
+
+| Module | Prerequisites | Deliverable and acceptance |
+|---|---|---|
+| T6.1 Premium formats | T4 exhibition + versions | Technical preparation, partnerships, format compatibility, separate bookings/prices; no duplicate gross across overlapping attributes |
+| T6.2 OTT and ancillary rights | T3 contracts + T4 finance | Negotiable offers, territory/language/window/exclusivity, performance and expiry; reject overlapping exclusive rights |
+| T6.3 Franchises/universes | T3 library | Characters distinct from actors, sequels/spin-offs/crossovers, phases and continuity; preserve historical credits |
+| T6.4 Awards/festivals | T3 quality + T4 release | Eligibility, nominations, stored winners, 2D ceremony animation/audio; replay cannot reroll winners |
+| T6.5 Re-releases/legacy | T4 release runs + T6.1 | Separate runs and versions; original gross unchanged, lifetime totals reconciled |
+| T6.6 Rich media/showcases | T3 inbox/marketing + relevant modules | Announcements, rumours, social reactions, studio showcases and milestones tied to actual events; distinguish rumours from facts |
+| T6.7 Long-term industry | T2 world + T3 NPCs | Evolving markets, talent entry/ageing/retirement as approved, company progression; prevent runaway or stagnant economy |
+
+For each module, approve rules before implementation, update GDD/TDD/DDD as needed, add migrations and versioned parameters, build a functional UI, run scenario/invariant tests, profile, then obtain playtest acceptance. Keep optional series, owned businesses, cloud saves and database editor outside the required scope unless explicitly approved.
+
+## 11. T7 — Optimization, balancing and release readiness
+
+### Engineering and balancing
+- [ ] Profile actual release builds and increasing world sizes; optimize event frequency, data layout, query indexes, batch writes, paginated UI and snapshot size based on evidence.
+- [ ] Run multiple seeds, 10-year smoke and 100-year stress tests; measure bankruptcy, studio concentration, success distribution, utilization, inflation/currency and database growth. Set archive policy after validation.
+- [ ] Approve final distribution policies and tune quality/demand/economy parameters. Validate sleepers, flops and large global hits without guaranteeing outcomes.
+- [ ] Test recovery from disk full/interruption, invalid imports, migrations, duplicate commands and cancellation; use desktop sanitizers where supported.
+- [ ] Finish responsive desktop and mobile landscape presentation, accessibility, audio controls, live counters, award reveals, help/tutorial and settings.
+
+### Release progression
+| Stage | Gate |
+|---|---|
+| Internal alpha | T5 loop and approved essential economics; known issues documented |
+| Feature alpha | Approved T6 scope integrated; all financial and save invariants passing |
+| Beta | Feature freeze, device matrix, save migration tests, balance feedback and performance review |
+| Release candidate | Signed optimized builds, regression suite, no known release-blocking data-loss/crash/accounting defects |
+| Launch | Platform requirements, licensed assets, name/trademark review, store materials and support plan verified |
+
+Windows and Android are proposed initial release platforms; macOS/Linux/iOS need separate native build, export and signing validation (iOS requires access to macOS/Xcode). Store choices and launch dates are not finalized. No paid AI service or backend is required for the planned offline core.
+
+## 12. Deferred gameplay decision schedule
+
+| Decision | Resolve before | Validation |
+|---|---|---|
+| Starting budget, year, career presets | T2 implementation | Valid seeded careers; economy tuning later |
+| Talent attributes and decision rules | T3 | NPC parity and diverse outcomes |
+| Movie quality model | T3 production | Quality separate from commercial demand; low/high-budget scenarios |
+| Distribution share, fee/tax order, sleeper protection | T4 settlement implementation/balancing | Contract examples, reconciled allocations, prospective changes |
+| Box office/demand and word of mouth | T4 | Capacity, refunds, sleeper/flop/clash cases |
+| Premium technology fees and pricing | T6.1 | Compatibility and net contribution tests |
+| OTT valuation and rights rules | T6.2 | Contract and exclusivity tests |
+| Award eligibility/scoring | T6.4 | Persisted results and deterministic replay |
+| Final world size/archive | T7 | Real hardware and long-run reports |
+| Final difficulty, economy weights and UI | T7 | Playtest and benchmark evidence |
+
+No earlier illustrative 70%/50% percentages, fictional screen counts or example film budgets are approved constants. Store versions of signed terms and rule parameters. Use temporary test fixtures when necessary and mark them clearly. Resolve interface/data dependencies before their consumers, tune values during development.
+
+## 13. Testing and definition of done for every task
+
+A task is done only when its approved scope works, acceptance tests pass, database migrations (if any) are tested, UI/API failures are handled, documentation is updated, and a reproducible commit exists. For each gameplay module, test both player and NPC where relevant. Financial invariants, capacity constraints, event ordering and save/reload consistency are release blockers, not optional polish.
+
+| Test category | Minimum coverage |
+|---|---|
+| Unit | Money/rounding/overflow, RNG, bounded demand, dependencies and contract rules |
+| Invariant | Balanced ledger, no overselling, no duplicated receipts, valid rights and references |
+| Determinism | Same seed/commands, day vs week, save/reload parity |
+| Integration | Godot bridge, transactions, migrations, career export/import |
+| Scenario | Production, flop, sleeper hit, blockbuster, clash, multi-distributor, OTT expiry, rerun |
+| UI | Landscape scaling, search, event pause, live statistics, accessibility, replay |
+| Recovery/stress | Malformed import, interruption, disk full, long careers, low-memory devices |
+
+## 14. Repository and task tracking
+
+```text
+the-greenlight/
+  docs/
+    GDD.md
+    TDD.md
+    DATABASE_DESIGN.md
+    ROADMAP.md
+    decisions/
+  game/
+    project.godot
+    scenes/
+    scripts/
+    components/
+    themes/
+    assets/
+    native/
+  engine/
+    include/
+    src/
+      domain/
+      application/
+      persistence/
+      bridge/
+    tests/
+    benchmarks/
+    SConstruct
+  database/
+    reference/schema_core.sql
+    migrations/
+    seed_data/
+  tools/
+  .github/workflows/
+  README.md
+  .gitignore
+```
+
+Create directories when needed; no empty scaffolding requirement. Ignore generated builds, local career databases, signing keys and caches. Track milestones T0–T7 in GitHub issues with labels `design`, `engine`, `database`, `ui`, `test`, `performance`, `platform`, `blocked`. Proposed issue format:
+
+```markdown
+## T0-01 — Pin toolchain
+Goal:
+Dependencies:
+Implementation:
+Acceptance tests:
+Evidence / benchmark:
+Documentation changes:
+Status:
+```
+
+Use small commits such as `build: configure native extension toolchain`, `test: verify sqlite rollback`, `feat(calendar): process scheduled events`. Record design decisions with ID, status, alternatives, rationale, affected modules and revision history. Update this roadmap at milestone review rather than treating it as immutable.
+
+## 15. Key risks and mitigation
+
+| Risk | Mitigation / decision gate |
+|---|---|
+| Android native ABI or packaging problems | T0 physical-device smoke test; revisit stack if blocked |
+| Large-world CPU/memory and battery use | T1 baseline; aggregation, actual workload profiling and scaling |
+| Database bloat or slow queries | Indexed summaries, batch writes, retention policy and stress tests |
+| Non-deterministic threading | Single authoritative writer, stable event ordering, replay tests |
+| Broken economy / unfair sleeper contracts | Versioned policies, scenario tests, multi-seed balancing |
+| Feature creep | T5 vertical slice first; separate T6 gates, explicit scope approval |
+| Save corruption / upgrades | Atomic transactions, backups, migration and recovery tests |
+| Small-screen UI usability | Functional landscape prototypes throughout, physical device tests |
+| Brand and asset rights | Fictional defaults, review licenses and name clearance before release |
+
+## 16. Immediate next actions
+
+1. Commit the four working documents and reference schema to the repository. Keep schema validation output as reference evidence if desired.
+2. Create T0 milestone and first issues: pin toolchain, create minimal Godot project, compile native extension, SQLite round trip, Windows smoke build, Android landscape smoke build, CI/docs.
+3. Set up the Windows development environment and verify access to a physical Android test device. Exact toolchain versions must be checked against the chosen Godot release when installing.
+4. Complete T0 before expanding into world generation or final UI. Record results, then start T1.
+
+Suggested commit: `docs: add phased development roadmap and milestone gates`
+
+**Status:** working draft. No calendar duration, launch date, final budget, release size or unapproved gameplay formula is committed. The next implementation task is T0, not another full gameplay design pass.

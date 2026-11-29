@@ -1,0 +1,140 @@
+# The Greenlight — Godot 4 / GDScript / C++20 / SQLite
+
+# Godot generated files and editor cache
+.godot/
+.import/
+.mono/
+export_credentials.cfg
+*.translation
+# Keep project.godot, export_presets.cfg, *.uid, *.import and *.gdextension.
+
+# Native build outputs (GDExtension, SCons, CMake)
+/game/native/bin/
+/engine/build/
+/engine/bin/
+/build/
+/builds/
+/dist/
+.sconsign.dblite
+.sconsign.tmp
+.sconf_temp/
+.scons_cache/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+cmake-build-*/
+compile_commands.json
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.dSYM/
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+
+# Game exports and Android/iOS build artifacts
+*.pck
+*.apk
+*.aab
+*.ipa
+*.app/
+*.dmg
+.gradle/
+/game/android/build/build/
+/game/android/build/.gradle/
+/game/android/build/local.properties
+local.properties
+DerivedData/
+*.xcarchive
+*.xcuserstate
+xcuserdata/
+
+# Local career saves, generated databases and SQLite sidecars
+/saves/
+/careers/
+/game/saves/
+/game/careers/
+/database/generated/
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+# Allow intentionally versioned, small reproducible database fixtures.
+!/engine/tests/fixtures/**/*.db
+!/engine/tests/fixtures/**/*.sqlite
+!/engine/tests/fixtures/**/*.sqlite3
+# Keep SQL schemas, migrations and seed data under version control.
+
+# Python development utilities
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+
+# IDE and local developer settings
+.vs/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/tasks.json
+!.vscode/launch.json
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Secrets and signing credentials
+.env
+.env.*
+!.env.example
+!.env.template
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.mobileprovision
+*.key
+secrets.json
+
+# Local logs, crash dumps, test and benchmark outputs
+*.log
+*.tmp
+*.bak
+*.dmp
+/crash_reports/
+/test-results/
+/benchmark-results/
+/engine/benchmarks/results/
+
+# Operating system clutter
+.DS_Store
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*~
