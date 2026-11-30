@@ -8,3 +8,7 @@ compatibility_minimum = "4.5"
 windows.debug.x86_64 = "res://native/greenlight.windows.template_debug.x86_64.dll"
 
 windows.release.x86_64 = "res://native/greenlight.windows.template_release.x86_64.dll"
+
+android.debug.arm64 = "res://native/libgreenlight.android.template_debug.arm64.so"
+
+android.release.arm64 = "res://native/libgreenlight.android.template_release.arm64.so"

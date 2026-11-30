@@ -21,12 +21,19 @@ if env.get("is_msvc", False):
     env.Replace(SHLIBPREFIX="")
 else:
     env.Append(CXXFLAGS=["-std=c++20"])
+    
+# Android-specific configuration
+if env["platform"] == "android":
+    env.Replace(SHLIBPREFIX="lib")
+
+    env.Append(LIBS=["dl", "m"])
 
 sources = Glob("src/bridge/*.cpp")
 
 sources += [
     "third_party/sqlite/sqlite3.c"
 ]
+
 
 library = env.SharedLibrary(
     target="../game/native/greenlight"
