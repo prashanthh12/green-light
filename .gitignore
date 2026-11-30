@@ -25,31 +25,31 @@ cmake_install.cmake
 CTestTestfile.cmake
 cmake-build-*/
 compile_commands.json
-.o
-.obj
-.a
-.lib
-.so
-.so.*
-.dylib
-.dll
-.exe
-.pdb
-.ilk
-.exp
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
 .dSYM/
-.gcda
-.gcno
-.profraw
-.profdata
+*.gcda
+*.gcno
+*.profraw
+*.profdata
 
 # Game exports and Android/iOS build artifacts
-.pck
-.apk
-.aab
-.ipa
+*.pck
+*.apk
+*.aab
+*.ipa
 .app/
-.dmg
+*.dmg
 .gradle/
 /game/android/build/build/
 /game/android/build/.gradle/
@@ -66,18 +66,18 @@ xcuserdata/
 /game/saves/
 /game/careers/
 /database/generated/
-.db
-.sqlite
-.sqlite3
-.db-wal
-.db-shm
-.db-journal
-.sqlite-wal
-.sqlite-shm
-.sqlite-journal
-.sqlite3-wal
-.sqlite3-shm
-.sqlite3-journal
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
 # Allow intentionally versioned, small reproducible database fixtures.
 !/engine/tests/fixtures/**/*.db
 !/engine/tests/fixtures/**/*.sqlite
@@ -92,7 +92,7 @@ venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.coverage
+*.coverage
 .coverage.*
 htmlcov/
 .egg-info/
@@ -110,8 +110,8 @@ htmlcov/
 .sln.docstates
 
 # Secrets and signing credentials
-.env
-.env.*
+*.env
+*.env.*
 !.env.example
 !.env.template
 .jks
@@ -123,9 +123,9 @@ htmlcov/
 secrets.json
 
 # Local logs, crash dumps, test and benchmark outputs
-.log
-.tmp
-.bak
+*.log
+*.tmp
+*.bak
 .dmp
 /crash_reports/
 /test-results/
