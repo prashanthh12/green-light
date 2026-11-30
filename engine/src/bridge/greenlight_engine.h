@@ -27,6 +27,9 @@ namespace godot
             int64_t ticket_price
         ) const;
         String test_database(const String &database_path) const;
+        String test_transactions(
+            const String &database_path
+) const;
     };
 }
 

@@ -49,3 +49,73 @@ func _ready() -> void:
 
 	print(database_status)
 	print("Database location: ", database_path)
+
+		# T0.7 - Native integration tests
+
+	var transaction_path = ProjectSettings.globalize_path(
+        "user://greenlight_transaction_test.db"
+	)
+
+	var transaction_result = native_engine.test_transactions(
+		transaction_path
+	)
+
+	var checks = {
+		"Normal revenue":
+			native_engine.calculate_box_office(1000, 250) == 250000,
+
+		"Zero tickets":
+			native_engine.calculate_box_office(0, 250) == 0,
+
+		"Zero ticket price":
+			native_engine.calculate_box_office(1000, 0) == 0,
+
+		"Negative tickets":
+			native_engine.calculate_box_office(-100, 250) == -1,
+
+		"Negative ticket price":
+			native_engine.calculate_box_office(100, -250) == -1,
+
+		"Integer overflow":
+			native_engine.calculate_box_office(
+				9223372036854775807, 2
+			) == -1,
+
+		"SQLite transactions":
+			transaction_result.begins_with("PASS:")
+	}
+
+	# Attempt to open a directory as a database.
+	var invalid_path = ProjectSettings.globalize_path(
+        "user://"
+	)
+
+	var invalid_result = native_engine.test_database(
+		invalid_path
+	)
+	checks["Invalid database path"] = invalid_result.begins_with(
+        "SQLite open failed"
+	)
+
+	var passed = 0
+	print("\n--- GREENLIGHT INTEGRATION TESTS ---")
+	for test_name in checks:
+		if checks[test_name]:
+			print("[PASS] ", test_name)
+			passed += 1
+		else:
+			push_error("[FAIL] " + test_name)
+
+	print(transaction_result)
+
+	var summary = (
+        "Integration Tests: "
+		+ str(passed)
+		+ "/"
+		+ str(checks.size())
+		+ " Passed"
+	)
+
+	print(summary)
+
+	status_label.text += "\n\n" + summary
