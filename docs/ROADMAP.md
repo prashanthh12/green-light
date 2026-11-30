@@ -63,6 +63,20 @@ flowchart TD
 - [ ] Add CI for standalone C++ tests and schema smoke tests; document build commands, versions and known limitations.
 
 **Exit gate:** both platforms execute the native calculation and SQLite round trip, survive restart, and pass a rollback test. Build logs and device details are committed or attached to the milestone. If native packaging fails, resolve it or revisit the stack before T2. No full game UI is needed.
+## T0 — Technical Foundation
+
+- [x] T0.1 — Repository and folder structure
+- [x] T0.2 — Development tools
+- [x] T0.3 — Godot project initialization
+- [x] T0.4 — C++20 compiler verification
+- [x] T0.5 — GDExtension integration
+- [x] T0.6 — SQLite integration
+- [x] T0.7 — Native integration testing
+- [x] T0.8 — Windows standalone build
+- [x] T0.9 — Android landscape build
+- [x] T0.10 — Technical foundation validation
+
+Status: Completed
 
 ## 5. T1 — Reproducible performance benchmark
 
