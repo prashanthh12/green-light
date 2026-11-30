@@ -6,3 +6,5 @@ compatibility_minimum = "4.5"
 [libraries]
 
 windows.debug.x86_64 = "res://native/greenlight.windows.template_debug.x86_64.dll"
+
+windows.release.x86_64 = "res://native/greenlight.windows.template_release.x86_64.dll"
