@@ -100,8 +100,12 @@ namespace greenlight::benchmark
         std::cout << "Min: " << minimum << " us\n";
         std::cout << "Median: " << median << " us\n";
         std::cout << "Max: " << maximum << " us\n";
-        std::cout << "Median: " << median / 1000.0
-                  << " ms\n";
+        std::cout << "Median: "
+          << std::setprecision(6)
+          << median / 1000.0
+          << " ms\n";
+
+        std::cout << std::setprecision(3);
         std::cout << "Records/sec: " << throughput << '\n';
         std::cout << "Expected checksum: " << expected << '\n';
         std::cout << "Correctness: PASS\n";
