@@ -138,3 +138,13 @@ Thumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 
+# SCons build signature database
+*.sconsign.dblite
+*.dblite
+# C/C++ compilation artifacts
+*.o
+*.os
+*.obj
+*.pdb
+*.exp
+*.ilk
