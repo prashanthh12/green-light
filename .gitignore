@@ -114,7 +114,7 @@ htmlcov/
 *.env.*
 !.env.example
 !.env.template
-.jks
+*.jks
 *.keystore
 *.p12
 *.pfx
