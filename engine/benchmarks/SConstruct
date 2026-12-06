@@ -1,40 +1,228 @@
 #!/usr/bin/env python
 
 import os
+import sys
 
-env = Environment(
-    ENV=os.environ.copy(),
-    TARGET_ARCH="amd64"
+vars = Variables()
+vars.Add(
+    EnumVariable(
+        "platform",
+        "Target platform",
+        "windows",
+        allowed_values=("windows", "android")
+    )
+)
+vars.Add(
+    "android_api_level",
+    "Minimum Android API level (24+)",
+    "24"
+)
+vars.Add(
+    "ndk_version",
+    "Android NDK version under ANDROID_HOME/ndk",
+    "28.1.13356709"
+)
+vars.Add(
+    "ANDROID_HOME",
+    "Path to Android SDK",
+    os.environ.get("ANDROID_HOME", os.environ.get("ANDROID_SDK_ROOT", r"C:\Android\Sdk"))
 )
 
-# Optimized C++20 benchmark configuration
-env.Append(
-    CXXFLAGS=[
-        "/std:c++20",
-        "/O2",
-        "/EHsc"
-    ],
-    CPPDEFINES=["NDEBUG"]
-)
+target_platform = ARGUMENTS.get("platform", "windows").lower()
 
-# Object files
-main_object = env.Object(
-    target="../../builds/benchmarks/obj/main",
-    source="main.cpp"
-)
+if target_platform == "android":
+    env = Environment(
+        variables=vars,
+        ENV=os.environ.copy(),
+        tools=["g++", "gnulink", "ar"]
+    )
 
-workload_object = env.Object(
-    target="../../builds/benchmarks/obj/baseline_workload",
-    source="baseline_workload.cpp"
-)
+    api_level = str(env["android_api_level"])
+    if int(api_level) < 24:
+        print("WARNING: forcing minimum android_api_level=24.")
+        api_level = "24"
 
-# Standalone benchmark executable
-program = env.Program(
-    target="../../builds/benchmarks/greenlight_benchmarks",
-    source=[
-        main_object,
-        workload_object
+    ndk_root = os.environ.get("ANDROID_NDK_ROOT")
+    if not ndk_root:
+        ndk_root = os.path.join(str(env["ANDROID_HOME"]), "ndk", str(env["ndk_version"]))
+
+    toolchain_bin = os.path.join(
+        ndk_root, "toolchains", "llvm", "prebuilt", "windows-x86_64", "bin"
+    )
+    if not os.path.isdir(toolchain_bin):
+        print("ERROR: Android NDK LLVM toolchain not found at: " + toolchain_bin)
+        Exit(1)
+
+    target_triple = "aarch64-linux-android" + api_level
+    env["CC"] = os.path.join(toolchain_bin, "clang.exe")
+    env["CXX"] = os.path.join(toolchain_bin, "clang++.exe")
+    env["LINK"] = os.path.join(toolchain_bin, "clang++.exe")
+    env["AR"] = os.path.join(toolchain_bin, "llvm-ar.exe")
+    env["PROGSUFFIX"] = ""
+
+    env.Append(
+        CXXFLAGS=[
+            "--target=" + target_triple,
+            "-march=armv8-a",
+            "-std=c++20",
+            "-O2",
+            "-fPIE"
+        ],
+        LINKFLAGS=[
+            "--target=" + target_triple,
+            "-march=armv8-a",
+            "-fPIE",
+            "-pie",
+            "-static-libstdc++"
+        ],
+        CPPDEFINES=["NDEBUG"]
+    )
+    out_dir = "../../builds/benchmarks/android/arm64"
+    obj_dir = out_dir + "/obj"
+else:
+    env = Environment(
+        variables=vars,
+        ENV=os.environ.copy(),
+        TARGET_ARCH="amd64"
+    )
+    env.Append(
+        CXXFLAGS=[
+            "/std:c++20",
+            "/O2",
+            "/EHsc"
+        ],
+        CPPDEFINES=["NDEBUG"]
+    )
+    out_dir = "../../builds/benchmarks"
+    obj_dir = out_dir + "/obj"
+
+
+def make_objs(prefix, sources):
+    objs = []
+    for src in sources:
+        stem = os.path.splitext(os.path.basename(src))[0]
+        objs.append(env.Object(target=obj_dir + "/" + prefix + "_" + stem, source=src))
+    return objs
+
+
+# Shared reusable engine sources
+src_random = "../src/core/random/random_engine.cpp"
+src_memprof = "../src/core/profiling/memory_profiler.cpp"
+src_world_gen = "../src/application/world/world_generator.cpp"
+src_world_val = "../src/application/world/world_validator.cpp"
+src_world_fp = "../src/application/world/world_fingerprint.cpp"
+src_sim_eng = "../src/application/simulation/simulation_engine.cpp"
+src_sim_fp = "../src/application/simulation/simulation_fingerprint.cpp"
+src_t11_work = "baseline_workload.cpp"
+
+# Preserve original T1.1 object layout on Windows
+if target_platform == "windows":
+    t11_objs = [
+        env.Object(target=obj_dir + "/main", source="main.cpp"),
+        env.Object(target=obj_dir + "/baseline_workload", source=src_t11_work),
     ]
+else:
+    t11_objs = make_objs("t11", ["main.cpp", src_t11_work])
+
+t11_program = env.Program(
+    target=out_dir + "/greenlight_benchmarks",
+    source=t11_objs
 )
 
-Default(program)
+t12_program = env.Program(
+    target=out_dir + "/greenlight_world_benchmark",
+    source=make_objs("t12", [
+        "world_generation_main.cpp",
+        src_random,
+        src_world_gen,
+        src_world_val,
+        src_world_fp
+    ])
+)
+
+t13_program = env.Program(
+    target=out_dir + "/greenlight_simulation_benchmark",
+    source=make_objs("t13", [
+        "simulation_main.cpp",
+        src_random,
+        src_world_gen,
+        src_sim_eng,
+        src_sim_fp
+    ])
+)
+
+rng_compat_program = env.Program(
+    target=out_dir + "/greenlight_rng_compatibility",
+    source=make_objs("rngcompat", [
+        "../tests/random/rng_compatibility_main.cpp",
+        src_random,
+        src_world_gen,
+        src_sim_eng,
+        src_sim_fp
+    ])
+)
+
+mem_libs = ["psapi"] if target_platform == "windows" else []
+mem_program = env.Program(
+    target=out_dir + "/greenlight_memory_benchmark",
+    source=make_objs("memprof", [
+        "memory_profile_main.cpp",
+        src_memprof,
+        src_random,
+        src_world_gen,
+        src_sim_eng
+    ]),
+    LIBS=mem_libs
+)
+
+targets = [t11_program, t12_program, t13_program, rng_compat_program, mem_program]
+
+# On Android, also build all four correctness test executables into builds/benchmarks/android/arm64/
+if target_platform == "android":
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_world_tests",
+        source=make_objs("wgtest", [
+            "../tests/world/world_tests.cpp",
+            src_random,
+            src_world_gen,
+            src_world_val,
+            src_world_fp,
+            src_t11_work
+        ])
+    ))
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_rng_tests",
+        source=make_objs("rngtest", [
+            "../tests/random/rng_tests.cpp",
+            src_random,
+            src_world_gen,
+            src_world_fp,
+            src_sim_eng,
+            src_sim_fp
+        ])
+    ))
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_simulation_tests",
+        source=make_objs("simtest", [
+            "../tests/simulation/simulation_tests.cpp",
+            src_random,
+            src_world_gen,
+            src_world_val,
+            src_world_fp,
+            src_sim_eng,
+            src_sim_fp,
+            src_t11_work
+        ])
+    ))
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_sustained_tests",
+        source=make_objs("susttest", [
+            "../tests/simulation/sustained_tests.cpp",
+            src_random,
+            src_world_gen,
+            src_sim_eng,
+            src_sim_fp
+        ])
+    ))
+
+Default(targets)

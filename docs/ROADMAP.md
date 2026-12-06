@@ -89,6 +89,15 @@ Status: Completed
 
 **Exit gate:** reproducible baseline, documented hardware, verified results and an explicit stack go/no-go decision. Initial synthetic benchmarks cannot prove final game performance.
 
+### T1 — Recorded Progress (`docs/development/T1_PERFORMANCE_BENCHMARKS.md`)
+
+- [x] T1.1 — Baseline C++ revenue benchmark (Windows x86_64 & Pixel 7 Android ARM64)
+- [x] T1.2 — Procedural entity generation & world validation (Windows x86_64 & Pixel 7 Android ARM64; exact world fingerprint parity)
+- [x] T1.3 — Autonomous studio simulation prototype (Windows x86_64 & Pixel 7 Android ARM64)
+- [x] T1.3.1 — Simulation hardening (RNG state format v1, fingerprint v2, sustained 3650d Stress benchmark)
+- [x] T1.3.2 — Cross-platform validation & process memory profiling (completed for tested Windows x86_64 MSVC & Google Pixel 7 Android ARM64; bidirectional RNG portability verified 40/40; complete cross-platform career persistence not yet implemented; T1.8/T1.9 investigation opened for Android T0 APK idle PSS `260.85 MiB` vs `200 MiB` preliminary budget)
+- [ ] T1.4 — SQLite insertion and query benchmarks (next)
+
 ### Benchmark targets (TDD §20)
 
 | Metric | Windows MVP | Android MVP |
