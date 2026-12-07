@@ -1,0 +1,63 @@
+#ifndef GREENLIGHT_PERSISTENCE_SQLITE_SQLITE_CONNECTION_H
+#define GREENLIGHT_PERSISTENCE_SQLITE_SQLITE_CONNECTION_H
+
+#include "sqlite_statement.h"
+#include "sqlite3.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace greenlight::persistence::sqlite
+{
+    struct SqlitePragmaConfig
+    {
+        std::int64_t foreign_keys = 0;
+        std::string journal_mode;
+        std::int64_t synchronous = -1;
+        std::int64_t page_size = 0;
+        std::int64_t cache_size = 0;
+        std::int64_t page_count = 0;
+    };
+
+    /**
+     * Non-copyable, movable RAII wrapper around an on-disk sqlite3 connection.
+     */
+    class SqliteConnection
+    {
+    public:
+        SqliteConnection() noexcept = default;
+        ~SqliteConnection() noexcept;
+
+        SqliteConnection(const SqliteConnection&) = delete;
+        SqliteConnection& operator=(const SqliteConnection&) = delete;
+
+        SqliteConnection(SqliteConnection&& other) noexcept;
+        SqliteConnection& operator=(SqliteConnection&& other) noexcept;
+
+        bool open(const std::string& path, bool read_write_create = true);
+        void close() noexcept;
+
+        bool is_open() const noexcept;
+        sqlite3* handle() const noexcept;
+        const std::string& last_error() const noexcept;
+
+        bool configure_baseline();
+        bool read_effective_pragmas(SqlitePragmaConfig& out_config);
+
+        bool execute(const char* sql);
+        SqliteStatement prepare(const char* sql);
+
+        bool query_int64(const char* sql, std::int64_t& out_value);
+        bool query_text(const char* sql, std::string& out_value);
+        std::vector<std::string> read_compile_options();
+
+        static const char* sqlite_version() noexcept;
+
+    private:
+        sqlite3* db_ = nullptr;
+        std::string last_error_;
+    };
+}
+
+#endif

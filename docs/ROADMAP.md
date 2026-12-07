@@ -96,7 +96,8 @@ Status: Completed
 - [x] T1.3 — Autonomous studio simulation prototype (Windows x86_64 & Pixel 7 Android ARM64)
 - [x] T1.3.1 — Simulation hardening (RNG state format v1, fingerprint v2, sustained 3650d Stress benchmark)
 - [x] T1.3.2 — Cross-platform validation & process memory profiling (completed for tested Windows x86_64 MSVC & Google Pixel 7 Android ARM64; bidirectional RNG portability verified 40/40; complete cross-platform career persistence not yet implemented; T1.8/T1.9 investigation opened for Android T0 APK idle PSS `260.85 MiB` vs `200 MiB` preliminary budget)
-- [ ] T1.4 — SQLite insertion and query benchmarks (next)
+- [x] T1.4 — SQLite insertion and query benchmarks (Windows x86_64 MSVC & Google Pixel 7 Android ARM64 completed: `26/26` DB tests on both platforms, `78` total tests per platform, MVP/Medium/Stress up to `1,231,695` rows across `Q01`–`Q20`, `idx_fin_movie_day` extended covering index achieving `1.030 ms` / `0.745 ms` on `Q12` and `117.196 ms` / `88.240 ms` on `Q20`, bidirectional Windows ↔ Android `.db` portability verified for both MVP and Stress)
+- [ ] T1.5 — SQLite transactions (next)
 
 ### Benchmark targets (TDD §20)
 

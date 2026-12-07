@@ -113,7 +113,7 @@ $specs | Out-File -FilePath (Join-Path $ResultsDir "device_specs.txt") -Encoding
 Write-Host "Using ADB: $adbPath | Device: $DeviceSerial | ABIs: $abiList"
 
 # 6. Prepare isolated remote directory.
-Invoke-Adb @("shell", "rm -rf $RemoteDir && mkdir -p $RemoteDir/rng_win_to_android $RemoteDir/rng_android_to_win") | Out-Null
+Invoke-Adb @("shell", "rm -rf $RemoteDir && mkdir -p $RemoteDir/rng_win_to_android $RemoteDir/rng_android_to_win $RemoteDir/sqlite_tmp") | Out-Null
 
 $executables = @(
     "greenlight_benchmarks",
@@ -124,7 +124,9 @@ $executables = @(
     "greenlight_rng_tests",
     "greenlight_sustained_tests",
     "greenlight_rng_compatibility",
-    "greenlight_memory_benchmark"
+    "greenlight_memory_benchmark",
+    "greenlight_sqlite_tests",
+    "greenlight_sqlite_benchmark"
 )
 
 # 7 & 8. Transfer executables and set permissions.
@@ -153,22 +155,52 @@ if ($LASTEXITCODE -ne 0) {
 }
 Invoke-Adb @("push", "$winExportDir/.", "$RemoteDir/rng_win_to_android/") | Out-Null
 
-# 9 & 10. Execute tests, benchmarks, bidirectional RNG checks, and memory scenarios.
+# Generate Windows portable SQLite benchmark DBs (MVP + Stress) for Windows -> Android verification.
+$winDbPathMvp = Join-Path $ResultsDir "win_portable_mvp.db"
+$winDbPathStress = Join-Path $ResultsDir "win_portable_stress.db"
+$winSqliteBench = Join-Path $WindowsBinDir "greenlight_sqlite_benchmark.exe"
+if (-not (Test-Path $winSqliteBench)) {
+    Write-Error "ERROR: Missing Windows SQLite benchmark executable: $winSqliteBench"
+    exit 1
+}
+& $winSqliteBench "--mode=export-db" "--scenario=mvp" "--db=$winDbPathMvp" | Out-File -FilePath (Join-Path $ResultsDir "win_sqlite_export_mvp.txt") -Encoding utf8
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "ERROR: Windows SQLite MVP export failed."
+    exit 1
+}
+& $winSqliteBench "--mode=export-db" "--scenario=stress" "--db=$winDbPathStress" | Out-File -FilePath (Join-Path $ResultsDir "win_sqlite_export_stress.txt") -Encoding utf8
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "ERROR: Windows SQLite Stress export failed."
+    exit 1
+}
+Invoke-Adb @("push", $winDbPathMvp, "$RemoteDir/sqlite_tmp/win_portable_mvp.db") | Out-Null
+Invoke-Adb @("push", $winDbPathStress, "$RemoteDir/sqlite_tmp/win_portable_stress.db") | Out-Null
+
+# 9 & 10. Execute tests, benchmarks, bidirectional RNG/SQLite checks, and memory scenarios.
 $runs = @(
     @{ Name = "world_tests"; Cmd = "$RemoteDir/greenlight_world_tests" },
     @{ Name = "rng_tests"; Cmd = "$RemoteDir/greenlight_rng_tests" },
     @{ Name = "simulation_tests"; Cmd = "$RemoteDir/greenlight_simulation_tests" },
     @{ Name = "sustained_tests"; Cmd = "$RemoteDir/greenlight_sustained_tests" },
+    @{ Name = "sqlite_tests"; Cmd = "$RemoteDir/greenlight_sqlite_tests --dir=$RemoteDir/sqlite_tmp/unit" },
     @{ Name = "t11_benchmarks"; Cmd = "$RemoteDir/greenlight_benchmarks" },
     @{ Name = "t12_world_benchmark"; Cmd = "$RemoteDir/greenlight_world_benchmark" },
     @{ Name = "t13_simulation_benchmark"; Cmd = "$RemoteDir/greenlight_simulation_benchmark" },
+    @{ Name = "t14_sqlite_benchmark"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --dir=$RemoteDir/sqlite_tmp/bench" },
     @{ Name = "rng_win_to_android_verify"; Cmd = "$RemoteDir/greenlight_rng_compatibility --mode=verify --dir=$RemoteDir/rng_win_to_android" },
     @{ Name = "rng_android_export"; Cmd = "$RemoteDir/greenlight_rng_compatibility --mode=export --dir=$RemoteDir/rng_android_to_win" },
+    @{ Name = "sqlite_win_to_android_mvp_verify"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=verify-db --scenario=mvp --db=$RemoteDir/sqlite_tmp/win_portable_mvp.db" },
+    @{ Name = "sqlite_win_to_android_stress_verify"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=verify-db --scenario=stress --db=$RemoteDir/sqlite_tmp/win_portable_stress.db" },
+    @{ Name = "sqlite_android_mvp_export"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=export-db --scenario=mvp --db=$RemoteDir/sqlite_tmp/and_portable_mvp.db" },
+    @{ Name = "sqlite_android_stress_export"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=export-db --scenario=stress --db=$RemoteDir/sqlite_tmp/and_portable_stress.db" },
     @{ Name = "mem_mvp"; Cmd = "$RemoteDir/greenlight_memory_benchmark --scenario=mvp" },
     @{ Name = "mem_medium"; Cmd = "$RemoteDir/greenlight_memory_benchmark --scenario=medium" },
     @{ Name = "mem_stress_365"; Cmd = "$RemoteDir/greenlight_memory_benchmark --scenario=stress-365" },
     @{ Name = "mem_stress_sustained_3650"; Cmd = "$RemoteDir/greenlight_memory_benchmark --scenario=stress-sustained-3650" },
-    @{ Name = "mem_growth"; Cmd = "$RemoteDir/greenlight_memory_benchmark --scenario=growth" }
+    @{ Name = "mem_growth"; Cmd = "$RemoteDir/greenlight_memory_benchmark --scenario=growth" },
+    @{ Name = "mem_sqlite_mvp"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=memory --scenario=mvp --dir=$RemoteDir/sqlite_tmp/mem" },
+    @{ Name = "mem_sqlite_medium"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=memory --scenario=medium --dir=$RemoteDir/sqlite_tmp/mem" },
+    @{ Name = "mem_sqlite_stress"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=memory --scenario=stress --dir=$RemoteDir/sqlite_tmp/mem" }
 )
 
 $failures = 0
@@ -195,6 +227,34 @@ $winVerifyOut | Out-File -FilePath (Join-Path $ResultsDir "rng_android_to_win_ve
 Write-Host "  ExitCode=$winVerifyExit -> $(Join-Path $ResultsDir 'rng_android_to_win_verify.txt')"
 if ($winVerifyExit -ne 0) {
     Write-Warning "FAILED: Android -> Windows RNG verification exited with $winVerifyExit"
+    $failures++
+}
+
+# Pull Android-exported SQLite benchmark DBs (MVP + Stress) and verify on Windows (Android -> Windows).
+$andDbMvpLocal = Join-Path $ResultsDir "and_portable_mvp.db"
+$andDbStressLocal = Join-Path $ResultsDir "and_portable_stress.db"
+if (Test-Path $andDbMvpLocal) { Remove-Item -Force $andDbMvpLocal }
+if (Test-Path $andDbStressLocal) { Remove-Item -Force $andDbStressLocal }
+Invoke-Adb @("pull", "$RemoteDir/sqlite_tmp/and_portable_mvp.db", $andDbMvpLocal) | Out-Null
+Invoke-Adb @("pull", "$RemoteDir/sqlite_tmp/and_portable_stress.db", $andDbStressLocal) | Out-Null
+
+Write-Host "Verifying Android -> Windows SQLite MVP DB compatibility on Windows..."
+$winDbVerifyMvpOut = & $winSqliteBench "--mode=verify-db" "--scenario=mvp" "--db=$andDbMvpLocal" 2>&1
+$winDbVerifyMvpExit = $LASTEXITCODE
+$winDbVerifyMvpOut | Out-File -FilePath (Join-Path $ResultsDir "sqlite_android_to_win_mvp_verify.txt") -Encoding utf8
+Write-Host "  ExitCode=$winDbVerifyMvpExit -> $(Join-Path $ResultsDir 'sqlite_android_to_win_mvp_verify.txt')"
+if ($winDbVerifyMvpExit -ne 0) {
+    Write-Warning "FAILED: Android -> Windows SQLite MVP verification exited with $winDbVerifyMvpExit"
+    $failures++
+}
+
+Write-Host "Verifying Android -> Windows SQLite Stress DB compatibility on Windows..."
+$winDbVerifyStressOut = & $winSqliteBench "--mode=verify-db" "--scenario=stress" "--db=$andDbStressLocal" 2>&1
+$winDbVerifyStressExit = $LASTEXITCODE
+$winDbVerifyStressOut | Out-File -FilePath (Join-Path $ResultsDir "sqlite_android_to_win_stress_verify.txt") -Encoding utf8
+Write-Host "  ExitCode=$winDbVerifyStressExit -> $(Join-Path $ResultsDir 'sqlite_android_to_win_stress_verify.txt')"
+if ($winDbVerifyStressExit -ne 0) {
+    Write-Warning "FAILED: Android -> Windows SQLite Stress verification exited with $winDbVerifyStressExit"
     $failures++
 }
 

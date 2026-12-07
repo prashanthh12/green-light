@@ -34,7 +34,7 @@ if target_platform == "android":
     env = Environment(
         variables=vars,
         ENV=os.environ.copy(),
-        tools=["g++", "gnulink", "ar"]
+        tools=["gcc", "g++", "gnulink", "ar"]
     )
 
     api_level = str(env["android_api_level"])
@@ -61,6 +61,13 @@ if target_platform == "android":
     env["PROGSUFFIX"] = ""
 
     env.Append(
+        CPPPATH=["../third_party/sqlite"],
+        CFLAGS=[
+            "--target=" + target_triple,
+            "-march=armv8-a",
+            "-O2",
+            "-fPIE"
+        ],
         CXXFLAGS=[
             "--target=" + target_triple,
             "-march=armv8-a",
@@ -86,6 +93,8 @@ else:
         TARGET_ARCH="amd64"
     )
     env.Append(
+        CPPPATH=["../third_party/sqlite"],
+        CFLAGS=["/O2"],
         CXXFLAGS=[
             "/std:c++20",
             "/O2",
@@ -113,6 +122,11 @@ src_world_val = "../src/application/world/world_validator.cpp"
 src_world_fp = "../src/application/world/world_fingerprint.cpp"
 src_sim_eng = "../src/application/simulation/simulation_engine.cpp"
 src_sim_fp = "../src/application/simulation/simulation_fingerprint.cpp"
+src_sqlite_c = "../third_party/sqlite/sqlite3.c"
+src_sqlite_conn = "../src/persistence/sqlite/sqlite_connection.cpp"
+src_sqlite_stmt = "../src/persistence/sqlite/sqlite_statement.cpp"
+src_sqlite_tx = "../src/persistence/sqlite/sqlite_transaction.cpp"
+src_sqlite_repo = "../src/persistence/benchmark/sqlite_benchmark_repository.cpp"
 src_t11_work = "baseline_workload.cpp"
 
 # Preserve original T1.1 object layout on Windows
@@ -175,10 +189,53 @@ mem_program = env.Program(
     LIBS=mem_libs
 )
 
-targets = [t11_program, t12_program, t13_program, rng_compat_program, mem_program]
+sqlite_c_obj = env.Object(
+    target=obj_dir + "/sqlite_sqlite3",
+    source=src_sqlite_c
+)
 
-# On Android, also build all four correctness test executables into builds/benchmarks/android/arm64/
+sqlite_bench_program = env.Program(
+    target=out_dir + "/greenlight_sqlite_benchmark",
+    source=[sqlite_c_obj] + make_objs("sqlbench", [
+        "sqlite_benchmark_main.cpp",
+        src_memprof,
+        src_random,
+        src_world_gen,
+        src_world_val,
+        src_world_fp,
+        src_sqlite_conn,
+        src_sqlite_stmt,
+        src_sqlite_tx,
+        src_sqlite_repo
+    ]),
+    LIBS=mem_libs
+)
+
+targets = [
+    t11_program,
+    t12_program,
+    t13_program,
+    rng_compat_program,
+    mem_program,
+    sqlite_bench_program
+]
+
+# On Android, also build all five correctness test executables into builds/benchmarks/android/arm64/
 if target_platform == "android":
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_sqlite_tests",
+        source=[sqlite_c_obj] + make_objs("sqltest", [
+            "../tests/sqlite/sqlite_tests.cpp",
+            src_random,
+            src_world_gen,
+            src_world_val,
+            src_world_fp,
+            src_sqlite_conn,
+            src_sqlite_stmt,
+            src_sqlite_tx,
+            src_sqlite_repo
+        ])
+    ))
     targets.append(env.Program(
         target=out_dir + "/greenlight_world_tests",
         source=make_objs("wgtest", [

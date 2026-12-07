@@ -19,6 +19,9 @@ This builds:
 - `builds/benchmarks/greenlight_simulation_benchmark.exe` (T1.3 / T1.3.1 autonomous studio simulation)
 - `builds/benchmarks/greenlight_rng_compatibility.exe` (T1.3.2 portable RNG export/verify utility)
 - `builds/benchmarks/greenlight_memory_benchmark.exe` (T1.3.2 process memory & growth profiler)
+- `builds/benchmarks/greenlight_sqlite_benchmark.exe` (T1.4 SQLite insertion, query, memory, and portability benchmark)
+
+To build all Windows test executables under `builds/tests/`, run SCons inside `engine/tests/{world,random,simulation,sqlite}`.
 
 ## Build & Run (Android ARM64)
 
@@ -28,7 +31,7 @@ python -m SCons platform=android android_api_level=24 ndk_version=28.1.13356709 
 powershell -ExecutionPolicy Bypass -File E:\GreenLight\tools\android\run_native_tests.ps1
 ```
 
-This builds all 9 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`.
+This builds all 11 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`.
 
 ## Run
 
@@ -66,6 +69,11 @@ cd E:\GreenLight\builds\benchmarks
 
 - `greenlight_rng_compatibility` tests `40` `(seed, draw_count)` state/sequence vectors (`10,000` raw `uint32_t` + `2,000` bounded draws each) bidirectionally between Windows MSVC and Android NDK Clang (`--mode=export` / `--mode=verify`).
 - `greenlight_memory_benchmark` profiles fresh-process resident/peak/private memory across `mvp`, `medium`, `stress-365`, `stress-sustained-3650`, and `growth` cycles.
+
+### T1.4 — SQLite Insertion & Query Performance (`greenlight_sqlite_benchmark`)
+
+- SQLite amalgamation `3.54.1` compiled as C, with baseline durability and integrity (`PRAGMA foreign_keys = ON`, `journal_mode = DELETE`, `synchronous = FULL`, `page_size = 4096`, `cache_size = -2000`, `38` compile options reported).
+- Tests MVP (`11,780` rows), Medium (`126,325` rows), and Stress (`1,231,695` rows) across 7 tables and 9 indexes (with trailing `amount_minor` covering `idx_fin_movie_day`), validated by `26` SQLite unit/integration tests (`DB-001`–`DB-026`): `3` fresh-DB lifecycle reps (`min / median / max`), pre-indexed insertion, `20` SQL workloads (`Q01`–`Q20`) measuring unindexed (`prepare + exec`; reduced to `warmup=1, n=3` when unindexed probe `> 500 ms`), indexed (`prepare + exec`), and prepared-reuse (`execute-only`) with `EXPLAIN QUERY PLAN`, reopened-connection cold vs. warm checks, world round-trip fingerprint + C++ fixture verification (`Q01`–`Q20` C++ verified, unidx/idx parity), Q20 candidate/planner comparison (`--mode=q20-study`), 9-stage process memory profiling (`--mode=memory`), and bidirectional MVP/Stress `.db` export/verify (`--mode=export-db` / `--mode=verify-db` with `--scenario=mvp|medium|stress`).
 
 ## Limitations
 
