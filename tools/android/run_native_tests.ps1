@@ -3,7 +3,8 @@ param(
     [string]$AndroidBinDir = "E:\GreenLight\builds\benchmarks\android\arm64",
     [string]$WindowsBinDir = "E:\GreenLight\builds\benchmarks",
     [string]$ResultsDir = "E:\GreenLight\builds\benchmarks\android\results",
-    [string]$RemoteDir = "/data/local/tmp/greenlight"
+    [string]$RemoteDir = "/data/local/tmp/greenlight",
+    [switch]$SkipExpensiveBenchmarks
 )
 
 $ErrorActionPreference = "Stop"
@@ -126,7 +127,9 @@ $executables = @(
     "greenlight_rng_compatibility",
     "greenlight_memory_benchmark",
     "greenlight_sqlite_tests",
-    "greenlight_sqlite_benchmark"
+    "greenlight_sqlite_benchmark",
+    "greenlight_transaction_tests",
+    "greenlight_transaction_benchmark"
 )
 
 # 7 & 8. Transfer executables and set permissions.
@@ -176,6 +179,20 @@ if ($LASTEXITCODE -ne 0) {
 Invoke-Adb @("push", $winDbPathMvp, "$RemoteDir/sqlite_tmp/win_portable_mvp.db") | Out-Null
 Invoke-Adb @("push", $winDbPathStress, "$RemoteDir/sqlite_tmp/win_portable_stress.db") | Out-Null
 
+# Export Windows live-WAL online backup portable DB for Windows -> Android WAL backup test.
+$winWalBackupPath = Join-Path $ResultsDir "win_wal_backup_portable.db"
+$winTxBench = Join-Path $WindowsBinDir "greenlight_transaction_benchmark.exe"
+if (-not (Test-Path $winTxBench)) {
+    Write-Error "ERROR: Missing Windows transaction benchmark executable: $winTxBench"
+    exit 1
+}
+& $winTxBench "--mode=export-wal-backup" "--db=$winWalBackupPath" | Out-File -FilePath (Join-Path $ResultsDir "win_wal_backup_export.txt") -Encoding utf8
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "ERROR: Windows WAL backup export failed."
+    exit 1
+}
+Invoke-Adb @("push", $winWalBackupPath, "$RemoteDir/sqlite_tmp/win_wal_backup_portable.db") | Out-Null
+
 # 9 & 10. Execute tests, benchmarks, bidirectional RNG/SQLite checks, and memory scenarios.
 $runs = @(
     @{ Name = "world_tests"; Cmd = "$RemoteDir/greenlight_world_tests" },
@@ -200,8 +217,30 @@ $runs = @(
     @{ Name = "mem_growth"; Cmd = "$RemoteDir/greenlight_memory_benchmark --scenario=growth" },
     @{ Name = "mem_sqlite_mvp"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=memory --scenario=mvp --dir=$RemoteDir/sqlite_tmp/mem" },
     @{ Name = "mem_sqlite_medium"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=memory --scenario=medium --dir=$RemoteDir/sqlite_tmp/mem" },
-    @{ Name = "mem_sqlite_stress"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=memory --scenario=stress --dir=$RemoteDir/sqlite_tmp/mem" }
+    @{ Name = "mem_sqlite_stress"; Cmd = "$RemoteDir/greenlight_sqlite_benchmark --mode=memory --scenario=stress --dir=$RemoteDir/sqlite_tmp/mem" },
+    @{ Name = "transaction_tests"; Cmd = "$RemoteDir/greenlight_transaction_tests --dir=$RemoteDir/sqlite_tmp/tx_unit" },
+    @{ Name = "t15_concurrency"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=concurrency --dir=$RemoteDir/sqlite_tmp/tx_conc" },
+    @{ Name = "t15_transaction_benchmark"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --dir=$RemoteDir/sqlite_tmp/tx_bench" },
+    @{ Name = "t15_shortlist_s2"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/tx_sl2" },
+    @{ Name = "t15_shortlist_s3"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/tx_sl3" },
+    @{ Name = "mem_transaction"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/tx_mem" },
+    @{ Name = "wal_backup_win_to_android_verify"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=verify-wal-backup --db=$RemoteDir/sqlite_tmp/win_wal_backup_portable.db" },
+    @{ Name = "wal_backup_android_export"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=export-wal-backup --db=$RemoteDir/sqlite_tmp/and_wal_backup_portable.db --dir=$RemoteDir/sqlite_tmp/tx_exp" }
 )
+
+if ($SkipExpensiveBenchmarks) {
+    $runs = @(
+        @{ Name = "world_tests"; Cmd = "$RemoteDir/greenlight_world_tests" },
+        @{ Name = "rng_tests"; Cmd = "$RemoteDir/greenlight_rng_tests" },
+        @{ Name = "simulation_tests"; Cmd = "$RemoteDir/greenlight_simulation_tests" },
+        @{ Name = "sustained_tests"; Cmd = "$RemoteDir/greenlight_sustained_tests" },
+        @{ Name = "sqlite_tests"; Cmd = "$RemoteDir/greenlight_sqlite_tests --dir=$RemoteDir/sqlite_tmp/unit" },
+        @{ Name = "transaction_tests"; Cmd = "$RemoteDir/greenlight_transaction_tests --dir=$RemoteDir/sqlite_tmp/tx_unit" },
+        @{ Name = "t15_concurrency"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=concurrency --dir=$RemoteDir/sqlite_tmp/tx_conc" },
+        @{ Name = "wal_backup_win_to_android_verify"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=verify-wal-backup --db=$RemoteDir/sqlite_tmp/win_wal_backup_portable.db" },
+        @{ Name = "wal_backup_android_export"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=export-wal-backup --db=$RemoteDir/sqlite_tmp/and_wal_backup_portable.db --dir=$RemoteDir/sqlite_tmp/tx_exp" }
+    )
+}
 
 $failures = 0
 foreach ($r in $runs) {
@@ -215,46 +254,63 @@ foreach ($r in $runs) {
     }
 }
 
-# Pull Android-exported RNG vectors and verify on Windows (Android -> Windows).
-$androidExportLocal = Join-Path $ResultsDir "rng_android_to_win"
-if (Test-Path $androidExportLocal) { Remove-Item -Recurse -Force $androidExportLocal }
-Invoke-Adb @("pull", "$RemoteDir/rng_android_to_win", $ResultsDir) | Out-Null
+if (-not $SkipExpensiveBenchmarks) {
+    # Pull Android-exported RNG vectors and verify on Windows (Android -> Windows).
+    $androidExportLocal = Join-Path $ResultsDir "rng_android_to_win"
+    if (Test-Path $androidExportLocal) { Remove-Item -Recurse -Force $androidExportLocal }
+    Invoke-Adb @("pull", "$RemoteDir/rng_android_to_win", $ResultsDir) | Out-Null
 
-Write-Host "Verifying Android -> Windows RNG compatibility on Windows..."
-$winVerifyOut = & $winCompatExe "--mode=verify" "--dir=$androidExportLocal" 2>&1
-$winVerifyExit = $LASTEXITCODE
-$winVerifyOut | Out-File -FilePath (Join-Path $ResultsDir "rng_android_to_win_verify.txt") -Encoding utf8
-Write-Host "  ExitCode=$winVerifyExit -> $(Join-Path $ResultsDir 'rng_android_to_win_verify.txt')"
-if ($winVerifyExit -ne 0) {
-    Write-Warning "FAILED: Android -> Windows RNG verification exited with $winVerifyExit"
-    $failures++
+    Write-Host "Verifying Android -> Windows RNG compatibility on Windows..."
+    $winVerifyOut = & $winCompatExe "--mode=verify" "--dir=$androidExportLocal" 2>&1
+    $winVerifyExit = $LASTEXITCODE
+    $winVerifyOut | Out-File -FilePath (Join-Path $ResultsDir "rng_android_to_win_verify.txt") -Encoding utf8
+    Write-Host "  ExitCode=$winVerifyExit -> $(Join-Path $ResultsDir 'rng_android_to_win_verify.txt')"
+    if ($winVerifyExit -ne 0) {
+        Write-Warning "FAILED: Android -> Windows RNG verification exited with $winVerifyExit"
+        $failures++
+    }
+
+    # Pull Android-exported SQLite benchmark DBs (MVP + Stress) and verify on Windows (Android -> Windows).
+    $andDbMvpLocal = Join-Path $ResultsDir "and_portable_mvp.db"
+    $andDbStressLocal = Join-Path $ResultsDir "and_portable_stress.db"
+    if (Test-Path $andDbMvpLocal) { Remove-Item -Force $andDbMvpLocal }
+    if (Test-Path $andDbStressLocal) { Remove-Item -Force $andDbStressLocal }
+    Invoke-Adb @("pull", "$RemoteDir/sqlite_tmp/and_portable_mvp.db", $andDbMvpLocal) | Out-Null
+    Invoke-Adb @("pull", "$RemoteDir/sqlite_tmp/and_portable_stress.db", $andDbStressLocal) | Out-Null
+
+    Write-Host "Verifying Android -> Windows SQLite MVP DB compatibility on Windows..."
+    $winDbVerifyMvpOut = & $winSqliteBench "--mode=verify-db" "--scenario=mvp" "--db=$andDbMvpLocal" 2>&1
+    $winDbVerifyMvpExit = $LASTEXITCODE
+    $winDbVerifyMvpOut | Out-File -FilePath (Join-Path $ResultsDir "sqlite_android_to_win_mvp_verify.txt") -Encoding utf8
+    Write-Host "  ExitCode=$winDbVerifyMvpExit -> $(Join-Path $ResultsDir 'sqlite_android_to_win_mvp_verify.txt')"
+    if ($winDbVerifyMvpExit -ne 0) {
+        Write-Warning "FAILED: Android -> Windows SQLite MVP verification exited with $winDbVerifyMvpExit"
+        $failures++
+    }
+
+    Write-Host "Verifying Android -> Windows SQLite Stress DB compatibility on Windows..."
+    $winDbVerifyStressOut = & $winSqliteBench "--mode=verify-db" "--scenario=stress" "--db=$andDbStressLocal" 2>&1
+    $winDbVerifyStressExit = $LASTEXITCODE
+    $winDbVerifyStressOut | Out-File -FilePath (Join-Path $ResultsDir "sqlite_android_to_win_stress_verify.txt") -Encoding utf8
+    Write-Host "  ExitCode=$winDbVerifyStressExit -> $(Join-Path $ResultsDir 'sqlite_android_to_win_stress_verify.txt')"
+    if ($winDbVerifyStressExit -ne 0) {
+        Write-Warning "FAILED: Android -> Windows SQLite Stress verification exited with $winDbVerifyStressExit"
+        $failures++
+    }
 }
 
-# Pull Android-exported SQLite benchmark DBs (MVP + Stress) and verify on Windows (Android -> Windows).
-$andDbMvpLocal = Join-Path $ResultsDir "and_portable_mvp.db"
-$andDbStressLocal = Join-Path $ResultsDir "and_portable_stress.db"
-if (Test-Path $andDbMvpLocal) { Remove-Item -Force $andDbMvpLocal }
-if (Test-Path $andDbStressLocal) { Remove-Item -Force $andDbStressLocal }
-Invoke-Adb @("pull", "$RemoteDir/sqlite_tmp/and_portable_mvp.db", $andDbMvpLocal) | Out-Null
-Invoke-Adb @("pull", "$RemoteDir/sqlite_tmp/and_portable_stress.db", $andDbStressLocal) | Out-Null
+# Pull Android-exported WAL online backup portable DB and verify on Windows (Android -> Windows).
+$andWalBackupLocal = Join-Path $ResultsDir "and_wal_backup_portable.db"
+if (Test-Path $andWalBackupLocal) { Remove-Item -Force $andWalBackupLocal }
+Invoke-Adb @("pull", "$RemoteDir/sqlite_tmp/and_wal_backup_portable.db", $andWalBackupLocal) | Out-Null
 
-Write-Host "Verifying Android -> Windows SQLite MVP DB compatibility on Windows..."
-$winDbVerifyMvpOut = & $winSqliteBench "--mode=verify-db" "--scenario=mvp" "--db=$andDbMvpLocal" 2>&1
-$winDbVerifyMvpExit = $LASTEXITCODE
-$winDbVerifyMvpOut | Out-File -FilePath (Join-Path $ResultsDir "sqlite_android_to_win_mvp_verify.txt") -Encoding utf8
-Write-Host "  ExitCode=$winDbVerifyMvpExit -> $(Join-Path $ResultsDir 'sqlite_android_to_win_mvp_verify.txt')"
-if ($winDbVerifyMvpExit -ne 0) {
-    Write-Warning "FAILED: Android -> Windows SQLite MVP verification exited with $winDbVerifyMvpExit"
-    $failures++
-}
-
-Write-Host "Verifying Android -> Windows SQLite Stress DB compatibility on Windows..."
-$winDbVerifyStressOut = & $winSqliteBench "--mode=verify-db" "--scenario=stress" "--db=$andDbStressLocal" 2>&1
-$winDbVerifyStressExit = $LASTEXITCODE
-$winDbVerifyStressOut | Out-File -FilePath (Join-Path $ResultsDir "sqlite_android_to_win_stress_verify.txt") -Encoding utf8
-Write-Host "  ExitCode=$winDbVerifyStressExit -> $(Join-Path $ResultsDir 'sqlite_android_to_win_stress_verify.txt')"
-if ($winDbVerifyStressExit -ne 0) {
-    Write-Warning "FAILED: Android -> Windows SQLite Stress verification exited with $winDbVerifyStressExit"
+Write-Host "Verifying Android -> Windows WAL online backup portability on Windows..."
+$winWalVerifyOut = & $winTxBench "--mode=verify-wal-backup" "--db=$andWalBackupLocal" 2>&1
+$winWalVerifyExit = $LASTEXITCODE
+$winWalVerifyOut | Out-File -FilePath (Join-Path $ResultsDir "wal_backup_android_to_win_verify.txt") -Encoding utf8
+Write-Host "  ExitCode=$winWalVerifyExit -> $(Join-Path $ResultsDir 'wal_backup_android_to_win_verify.txt')"
+if ($winWalVerifyExit -ne 0) {
+    Write-Warning "FAILED: Android -> Windows WAL backup verification exited with $winWalVerifyExit"
     $failures++
 }
 

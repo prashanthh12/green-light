@@ -126,7 +126,11 @@ src_sqlite_c = "../third_party/sqlite/sqlite3.c"
 src_sqlite_conn = "../src/persistence/sqlite/sqlite_connection.cpp"
 src_sqlite_stmt = "../src/persistence/sqlite/sqlite_statement.cpp"
 src_sqlite_tx = "../src/persistence/sqlite/sqlite_transaction.cpp"
+src_sqlite_cfg = "../src/persistence/sqlite/sqlite_configuration.cpp"
 src_sqlite_repo = "../src/persistence/benchmark/sqlite_benchmark_repository.cpp"
+src_tx_fixture = "../src/persistence/benchmark/transaction/transaction_fixture.cpp"
+src_tx_workloads = "../src/persistence/benchmark/transaction/transaction_workloads.cpp"
+src_tx_recovery = "../src/persistence/benchmark/transaction/recovery_workloads.cpp"
 src_t11_work = "baseline_workload.cpp"
 
 # Preserve original T1.1 object layout on Windows
@@ -211,17 +215,58 @@ sqlite_bench_program = env.Program(
     LIBS=mem_libs
 )
 
+tx_bench_program = env.Program(
+    target=out_dir + "/greenlight_transaction_benchmark",
+    source=[sqlite_c_obj] + make_objs("txbench", [
+        "transaction_benchmark_main.cpp",
+        src_memprof,
+        src_random,
+        src_world_gen,
+        src_world_val,
+        src_world_fp,
+        src_sqlite_conn,
+        src_sqlite_stmt,
+        src_sqlite_tx,
+        src_sqlite_cfg,
+        src_sqlite_repo,
+        src_tx_fixture,
+        src_tx_workloads,
+        src_tx_recovery
+    ]),
+    LIBS=mem_libs
+)
+
 targets = [
     t11_program,
     t12_program,
     t13_program,
     rng_compat_program,
     mem_program,
-    sqlite_bench_program
+    sqlite_bench_program,
+    tx_bench_program
 ]
 
-# On Android, also build all five correctness test executables into builds/benchmarks/android/arm64/
+# On Android, also build all six correctness test executables into builds/benchmarks/android/arm64/
 if target_platform == "android":
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_transaction_tests",
+        source=[sqlite_c_obj] + make_objs("txtest", [
+            "../tests/transaction/transaction_tests.cpp",
+            src_memprof,
+            src_random,
+            src_world_gen,
+            src_world_val,
+            src_world_fp,
+            src_sqlite_conn,
+            src_sqlite_stmt,
+            src_sqlite_tx,
+            src_sqlite_cfg,
+            src_sqlite_repo,
+            src_tx_fixture,
+            src_tx_workloads,
+            src_tx_recovery
+        ])
+    ))
     targets.append(env.Program(
         target=out_dir + "/greenlight_sqlite_tests",
         source=[sqlite_c_obj] + make_objs("sqltest", [

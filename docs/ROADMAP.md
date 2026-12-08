@@ -97,7 +97,8 @@ Status: Completed
 - [x] T1.3.1 — Simulation hardening (RNG state format v1, fingerprint v2, sustained 3650d Stress benchmark)
 - [x] T1.3.2 — Cross-platform validation & process memory profiling (completed for tested Windows x86_64 MSVC & Google Pixel 7 Android ARM64; bidirectional RNG portability verified 40/40; complete cross-platform career persistence not yet implemented; T1.8/T1.9 investigation opened for Android T0 APK idle PSS `260.85 MiB` vs `200 MiB` preliminary budget)
 - [x] T1.4 — SQLite insertion and query benchmarks (Windows x86_64 MSVC & Google Pixel 7 Android ARM64 completed: `26/26` DB tests on both platforms, `78` total tests per platform, MVP/Medium/Stress up to `1,231,695` rows across `Q01`–`Q20`, `idx_fin_movie_day` extended covering index achieving `1.030 ms` / `0.745 ms` on `Q12` and `117.196 ms` / `88.240 ms` on `Q20`, bidirectional Windows ↔ Android `.db` portability verified for both MVP and Stress)
-- [ ] T1.5 — SQLite transactions (next)
+- [x] T1.5 — SQLite transactions (Windows x86_64 MSVC & Google Pixel 7 Android ARM64 approved checkpoint: `26/26` TX tests incl. `TX-026` backup retry/overwrite protection, `104/104` total tests per platform, `31/31` incremental persistence scenarios, `0–4` concurrent readers with `WAL+FULL` reader `p95 <= 1.002 ms` vs `< 100 ms` budget, `7/7` WAL checkpoints, `13/13` killed-child recovery cases per platform, bidirectional WAL online backup portability, `3650d` growth + `Original-9` vs `C4-Covering-9` comparison, full post-T1.5 Windows T1.4 regression `3/3`; **`WAL + FULL + C4-Covering-9` approved as candidate T2 running-career configuration**, preserving T1.4 `DELETE + FULL` baseline)
+- [ ] T1.6 — Ticket booking simulation (next)
 
 ### Benchmark targets (TDD §20)
 

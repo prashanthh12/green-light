@@ -538,12 +538,147 @@ Q20 Investigation & Mitigation: Completed (`idx_fin_movie_day` extended to `(mov
 Bidirectional `.db` Portability (MVP & Stress): Passed (`fp`, `fin_sum`, and `qhash` identical Windows ↔ Android)
 Process Memory Profiling: Passed (`3/3` Windows + `3/3` Android SQLite scenarios)
 
+## T1.5 — SQLite Transaction Performance
+
+### Objective & Architecture Preservation
+
+Evaluate commit strategies, batching trade-offs, durability modes (`DELETE+FULL`, `DELETE+EXTRA`, `WAL+FULL`, `WAL+NORMAL`), multi-reader concurrency, WAL checkpointing, interrupted-process crash recovery, WAL online backup portability, long-term database growth (`365d` and `3,650d`), and `Original-9` vs. `C4-Covering-9` write amplification on **Windows x86_64 MSVC (`19.52`)** and **Google Pixel 7 Android ARM64 (`Clang 19.0.0`)** while preserving C++20, SQLite amalgamation `3.54.1` (`38` compile options), `SqliteConnection`/`SqliteTransaction` (`BEGIN IMMEDIATE`), and the T1.4 baseline schema.
+
+### Benchmark-Only Isolated Schema & Configuration Module
+
+- **Reusable Production Utility**: [`engine/src/persistence/sqlite/sqlite_configuration.{h,cpp}`](file:///E:/GreenLight/engine/src/persistence/sqlite/sqlite_configuration.h) implements `SqliteDatabaseConfig`, `EffectiveSqliteConfig`, `WalCheckpointResult`, `apply_sqlite_configuration()`, `read_effective_sqlite_configuration()`, `run_wal_checkpoint()`, and `backup_sqlite_database()` (`sqlite3_backup_init/step/finish`).
+- **T1.5 Isolated Runtime Fixture Tables (Benchmark-Only)**: Added alongside T1.4's 7 schema tables in [`transaction_fixture.{h,cpp}`](file:///E:/GreenLight/engine/src/persistence/benchmark/transaction/transaction_fixture.h): `tx_meta` (singleton counter/day state), `tx_operation_guard` (idempotency guard), `tx_active_production` (upserted active production rows), and `tx_event_log` (append-only event rows), plus `idx_tx_active_studio` and `idx_tx_event_day`. Financial rules use benchmark-only synthetic bounds (`min_studio_cash = 2,000,000,000` where sustained balances are tested, and positive net revenue deltas in `execute_sustained_daily_persistence()` to avoid cash exhaustion over `3,650` days).
+
+### Effective Configuration Matrix (Verified via PRAGMA Queries)
+
+| Mode | `journal_mode` | `synchronous` | `foreign_keys` | `page_size` | `cache_size` | `busy_timeout` | `wal_autocheckpoint` |
+|---|---|---|---|---:|---:|---:|---:|
+| `DELETE+FULL` | `delete` | `2` (`FULL`) | `1` | `4096` | `-2000` | `5000 ms` | `1000` |
+| `DELETE+EXTRA` | `delete` | `3` (`EXTRA`) | `1` | `4096` | `-2000` | `5000 ms` | `1000` |
+| `WAL+FULL` | `wal` | `2` (`FULL`) | `1` | `4096` | `-2000` | `5000 ms` | `1000` |
+| `WAL+NORMAL` | `wal` | `1` (`NORMAL`) | `1` | `4096` | `-2000` | `5000 ms` | `1000` |
+
+### Transaction Batching Screening & `Original-9` vs. `C4-Covering-9` Write Overhead
+
+> **Intentional Screening Skips**: `DELETE+FULL` / `DELETE+EXTRA` at `10,000 × batch=1` were skipped (prohibitive ~`10,000` synchronous directory fsyncs per repetition) and screened at `1,000 × batch=1` instead; `Medium (100,000) × batch in {1, 10}`, `DELETE+EXTRA` at `100,000 × batch=100`, and `Stress (1,000,000) × batch <= 1,000` (plus `DELETE+FULL` at `batch <= 10,000`) were skipped to avoid multi-hour rollback-journal write amplification while still bounding full `1,000,000`-row behavior cleanly.
+
+| Dataset / Batch / Index Profile | Config | Win Median (ms) | Win Commit Med/p95 (ms) | Win Rate (rows/s) | Android Median (ms) | Android Commit Med/p95 (ms) | And Rate (rows/s) | DB / Sidecar Peak |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `1k × batch=1` (`C4-Covering-9`) | `DELETE+FULL` | 6,374.578 | 3.768 / 6.236 | 157 | 15,728.522 | 13.970 / 16.517 | 64 | 0.188 / 0.000 MB |
+| `1k × batch=1` (`C4-Covering-9`) | `DELETE+EXTRA` | 4,970.816 | 3.289 / 4.150 | 201 | 23,033.854 | 9.385 / 22.733 | 43 | 0.188 / 0.000 MB |
+| `10k × batch=1` (`C4-Covering-9`) | `WAL+FULL` | 8,490.117 | 0.712 / 0.930 | 1,178 | 3,524.473 | 0.180 / 0.584 | 2,837 | 0.709 / 4.137 MB |
+| `10k × batch=1` (`C4-Covering-9`) | `WAL+NORMAL` | 1,112.620 | 0.073 / 0.180 | 8,988 | 1,076.798 | 0.029 / 0.067 | 9,287 | 0.709 / 4.137 MB |
+| `100k × batch=1,000` (`C4-Covering-9`) | `DELETE+FULL` | 7,668.163 | 32.293 / 105.528 | 13,041 | 3,771.144 | 14.673 / 20.907 | 26,517 | 6.414 / 0.000 MB |
+| `100k × batch=1,000` (`C4-Covering-9`) | `WAL+FULL` | 3,207.070 | 14.262 / 77.404 | 31,181 | 2,285.291 | 12.795 / 34.721 | 43,758 | 6.414 / 7.375 MB |
+| `100k × batch=1,000` (`C4-Covering-9`) | `WAL+NORMAL` | 3,658.187 | 8.131 / 100.312 | 27,336 | 2,220.861 | 4.840 / 48.259 | 45,028 | 6.414 / 7.375 MB |
+| `1M × batch=100,000` (`C4-Covering-9`) | `DELETE+FULL` | 31,834.531 | 240.400 / 484.252 | 31,412 | 12,014.820 | 87.842 / 145.109 | 83,231 | 64.279 / 0.000 MB |
+| `1M × batch=100,000` (`C4-Covering-9`) | `WAL+FULL` | 48,204.078 | 608.890 / 1,136.450 | 20,745 | 15,006.283 | 239.721 / 371.054 | 66,639 | 64.279 / 45.077 MB |
+| `1M × batch=100,000` (`C4-Covering-9`) | `WAL+NORMAL` | 45,848.521 | 607.578 / 1,057.727 | 21,811 | 17,917.707 | 276.853 / 362.100 | 55,811 | 64.279 / 45.077 MB |
+| `1M × batch=100,000` (`Original-9`) | `DELETE+FULL` | 30,636.975 | 246.620 / 346.525 | 32,640 | 15,754.610 | 99.014 / 121.971 | 63,473 | 59.654 / 0.000 MB |
+| `1M × batch=100,000` (`Original-9`) | `WAL+FULL` | 31,703.257 | 439.812 / 720.239 | 31,543 | 18,779.256 | 218.721 / 348.124 | 53,250 | 59.654 / 40.425 MB |
+
+- **`C4-Covering-9` Write/Size Overhead**: On `1,000,000` Stress rows, extending `idx_fin_movie_day` adds `+4.625 MB` (`64.279` vs `59.654 MB`, `+7.75%`); on `WAL+FULL batch=10,000`, total median insertion is `81.83 s` vs. `69.43 s` on Windows (`+17.9%`) and `37.69 s` vs. `37.57 s` on Android (`+0.3%`).
+
+### Incremental Simulation Persistence (Complete 31-Scenario Matrix & Shortlist Sessions)
+
+> **Count & Omission Disclosure**: Section 8 executes **31 measured scenarios** per platform (recounted cleanly from `31` output scenarios; no scenarios were lost). Intentionally omitted combinations include `Medium-1d` (bracketed between `MVP-1d` and `Stress-1d`), `Med-30d-batch`, `DELETE+EXTRA` at horizons `>= 30d`, `Stress-365d` under `DELETE+FULL`/`WAL+NORMAL`/`batch30`, and `Stress-3650d` incremental batching (`365d` and `3,650d` sustained growth are evaluated directly in Section 14). Multi-day batching (`commit/30d`) reduces commit overhead substantially while preserving SQLite ACID transaction atomicity per 30-day batch; uncommitted in-batch days are **not** individually durable until the batch commits.
+
+| # | Scenario | Config | Index | Ops/d × Days (Commits, Freq) | Win Med (ms) | Android Med (ms) | Fin / Evt Rows | Balance & Slot Invariants |
+|---:|---|---|---|---|---:|---:|---|---|
+| 1 | `MVP-1d` | `DELETE+FULL` | `C4-9` | `5 × 1d` (`1 tx`, `commit/1d`) | 8.164 | 13.066 | `5` / `5` | `ok`, `fk=0`, `5` slot upserts |
+| 2 | `MVP-1d` | `DELETE+EXTRA` | `C4-9` | `5 × 1d` (`1 tx`, `commit/1d`) | 8.908 | 18.169 | `5` / `5` | `ok`, `fk=0`, `5` slot upserts |
+| 3 | `MVP-1d` | `WAL+FULL` | `C4-9` | `5 × 1d` (`1 tx`, `commit/1d`) | 2.090 | 1.507 | `5` / `5` | `ok`, `fk=0`, `5` slot upserts |
+| 4 | `MVP-1d` | `WAL+NORMAL` | `C4-9` | `5 × 1d` (`1 tx`, `commit/1d`) | 0.835 | 0.775 | `5` / `5` | `ok`, `fk=0`, `5` slot upserts |
+| 5 | `Stress-1d` | `DELETE+FULL` | `C4-9` | `50 × 1d` (`1 tx`, `commit/1d`) | 9.543 | 7.345 | `50` / `50` | `ok`, `fk=0`, `50` slot upserts |
+| 6 | `Stress-1d` | `DELETE+EXTRA` | `C4-9` | `50 × 1d` (`1 tx`, `commit/1d`) | 5.900 | 12.800 | `50` / `50` | `ok`, `fk=0`, `50` slot upserts |
+| 7 | `Stress-1d` | `WAL+FULL` | `C4-9` | `50 × 1d` (`1 tx`, `commit/1d`) | 1.724 | 1.420 | `50` / `50` | `ok`, `fk=0`, `50` slot upserts |
+| 8 | `Stress-1d` | `WAL+NORMAL` | `C4-9` | `50 × 1d` (`1 tx`, `commit/1d`) | 0.818 | 0.856 | `50` / `50` | `ok`, `fk=0`, `50` slot upserts |
+| 9 | `MVP-30d-daily` | `DELETE+FULL` | `C4-9` | `5 × 30d` (`30 tx`, `commit/1d`) | 183.558 | 359.831 | `150` / `150` | `ok`, `fk=0`, `150` upserts |
+| 10 | `MVP-30d-batch` | `DELETE+FULL` | `C4-9` | `5 × 30d` (`1 tx`, `commit/30d`) | 7.159 | 32.765 | `150` / `150` | `ok`, `fk=0`, `150` upserts |
+| 11 | `Med-30d-daily` | `DELETE+FULL` | `C4-9` | `20 × 30d` (`30 tx`, `commit/1d`) | 163.880 | 328.759 | `600` / `600` | `ok`, `fk=0`, `600` upserts |
+| 12 | `Stress-30d-daily` | `DELETE+FULL` | `C4-9` | `50 × 30d` (`30 tx`, `commit/1d`) | 162.848 | 340.454 | `1,500` / `1,500` | `ok`, `fk=0`, `1,500` upserts |
+| 13 | `Stress-30d-batch` | `DELETE+FULL` | `C4-9` | `50 × 30d` (`1 tx`, `commit/30d`) | 17.441 | 38.746 | `1,500` / `1,500` | `ok`, `fk=0`, `1,500` upserts |
+| 14 | `MVP-30d-daily` | `WAL+FULL` | `C4-9` | `5 × 30d` (`30 tx`, `commit/1d`) | 38.179 | 20.513 | `150` / `150` | `ok`, `fk=0`, `150` upserts |
+| 15 | `MVP-30d-batch` | `WAL+FULL` | `C4-9` | `5 × 30d` (`1 tx`, `commit/30d`) | 2.985 | 12.348 | `150` / `150` | `ok`, `fk=0`, `150` upserts |
+| 16 | `Med-30d-daily` | `WAL+FULL` | `C4-9` | `20 × 30d` (`30 tx`, `commit/1d`) | 42.102 | 31.297 | `600` / `600` | `ok`, `fk=0`, `600` upserts |
+| 17 | `Stress-30d-daily` | `WAL+FULL` | `C4-9` | `50 × 30d` (`30 tx`, `commit/1d`) | 71.170 | 61.070 | `1,500` / `1,500` | `ok`, `fk=0`, `1,500` upserts |
+| 18 | `Stress-30d-batch` | `WAL+FULL` | `C4-9` | `50 × 30d` (`1 tx`, `commit/30d`) | 13.439 | 24.132 | `1,500` / `1,500` | `ok`, `fk=0`, `1,500` upserts |
+| 19 | `MVP-30d-daily` | `WAL+NORMAL` | `C4-9` | `5 × 30d` (`30 tx`, `commit/1d`) | 12.563 | 8.940 | `150` / `150` | `ok`, `fk=0`, `150` upserts |
+| 20 | `MVP-30d-batch` | `WAL+NORMAL` | `C4-9` | `5 × 30d` (`1 tx`, `commit/30d`) | 2.242 | 7.760 | `150` / `150` | `ok`, `fk=0`, `150` upserts |
+| 21 | `Med-30d-daily` | `WAL+NORMAL` | `C4-9` | `20 × 30d` (`30 tx`, `commit/1d`) | 16.824 | 12.000 | `600` / `600` | `ok`, `fk=0`, `600` upserts |
+| 22 | `Stress-30d-daily` | `WAL+NORMAL` | `C4-9` | `50 × 30d` (`30 tx`, `commit/1d`) | 111.294 | 55.438 | `1,500` / `1,500` | `ok`, `fk=0`, `1,500` upserts |
+| 23 | `Stress-30d-batch` | `WAL+NORMAL` | `C4-9` | `50 × 30d` (`1 tx`, `commit/30d`) | 12.070 | 20.797 | `1,500` / `1,500` | `ok`, `fk=0`, `1,500` upserts |
+| 24 | `MVP-365d-daily` | `DELETE+FULL` | `C4-9` | `5 × 365d` (`365 tx`, `commit/1d`) | 2,188.548 | 4,102.349 | `1,825` / `1,825` | `ok`, `fk=0`, `1,825` upserts |
+| 25 | `MVP-365d-daily` | `WAL+FULL` | `C4-9` | `5 × 365d` (`365 tx`, `commit/1d`) | 549.827 | 333.960 | `1,825` / `1,825` | `ok`, `fk=0`, `1,825` upserts |
+| 26 | `MVP-365d-daily` | `WAL+FULL` | `Orig-9` | `5 × 365d` (`365 tx`, `commit/1d`) | 524.646 | 335.148 | `1,825` / `1,825` | `ok`, `fk=0`, `1,825` upserts |
+| 27 | `MVP-365d-batch30` | `WAL+FULL` | `C4-9` | `5 × 365d` (`13 tx`, `commit/30d`) | 47.229 | 101.072 | `1,825` / `1,825` | `ok`, `fk=0`, `1,825` upserts |
+| 28 | `MVP-365d-daily` | `WAL+NORMAL` | `C4-9` | `5 × 365d` (`365 tx`, `commit/1d`) | 193.768 | 201.534 | `1,825` / `1,825` | `ok`, `fk=0`, `1,825` upserts |
+| 29 | `Stress-365d-daily` | `WAL+FULL` | `C4-9` | `50 × 365d` (`365 tx`, `commit/1d`) | 1,056.328 | 739.333 | `18,250` / `18,250` | `ok`, `fk=0`, `18,250` upserts |
+| 30 | `MVP-3650d-daily` | `WAL+FULL` | `C4-9` | `5 × 3650d` (`3,650 tx`, `commit/1d`) | 5,714.267 | 3,375.131 | `18,250` / `18,250` | `ok`, `fk=0`, `18,250` upserts |
+| 31 | `MVP-3650d-batch30` | `WAL+FULL` | `C4-9` | `5 × 3650d` (`122 tx`, `commit/30d`) | 741.057 | 856.383 | `18,250` / `18,250` | `ok`, `fk=0`, `18,250` upserts |
+
+- **Daily Commit Budgets (MVP `< 10 ms`, Stress `< 50 ms`)**: `MVP-1d WAL+FULL` (`2.090 / 1.419 / 1.562 ms` Win, `1.507 / 1.436 / 1.467 ms` And) satisfies `< 10 ms` across all three sessions (`DELETE+FULL` exceeded `10 ms` on Android at `13.066 / 11.670 / 10.498 ms`, and `DELETE+EXTRA` measured `18.169 ms`). `Stress-1d WAL+FULL` (`1.724 / 2.019 / 41.233 ms` Win, `1.420 / 1.277 / 1.264 ms` And) satisfies `< 50 ms` across all sessions including `S3` (`41.233 ms`).
+- **3 Independent Shortlisted Sessions (`--mode=shortlist` S2/S3 vs. Full-Run S1)**:
+  - **Windows**: `WAL+FULL`: `100k×1000` `3207.07 / 3173.49 / 3223.14 ms`, `MVP-1d` `2.090 / 1.419 / 1.562 ms`, `Stress-1d` `1.724` (`S1`), `2.019` (`S2`), **`41.233 ms` (`S3` — preserved anomaly; OS flush jitter hypothesis remains unconfirmed without trace diagnostics)**, `4-reader w_tx/s` `793.0 / 754.6 / 786.2`. (`DELETE+FULL`: `7668.16 / 5294.63 / 5293.21 ms` | `MVP-1d 8.164 / 5.158 / 4.741 ms`; `WAL+NORMAL`: `3658.19 / 3094.85 / 3111.80 ms` | `MVP-1d 0.835 / 0.493 / 0.484 ms`).
+  - **Android Pixel 7**: `WAL+FULL`: `2285.29 / 2796.21 / 2895.67 ms` | `MVP-1d 1.507 / 1.436 / 1.467 ms` | `Stress-1d 1.420 / 1.277 / 1.264 ms` | `4-reader w_tx/s` `1849.7 / 2273.2 / 1533.4`. (`DELETE+FULL`: `3771.14 / 4650.88 / 4601.34 ms` | `MVP-1d 13.066 / 11.670 / 10.498 ms`; `WAL+NORMAL`: `2220.86 / 2872.53 / 2718.52 ms` | `MVP-1d 0.775 / 0.751 / 0.757 ms`).
+- **T2 / T1.8 Integration Requirement (From S3 Latency Variance)**: Potentially blocking database operations (including durable sync commits and explicit checkpoints) must not execute on the Godot rendering thread, while keeping **one authoritative database writer** and **deterministic single-threaded gameplay simulation ordering**.
+
+### Concurrency & Reader Latency Acceptance (`--mode=concurrency`, Medium `100k+`)
+
+All `12` configurations (`{DELETE+FULL, WAL+FULL, WAL+NORMAL} × {0, 1, 2, 4}` readers, `200` writer commits, `busy_timeout=5000 ms`) passed with **`0` `SQLITE_BUSY`**, **`0` `SQLITE_LOCKED`**, **`0` retries**, **`0.000 ms` lock wait**, and **`0` snapshot consistency failures** on both platforms:
+
+| Platform / Config | Readers | Writer (tx/s) | Writer Med / p95 (ms) | Reader Samples (`n`) | Reader Med (ms) | Reader p95 (ms) | Reader p99 (ms) | Reader Max (ms) | `< 100 ms` p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **Win `DELETE+FULL`** | 1 / 2 / 4 | 118.4 / 140.4 / 120.5 | 5.480 / 22.598 (1r) | 261 / 402 / 684 | 0.084 / 0.102 / 0.095 | 0.632 / 0.833 / 0.982 | 0.879 / 1.219 / 1.619 | 0.979 / 1.359 / 1.903 | PASS |
+| **Win `WAL+FULL`** | 1 / 2 / 4 | 771.8 / 773.4 / 740.6 | 1.224 / 1.643 (4r) | 1,350 / 2,405 / 4,411 | 0.058 / 0.065 / 0.074 | **0.559 / 0.599 / 0.742** | 0.662 / 0.752 / 0.943 | 0.973 / 1.436 / 2.038 | PASS |
+| **Win `WAL+NORMAL`** | 1 / 2 / 4 | 1108.6 / 1454.6 / 1235.4 | 0.390 / 1.537 (4r) | 1,110 / 1,260 / 2,517 | 0.043 / 0.063 / 0.070 | 0.549 / 0.647 / 0.802 | 0.582 / 0.818 / 1.079 | 0.782 / 1.055 / 1.798 | PASS |
+| **And `DELETE+FULL`** | 1 / 2 / 4 | 65.0 / 55.8 / 51.4 | 13.172 / 61.476 (4r) | 145 / 172 / 374 | 0.783 / 1.265 / 0.867 | 15.784 / 16.265 / 14.824 | 16.797 / 19.306 / 22.028 | 231.873 / 55.893 / **334.567** | Tail spike (`Q13`) |
+| **And `WAL+FULL`** | 1 / 2 / 4 | 2934.5 / 3202.2 / 3018.9 | 0.269 / 0.531 (4r) | 293 / 478 / 861 | 0.066 / 0.091 / 0.067 | **0.846 / 0.842 / 1.002** | 1.230 / 1.051 / 2.556 | 2.079 / 1.832 / 4.215 | PASS |
+| **And `WAL+NORMAL`** | 1 / 2 / 4 | 3272.8 / 4178.6 / 3356.9 | 0.107 / 0.490 (4r) | 353 / 472 / 657 | 0.054 / 0.059 / 0.063 | 0.646 / 0.752 / 0.949 | 0.822 / 0.845 / 3.245 | 0.998 / 1.267 / 4.802 | PASS |
+
+- **Per-Query Reader Breakdown (`WAL+FULL`, `4` Concurrent Readers)**:
+  - **Windows** (`n=881–883` per query type): `Q13` (`0.007 / 0.014 / 0.018 / 0.046 ms`), `Q14` (`0.076 / 0.263 / 0.342 / 0.460 ms`), `Q08` (`0.131 / 0.914 / 1.141 / 2.038 ms`), `Q11` (`0.021 / 0.073 / 0.091 / 0.116 ms`), `Q18` (`0.557 / 0.697 / 0.939 / 0.982 ms`) [`med / p95 / p99 / max`].
+  - **Android** (`n=172–173` per query type): `Q13` (`0.012 / 0.030 / 0.043 / 0.056 ms`), `Q14` (`0.072 / 0.271 / 0.682 / 1.359 ms`), `Q08` (`0.176 / 1.498 / 2.647 / 4.215 ms`), `Q11` (`0.024 / 0.086 / 0.218 / 0.293 ms`), `Q18` (`0.689 / 1.357 / 2.694 / 2.814 ms`) [`med / p95 / p99 / max`]. *(Where smaller reader counts on 1-reader/2-reader sub-queries have `n < 100`, `p99` equals the nearest tail sample; at 4 readers under `WAL+FULL`, all per-query samples exceed `170`.)*
+
+### WAL Checkpoints, Crash Recovery, Backup Safety & Long-Term Growth
+
+- **WAL Checkpoint Management (`50 × 100`-row tx)**:
+  - `AutoCheckpoint=100` bounded `-wal` at `593,312 B` vs. `4,255,992 B` at default `AutoCheckpoint=1000`.
+  - With `AutoCheckpoint=0`, explicit `PASSIVE` (`3.635 ms` Win / `2.539 ms` And) and `FULL` (`3.325 ms` / `2.476 ms`) moved `1,494/1,494` frames; `TRUNCATE` (`4.928 ms` / `4.001 ms`) shrank `-wal` from `6,155,312 B` to `0 B`.
+  - Holding an open reader snapshot blocked `FULL` and `TRUNCATE` after `75/1,494` frames (`blocked=YES`, `busy_timeout=2000ms`), keeping `-wal` intact (`6,155,312 B`) without corruption.
+- **Corrected Operational Checkpoint Policy**: Retain `wal_autocheckpoint = 1000` as initial candidate (recognizing that autocheckpoint thresholds are **not hard WAL size caps**). Do **not** run `TRUNCATE` after every autosave: use automatic checkpoints normally, `PASSIVE` for routine non-blocking maintenance, monitor WAL growth and checkpoint progress, keep reader transactions short, reserve controlled `TRUNCATE` checkpoints for clean save/close boundaries when readers release, and never delete `-wal`/`-shm` files when a checkpoint is blocked.
+- **Interrupted Process Crash Recovery (`13/13` Cases Per Platform)**:
+  - Isolated child processes terminated via `TerminateProcess` (Windows) and `SIGKILL` (Android) across all `7` lifecycle stages (`before_begin`, `after_begin`, `after_first_mutation`, `after_all_writes_before_commit`, `after_confirmed_commit`, `during_sustained_writes`, plus `around_checkpoint` in `WAL+FULL`) reopened cleanly on both platforms (`integrity=ok`, `fk=ok`, exact financial counts & cash balances).
+  - *(Explicit scope limitation: verifies application process crash recovery under SQLite locking/WAL recovery, not OS kernel crash or physical power-loss storage-cache durability.)*
+- **Online Backup Safety & Bidirectional WAL Portability**:
+  - A source `TRUNCATE` checkpoint is **not** a prerequisite for taking a consistent online backup. `backup_sqlite_database()` uses `SqliteBackupOptions` / `SqliteBackupStats` to reject source/destination path or sidecar aliasing (`SQLITE_MISUSE`), allocate a unique per-attempt sibling temporary file (`.backup_tmp.<seq>`), retry `SQLITE_BUSY`/`SQLITE_LOCKED` with bounded retries (`max_busy_retries`), unconditionally finalize `sqlite3_backup_finish()`, enforce `DELETE`/`FULL`/`foreign_keys`/`integrity_check`/`foreign_key_check`, clean up staging files on any failure, preserve the source DB untouched, and atomically rename over `destination_path` so any pre-existing valid backup stays protected against incomplete replacement (`TX-026` verified on Windows & Pixel 7).
+  - Bidirectional `WAL+FULL` (`autocheckpoint=0`, `25` committed live WAL ops, `724,992 B`, `10,025` rows, `fin_sum=5042126052`, `world_fp=0x6433f6224efc8cd3`, no sidecars) passed **Windows → Android** and **Android → Windows**.
+- **Long-Term Database Growth Clarification (`365d` & `3,650d` Sustained)**:
+  - Starts from **MVP (`25` participating studios, `500` movies, `10,000` initial financial rows, `min_studio_cash = 2,000,000,000`)**, executes `1` tx/day (`25` ops/day across `25` studios = `3,650` tx total), adding **`91,250` financial rows**, **`91,250` event rows**, and `91,250` studio-cash/`tx_active_production` slot updates with synthetic net-positive revenue (`revenue = expense + 5000`), zero auto-deletion and zero auto-VACUUM:
+    - `3650d C4-Covering-9`: DB grew `0.713 → 9.687 MB` (`2,365` pages, `freelist_count=0`, `wal_hw=4.421 MB`), `Q08=0.139→0.223 ms`, `Q12=0.474→3.287 ms`, `Q20=1.182→11.514 ms` (Win) / `8.950 ms` (And).
+    - `3650d Original-9`: DB grew `0.676 → 9.253 MB` (`2,259` pages, `free=0`), `Q20` degraded to `93.681 ms` (Win) / `49.521 ms` (And).
+  - **Fixture vs. Full Game Clarification**: This `25`-studio MVP-seeded fixture does **not** represent a full `500`-studio 10-year gameplay database, and does **not** claim the final game database will stay below `10 MB`.
+
+### Process Memory, Correctness, Limitations & Candidate T2 Architecture
+
+- **Process Memory**: Full T1.5 suite Peak RSS = `39.355 MiB` (Win) / `38.461 MiB` (And); isolated `--mode=memory` Peak RSS = `38.492 MiB` (`2.199 MiB` Private) Win / `38.086 MiB` (`2.645 MiB` Private) And (`< 128 MiB PASS`), strictly distinct from `.db` and `-wal` sizes.
+- **Correctness & Post-T1.5 Regressions**: **`104/104` tests passed on both Windows and Pixel 7 Android** (`TX 26/26` incl. `TX-026`, `DB 26/26`, `WG 16/16`, `RNG 10/10`, `SIM 18/18`, `SUST 8/8`). Post-T1.5 Windows T1.4 SQLite benchmark (`3/3` datasets, `Peak RSS = 44.324 MiB`, `Q12 = 1.045 ms`, `Q20 = 110.891 ms`) and preserved Android T1.4 (`3/3`) + T1.1–T1.3 regressions all passed.
+- **Approved Candidate T2 Architecture**: **`WAL` + `synchronous = FULL` + `foreign_keys = ON` + `busy_timeout = 5000 ms` + `wal_autocheckpoint = 1000` + `page_size = 4096` + `cache_size = -2000`** with single authoritative writer, independent readers, `C4-Covering-9`, and staged online backup — designated as the **candidate running-career configuration for T2** without modifying the T1.4 `DELETE + FULL` baseline.
+- **Remaining T1.5 Limitations**: Synthetic financial rules only; app-kill recovery is not physical power-loss testing; full career save/load remains unimplemented; integrated Godot rendering/idle memory remains unverified (`T0` Android `260.85 MiB` PSS open for T1.8/T1.9).
+
+### T1.5 Status
+
+Implementation & Review Validation: Approved (`Windows x86_64 MSVC & Google Pixel 7 Android ARM64`)
+Correctness & Regressions: Passed (`104/104` per platform incl. `TX-026`; post-T1.5 Windows T1.4 `3/3` + preserved Android T1.4 `3/3`)
+Reader Latency Acceptance: Verified (`WAL+FULL` 4-reader `p95 = 0.742 ms` Win / `1.002 ms` And vs. `< 100 ms` budget)
+Candidate T2 Configuration: `WAL + FULL + C4-Covering-9` approved (T1.4 `DELETE + FULL` baseline preserved)
+
 ## Upcoming Benchmarks
 
 - [x] T1.2 — Procedural entity generation
 - [x] T1.3 — Autonomous studio simulation
 - [x] T1.4 — SQLite insertion and queries
-- [ ] T1.5 — SQLite transactions
+- [x] T1.5 — SQLite transactions
 - [ ] T1.6 — Ticket booking simulation
 - [ ] T1.7 — Box office calculation
 - [ ] T1.8 — Godot dashboard performance

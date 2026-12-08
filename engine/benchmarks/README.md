@@ -20,8 +20,9 @@ This builds:
 - `builds/benchmarks/greenlight_rng_compatibility.exe` (T1.3.2 portable RNG export/verify utility)
 - `builds/benchmarks/greenlight_memory_benchmark.exe` (T1.3.2 process memory & growth profiler)
 - `builds/benchmarks/greenlight_sqlite_benchmark.exe` (T1.4 SQLite insertion, query, memory, and portability benchmark)
+- `builds/benchmarks/greenlight_transaction_benchmark.exe` (T1.5 SQLite transactions, concurrency, checkpoints, crash recovery, and long-term growth benchmark)
 
-To build all Windows test executables under `builds/tests/`, run SCons inside `engine/tests/{world,random,simulation,sqlite}`.
+To build all Windows test executables under `builds/tests/`, run SCons inside `engine/tests/{world,random,simulation,sqlite,transaction}`.
 
 ## Build & Run (Android ARM64)
 
@@ -31,7 +32,7 @@ python -m SCons platform=android android_api_level=24 ndk_version=28.1.13356709 
 powershell -ExecutionPolicy Bypass -File E:\GreenLight\tools\android\run_native_tests.ps1
 ```
 
-This builds all 11 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`.
+This builds all 13 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`.
 
 ## Run
 
@@ -75,7 +76,14 @@ cd E:\GreenLight\builds\benchmarks
 - SQLite amalgamation `3.54.1` compiled as C, with baseline durability and integrity (`PRAGMA foreign_keys = ON`, `journal_mode = DELETE`, `synchronous = FULL`, `page_size = 4096`, `cache_size = -2000`, `38` compile options reported).
 - Tests MVP (`11,780` rows), Medium (`126,325` rows), and Stress (`1,231,695` rows) across 7 tables and 9 indexes (with trailing `amount_minor` covering `idx_fin_movie_day`), validated by `26` SQLite unit/integration tests (`DB-001`–`DB-026`): `3` fresh-DB lifecycle reps (`min / median / max`), pre-indexed insertion, `20` SQL workloads (`Q01`–`Q20`) measuring unindexed (`prepare + exec`; reduced to `warmup=1, n=3` when unindexed probe `> 500 ms`), indexed (`prepare + exec`), and prepared-reuse (`execute-only`) with `EXPLAIN QUERY PLAN`, reopened-connection cold vs. warm checks, world round-trip fingerprint + C++ fixture verification (`Q01`–`Q20` C++ verified, unidx/idx parity), Q20 candidate/planner comparison (`--mode=q20-study`), 9-stage process memory profiling (`--mode=memory`), and bidirectional MVP/Stress `.db` export/verify (`--mode=export-db` / `--mode=verify-db` with `--scenario=mvp|medium|stress`).
 
+### T1.5 — SQLite Transaction Performance (`greenlight_transaction_benchmark`)
+
+- Reuses SQLite `3.54.1` and `SqliteConnection`/`SqliteTransaction` (`BEGIN IMMEDIATE` ... `COMMIT`), adding `sqlite_configuration` (`DELETE+FULL`, `DELETE+EXTRA`, `WAL+FULL`, `WAL+NORMAL`, explicit `sqlite3_wal_checkpoint_v2`, and atomic staged `sqlite3_backup_init`/`step`/`finish` online backup with bounded `BUSY`/`LOCKED` retries) and isolated T1.5 benchmark-only runtime tables (`tx_meta`, `tx_operation_guard`, `tx_active_production`, `tx_event_log`), validated by `26` transaction tests (`TX-001`–`TX-026`).
+- Covers screened transaction batching up to `1,000,000` rows (`Original-9` vs `C4-Covering-9`), `31` incremental simulation persistence scenarios (`1d`, `30d`, `365d`, `3,650d`), concurrent `0/1/2/4`-reader integrity and per-query latency (`--mode=concurrency`), WAL checkpoint management (automatic + `PASSIVE` + controlled `TRUNCATE` + blocked-reader handling), `13` killed-child process crash recovery scenarios, `365d`/`3,650d` growth, 3-session shortlist checks (`--mode=shortlist`), process memory (`--mode=memory`), and bidirectional WAL online backup (`--mode=export-wal-backup` / `--mode=verify-wal-backup`).
+
 ## Limitations
 
-- Synthetic workloads only; does not represent full career simulation, SQLite I/O, or Godot UI overhead.
-- Total RSS / Working Set / Private memory are OS-measured process metrics and remain distinct from estimated raw entity / allocated vector capacity bytes.
+- Synthetic workloads and financial rules only; does not represent full career simulation gameplay rules, full 500-studio 10-year scale, ticket booking (T1.6), box office (T1.7), or complete career save/load persistence.
+- Process-termination crash recovery (`TerminateProcess` / `SIGKILL`) verifies SQLite atomic transaction rollback/recovery on abnormal app exit, not OS kernel crash or physical power-loss storage-cache durability.
+- Godot UI/GDExtension frame-loop blocking budget and integrated Godot application memory remain unverified (T1.8 / T1.9 scope).
+- Total RSS / Working Set / Private memory are OS-measured process metrics and remain distinct from estimated raw entity / allocated vector capacity bytes and on-disk `.db` / `-wal` / `-journal` file sizes.
