@@ -133,7 +133,8 @@ $executables = @(
     "greenlight_booking_tests",
     "greenlight_booking_benchmark",
     "greenlight_box_office_tests",
-    "greenlight_box_office_benchmark"
+    "greenlight_box_office_benchmark",
+    "greenlight_integration_tests"
 )
 
 # 7 & 8. Transfer executables and set permissions.
@@ -236,6 +237,7 @@ $runs = @(
     @{ Name = "t16_shortlist_s3"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl3" },
     @{ Name = "mem_booking"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/bk_mem" },
     @{ Name = "box_office_tests"; Cmd = "$RemoteDir/greenlight_box_office_tests --dir=$RemoteDir/sqlite_tmp/bo_unit" },
+    @{ Name = "integration_tests"; Cmd = "$RemoteDir/greenlight_integration_tests --dir=$RemoteDir/sqlite_tmp/int_unit" },
     @{ Name = "t17_box_office_benchmark"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --dir=$RemoteDir/sqlite_tmp/bo_bench" },
     @{ Name = "t17_shortlist_s2"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bo_sl2" },
     @{ Name = "t17_shortlist_s3"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bo_sl3" },
@@ -252,6 +254,7 @@ if ($SkipExpensiveBenchmarks) {
         @{ Name = "transaction_tests"; Cmd = "$RemoteDir/greenlight_transaction_tests --dir=$RemoteDir/sqlite_tmp/tx_unit" },
         @{ Name = "booking_tests"; Cmd = "$RemoteDir/greenlight_booking_tests --dir=$RemoteDir/sqlite_tmp/bk_unit" },
         @{ Name = "box_office_tests"; Cmd = "$RemoteDir/greenlight_box_office_tests --dir=$RemoteDir/sqlite_tmp/bo_unit" },
+        @{ Name = "integration_tests"; Cmd = "$RemoteDir/greenlight_integration_tests --dir=$RemoteDir/sqlite_tmp/int_unit" },
         @{ Name = "t11_benchmarks"; Cmd = "$RemoteDir/greenlight_benchmarks" },
         @{ Name = "t12_world_benchmark"; Cmd = "$RemoteDir/greenlight_world_benchmark" },
         @{ Name = "t13_simulation_benchmark"; Cmd = "$RemoteDir/greenlight_simulation_benchmark" },

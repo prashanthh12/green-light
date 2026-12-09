@@ -19,21 +19,41 @@ env.Replace(
 if env.get("is_msvc", False):
     env.Append(CXXFLAGS=["/std:c++20"])
     env.Replace(SHLIBPREFIX="")
+    env.Append(LIBS=["psapi"])
 else:
     env.Append(CXXFLAGS=["-std=c++20"])
-    
+
 # Android-specific configuration
 if env["platform"] == "android":
     env.Replace(SHLIBPREFIX="lib")
-
     env.Append(LIBS=["dl", "m"])
 
 sources = Glob("src/bridge/*.cpp")
 
 sources += [
-    "third_party/sqlite/sqlite3.c"
+    "src/application/dashboard/dashboard_runtime.cpp",
+    "src/core/profiling/memory_profiler.cpp",
+    "src/core/random/random_engine.cpp",
+    "src/application/world/world_generator.cpp",
+    "src/application/world/world_validator.cpp",
+    "src/application/world/world_fingerprint.cpp",
+    "src/application/simulation/simulation_engine.cpp",
+    "src/application/simulation/simulation_fingerprint.cpp",
+    "src/application/booking/booking_engine.cpp",
+    "src/application/booking/booking_fixture.cpp",
+    "src/application/booking/booking_aggregator.cpp",
+    "src/application/booking/booking_fingerprint.cpp",
+    "src/application/box_office/box_office_engine.cpp",
+    "src/application/box_office/box_office_fixture.cpp",
+    "src/application/box_office/box_office_aggregator.cpp",
+    "src/application/box_office/box_office_fingerprint.cpp",
+    "src/persistence/sqlite/sqlite_connection.cpp",
+    "src/persistence/sqlite/sqlite_statement.cpp",
+    "src/persistence/sqlite/sqlite_transaction.cpp",
+    "src/persistence/sqlite/sqlite_configuration.cpp",
+    "src/persistence/benchmark/sqlite_benchmark_repository.cpp",
+    "third_party/sqlite/sqlite3.c",
 ]
-
 
 library = env.SharedLibrary(
     target="../game/native/greenlight"

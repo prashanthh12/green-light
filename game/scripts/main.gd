@@ -119,3 +119,14 @@ func _ready() -> void:
 	print(summary)
 
 	status_label.text += "\n\n" + summary
+
+	var back_btn := Button.new()
+	back_btn.text = "Open T1.8 Benchmark Dashboard"
+	back_btn.position = Vector2(20, 20)
+	back_btn.custom_minimum_size = Vector2(260, 44)
+	back_btn.pressed.connect(func():
+		if native_engine and native_engine.has_method("shutdown"):
+			native_engine.call("shutdown")
+		get_tree().change_scene_to_file("res://scenes/dashboard_benchmark.tscn")
+	)
+	add_child(back_btn)

@@ -771,6 +771,57 @@ Candidate T2 Configuration: `WAL + FULL + C4-Covering-9` approved (T1.4 `DELETE 
 - Benchmark-only provisional exhibition settlement, basis-point splits, calendar attribution (`start_minute / 1440`), and synthetic `SYN_USD`..`SYN_GBP` denominations; not final distribution agreements, ticket tax, exhibitor contracts, refunds/cancellations, word-of-mouth updates, or full career persistence.
 - Retaining all settled IDs in `FlatSettlementDigestMap` grows linearly with lifetime completed screenings (`~68.3 MB` at `1.46M` shows); `WindowedRollup` is strictly a non-authoritative memory benchmark experiment assuming sealed cutoffs (`<= sealed_end_minute_inclusive`) accept no late settlements, whereas production persistence requires durable identity lifecycle archival (`T2`/`T4`).
 
+## T1.8 — Godot Dashboard Performance & Native Integration
+
+Architectural and integration design details are documented in [T1_8_GODOT_NATIVE_INTEGRATION.md](file:///E:/GreenLight/docs/development/T1_8_GODOT_NATIVE_INTEGRATION.md).
+
+### Integration Correctness & Export Verification
+
+- **C++20 Integration Suite (`greenlight_integration_tests`, `IT-001`–`IT-021`)**: **`21/21` Passed** on both Windows x86_64 MSVC and Google Pixel 7 Android ARM64 (`EXIT_CODE=0`), elevating cumulative native correctness coverage to **`183/183` tests per platform** (`WG 16/16`, `RNG 10/10`, `SIM 18/18`, `SUST 8/8`, `DB 26/26`, `TX 26/26`, `BK 28/28`, `BO 30/30`, `IT 21/21`). Includes explicit completed-queue overflow tracking (`dropped_completed_count`, `last_dropped_job_id`), `512`-entry bounded FIFO dedup rollover verification, `state_revision` invalidation & SQLite static-fixture revision guards, explicit cancellation policies (`committed_completed_chunks_only` in Sim / `committed_completed_batches_only` in WAL bursts / `no_partial_mutation_atomic_swap` in World, Booking, Box Office), and non-touchscreen overlapping command staleness checks.
+- **Godot GUI Integration Suite (`GD-001`–`GD-010`)**: **`10/10` Passed** across Windows Debug, Windows Release (`Greenlight.exe`), Android Debug APK, and Android Release APK (`Greenlight-local-signed.apk`), plus **`8/8` Passed** preserved T0 foundation checks via `-- --t0`.
+- **Exported Packages (Godot `4.7.2.stable.official.ed1daf0bf`)**:
+  - Windows Debug DLL: `2,008,576` B (`Greenlight.exe` `103,076,864` B, `.pck` `75,516` B); Windows Release DLL: `1,924,608` B (`Greenlight.exe` `109,168,640` B, `Greenlight-windows-release.zip` `39,095,488` B / `37.28 MiB`).
+  - Android Debug `.so`: `2,206,912` B (`Greenlight.apk` `30,652,737` B / `29.23 MiB`, uncompressed `86,325,510` B, `77.65 MiB` installed); Android Release `.so`: `2,416,672` B (`Greenlight.apk` `29,024,555` B / `27.68 MiB` aligned unsigned, uncompressed `80,404,102` B, `73.84 MiB` installed). `llvm-readobj` verified `EM_AARCH64` with `libc++_shared.so`, `libc.so`, `libdl.so`, `libm.so`; `0` benchmark DBs or native source files in exported packages.
+
+### UI Table Virtualization, Charts, Search/Sort & Live Workload Frame Impact (Stress Dataset `231,695` World Entities + `1,000,000` SQLite Rows)
+
+| Benchmark Workload | Windows Release (`Greenlight.exe`) | Pixel 7 Release APK | Budget Check & Notes |
+|---|---|---|---|
+| **Table A: `Conv_250`** (`250` rows, `2,000` ctrls) | `ui=1.755ms`, scroll `p50=44.727ms`, `22.36 FPS` | `ui=2.311ms`, scroll `p50=42.962ms`, `23.28 FPS` | Misses `<16.7ms` scroll budget (expected anti-pattern) |
+| **Table B: `Paginated_50` / `100` / `250`** | `50: 59.99 FPS` · `100: 52.62 FPS` · `250: 22.25 FPS` | `50: 59.89 FPS` · `100: 59.79 FPS` · `250: 22.89 FPS` | Page size `<=50` holds `~60 FPS` |
+| **Table C: `Virtualized_Pool14`** (`14` rows, `112` ctrls) | `back=0.003ms`, `bridge=0.008ms`, `ui=0.082ms`, `tot=0.098ms`, scroll `p50=16.668ms`, `p95=16.840ms`, **`60.00 FPS`** | `back=0.002ms`, `bridge=0.010ms`, `ui=0.088ms`, `tot=0.106ms`, scroll `p50=16.751ms`, `p95=18.285ms`, **`59.70 FPS`** | **Recommended architecture** (`O(14)` constant UI pool) |
+| **Search/Sort: `Studios_500_CashDESC`** | Native `0.065ms` · SQLite `1.953ms` · Parity `true` | Native `0.149ms` · SQLite `3.630ms` · Parity `true` | `< 100 ms` PASS |
+| **Search/Sort: `Actors_5k_PopDESC`** | Native `0.674ms` · SQLite `1.649ms` · Parity `true` | Native `1.651ms` · SQLite `5.382ms` · Parity `true` | `< 100 ms` PASS |
+| **Search/Sort: `Movies_25k_YearDESC`** | Native `3.333ms` · SQLite `4.137ms` · Parity `true` | Native `8.057ms` · SQLite `14.166ms` · Parity `true` | `< 100 ms` PASS |
+| **Search/Sort: `Screens_200k_CapDESC`** | Native `32.254ms` · SQLite `23.062ms` · Parity `true` | Native `49.990ms` · SQLite `26.840ms` · Parity `true` | `< 100 ms` PASS |
+| **Search/Sort: `FinRec_1M_AmtDESC`** | Uncached `170.918ms` · **Cached page `0.014ms`** · SQLite `115.864ms` · Parity `true` | Uncached `111.817ms` · **Cached page `0.024ms`** · SQLite `74.526ms` · Parity `true` | Uncached full-million-row sort misses `<100ms` (SQLite `74.526ms` passes on And, `115.864ms` near-miss Win); **cached scroll `0.014/0.024ms` PASS**; dispatch heavy 1M sorts async via `submit_async_table_query` |
+| **SQLite 1M Populate + WAL Parity** | `6,378.617 ms` I/O (`69.476 MB`), `snap=0.895ms` | `3,912.549 ms` I/O (`69.476 MB`), `snap=0.570ms` | UI thread remains unblocked |
+| **Concurrent WAL Readers during 25×200 Writes** | Writer `769.320ms`, `0` busy, reader `p50=21.105` / `p95=24.464ms`, `0` fails, **`60.03 FPS`** | Writer `694.248ms`, `0` busy, reader `p50=9.194` / `p95=18.299ms`, `0` fails, **`59.38 FPS`** | Reader `p95 < 100 ms` & `60 FPS` UI PASS |
+| **Background Stress Sustained `365d`** | `native=11.063ms`, `snap=2.015ms`, `tot=13.083ms`, `fp=0x2c3b7fdba3676cb4` (`exact`) | `native=8.176ms`, `snap=1.294ms`, `tot=9.496ms`, `fp=0x2c3b7fdba3676cb4` (`exact`) | Preserves T1.3.1 v2 fingerprint |
+| **Background Stress Booking `1M` + BO `200k`** | Bk `734.939ms` (`60.02 FPS`); BO `207.867ms` (`60.04 FPS`, `fp=0xf5de5e8040d90f6d`) | Bk `777.702ms` (`59.66 FPS`); BO `214.202ms` (`59.93 FPS`, `fp=0xf5de5e8040d90f6d`) | UI remains `~60 FPS` during heavy async jobs |
+| **Canvas Chart (`3,650` pts -> `180` rendered)** | `prep=1.329ms`, `draw=0.553ms`, `0` children, `p95=16.739ms` | `prep=3.085ms`, `draw=1.934ms`, `0` children, `p95=18.339ms` | Single-`CanvasItem` `0`-child draw PASS |
+| **9-Page Nav (27 switches) & HUD Throttle** | Nav `p50=2.060ms` / `p95=3.726ms` (`60.07 FPS`); `100..1000ms` `59.99..60.08 FPS` | Nav `p50=5.121ms` / `p95=7.499ms` (`60.97 FPS`); `100..1000ms` `59.50..60.03 FPS` | Scene node count locked at **`279` nodes** |
+
+### Process Memory & Section 14 Android Rendering Breakdown
+
+- **Windows Standalone Memory (Debug vs. Release, `Greenlight.exe`)**:
+  - Release MinimalBlank (`dev`): `148.953 MiB` WS (`161.449 MiB` Priv); Release T0 `-- --t0`: `166.555 MiB` WS (`8/8` Passed); Release T1.8 Idle: `165.004 MiB` WS (`161.742 MiB` / `181.461 MiB` Priv in bench start) -> **Stress Active**: `334.234 MiB` RSS (`Peak 363.625 MiB`, `Private 367.191 MiB`) -> **Post-Destroy**: `190.367 MiB` RSS (`215.172 MiB` Priv).
+  - **1-Minute Continuous Stability Run (`--stability-mins=1`)**: Completed **`144` full create-sim-navigate-destroy cycles** in Windows Release; RSS held flat from Cycle 5 (`176.258 MiB`) to Cycle 144 (`171.969 MiB`), **`Peak 177.371 MiB` unchanging across cycles `15..144`**, scene nodes fixed at **`279`**, objects `2,086 -> 2,090` (`0` unbounded growth).
+- **Android Physical Pixel 7 Memory & Rendering Breakdown (`dumpsys meminfo -d` + `/proc/self/status`)**:
+  - **Minimal Blank Scene (NO GDExtension)**: Debug **`294.23 MiB` Total PSS** (`389.80 MiB` RSS); Release **`254.95 MiB` Total PSS** (`345.34 MiB` RSS: `Graphics 130.68 MiB` [`EGL 80.97 + GL 49.71`], `Native Heap 61.75 MiB`, `Code 40.46 MiB`, `Java Heap 7.52 MiB`); Release with `viewport` `1280×720` (`keep`): **`231.28 MiB` Total PSS** (`Graphics 93.46 MiB`).
+  - **Full T1.8 Dashboard + GDExtension**: Release (`canvas_items` expand): Idle **`287.18 MiB` Total PSS** (`377.98 MiB` RSS), Active Stress (`PopulateSQLite_1M` live `dumpsys meminfo -d`) **`339.30 MiB` Total PSS** (`432.10 MiB` RSS), Peak `/proc/self/status` `VmHWM = 487.246 MiB` (`510.915` decimal MB, `< 512 MiB` large-world budget but exceeding `500.0` decimal MB; full combined Booking+BO stress Total PSS via `dumpsys meminfo -d` is **not established** by native peak `VmHWM` alone and remains open for T1.9), Post-Destroy **`310.56 MiB` Total PSS**; `6/6` stability cycles flat (`320.97..321.28 MiB` RSS, `279` nodes). Release with `viewport` `1280×720`: Idle **`265.35 MiB` Total PSS** (`GL mtrack` drops `51.71 -> 33.51 MiB`).
+  - **Idle Budget Finding**: Android Release Idle (`287.18 MiB` PSS) exceeds the preliminary `200 MiB` target primarily because bare Godot `4.7.2` + Android ARM Mali-G710 GLES swapchain/driver already starts at **`254.95 MiB` PSS** without any project C++ code (`+32.23 MiB` incremental footprint from GDExtension + T1.8 UI).
+
+### Known T1.8 Misses, Limitations & Open Items for T1.9 / T1.10
+
+- **Documented Screening Budget Misses & Unestablished Metrics**:
+  1. **Cold `1M` financial sort > `100 ms`**: Synchronous cold native `FinRec_1M_AmtDESC` sort takes `170.918 ms` (Win Release) / `111.817 ms` (Pixel 7 Release) and SQLite `115.864 ms` (Win) (`74.526 ms` And), though cached subsequent pages take `0.014–0.024 ms` and async queries remain available (`submit_async_table_query`).
+  2. **Android idle Total PSS > `200 MiB`**: `287.18 MiB` Release default (`265.35 MiB` at `720p` `viewport`).
+  3. **Frame-time `p95` > `16.67 ms`**: Measured `16.870 ms` Win Release Idle (`16.840 ms` `Pool14` scroll) and `18.785 ms` Pixel 7 Release Idle (`18.285 ms` `Pool14` scroll), with `Conv_250`/`Paginated_250` dropping to `20–23 FPS`.
+  4. **Android Full-Stress Total PSS Not Established**: Peak `/proc/self/status VmHWM` (`487.246 MiB` = `510.915 MB`) reflects process RSS at `Stress_Full_Active`, whereas `dumpsys meminfo -d` (`339.30 MiB PSS`) was sampled earlier during `PopulateSQLite_1M` (`432.10 MiB` RSS); full-stress Total PSS and peak `> 500 decimal MB` check carry into T1.9.
+  5. **Extended `>= 30`-Minute Stability Outstanding**: T1.8 completed `1`-minute Windows stability (`144` cycles) and `6`-cycle Android stability; multi-hour / 30+ minute soak runs remain T1.9 scope.
+- **Worker & Fixture Semantics**: Bounded `512`-entry `client_command_id` FIFO wraps cleanly in memory and is not durable career idempotency; `DashboardRuntime` tracks `state_revision`, labels SQLite `financial_record`/`movie`/`actor`/`screen`/`studio` tables as static benchmark fixtures (`sqlite_is_static_benchmark_fixture`), refuses false parity across simulation mutations, and logs `dropped_completed_count` on completed-queue eviction. Android Release `Greenlight.apk` is aligned unsigned pending a project owner release keystore (`Greenlight-local-signed.apk` used locally; never committed).
+
 ## Upcoming Benchmarks
 
 - [x] T1.2 — Procedural entity generation
@@ -779,6 +830,6 @@ Candidate T2 Configuration: `WAL + FULL + C4-Covering-9` approved (T1.4 `DELETE 
 - [x] T1.5 — SQLite transactions
 - [x] T1.6 — Ticket booking simulation
 - [x] T1.7 — Box office calculation
-- [ ] T1.8 — Godot dashboard performance
+- [x] T1.8 — Godot dashboard performance & native integration
 - [ ] T1.9 — Windows vs Android performance
 - [ ] T1.10 — Optimization and final report

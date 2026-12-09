@@ -23,18 +23,26 @@ This builds:
 - `builds/benchmarks/greenlight_transaction_benchmark.exe` (T1.5 SQLite transactions, concurrency, checkpoints, crash recovery, and long-term growth benchmark)
 - `builds/benchmarks/greenlight_booking_benchmark.exe` (T1.6 ticket booking simulation, saturation, 7-day advance booking, memory profile, and isolated SQLite WAL+FULL parity smoke)
 - `builds/benchmarks/greenlight_box_office_benchmark.exe` (T1.7 box office settlement, advance reconciliation, 1M basis-point allocations, 365d rolling growth, SQLite parity, and memory profile)
+- `builds/tests/greenlight_integration_tests.exe` (T1.8 bounded single-writer async `DashboardRuntime`, pagination/sorting/filtering, native-vs-SQLite parity, concurrent WAL readers, cancellation & lifecycle tests)
 
-To build all Windows test executables under `builds/tests/`, run SCons inside `engine/tests/{world,random,simulation,sqlite,transaction,booking,box_office}`.
+To build all Windows test executables under `builds/tests/`, run SCons inside `engine/tests/{world,random,simulation,sqlite,transaction,booking,box_office,integration}`.
 
-## Build & Run (Android ARM64)
+## Build & Run (Android ARM64 & Godot GDExtension)
 
 ```powershell
 cd E:\GreenLight\engine\benchmarks
-python -m SCons platform=android android_api_level=24 ndk_version=28.1.13356709 -j4
-powershell -ExecutionPolicy Bypass -File E:\GreenLight\tools\android\run_native_tests.ps1
+python -m SCons platform=android android_api_level=24 ndk_version=28.1.13356709 -j8
+powershell -ExecutionPolicy Bypass -File E:\GreenLight\tools\android\run_native_tests.ps1 -SkipExpensiveBenchmarks
+
+# Build Godot 4.7.2 GDExtension shared libraries (game/native/)
+cd E:\GreenLight\engine
+python -m SCons platform=windows arch=x86_64 target=template_debug -j8
+python -m SCons platform=windows arch=x86_64 target=template_release -j8
+python -m SCons platform=android arch=arm64 target=template_debug -j8
+python -m SCons platform=android arch=arm64 target=template_release -j8
 ```
 
-This builds all 17 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`. Use `-SkipExpensiveBenchmarks` with `run_native_tests.ps1` for rapid regression + T1.6/T1.7 verification without re-running the multi-minute T1.4/T1.5 Stress batch matrices.
+This builds all 18 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` (9 benchmarks + 9 test suites) using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`. Use `-SkipExpensiveBenchmarks` with `run_native_tests.ps1` for rapid regression + T1.6/T1.7/T1.8 verification without re-running the multi-minute T1.4/T1.5 Stress batch matrices.
 
 ## Run
 
@@ -93,9 +101,15 @@ cd E:\GreenLight\builds\benchmarks
 - Consumes finalized T1.6 screening state via `BoxOfficeEngine`, `box_office_aggregator`, `box_office_fingerprint`, `checked_arithmetic` (`UInt128` 128-bit integer basis-point allocation), and isolated SQLite `bo_screening_settlement` / `bo_movie_daily` / `bo_market_daily` / `bo_movie_lifetime` parity (`WAL + FULL`), validated by `30` correctness tests (`BO-001`–`BO-030`).
 - Executes Workloads **A–E** (`MVP`, `Medium`, `Stress` up to `200,000` shows), Workload **F** (7-day advance reconciliation across staged cutoffs), Workload **G** (`100k` duplicate/conflict/invalid probes), Workload **H** (`500` single-tx vs `10×50` batched-tx SQLite WAL+FULL parity), Workload **I** (`1,000,000` basis-point allocations), Workload **J** (`7d`/`30d`/`365d` rolling growth comparing `WindowedRollup` vs `RetainedGuard` across `1,460,000` shows), `--mode=shortlist`, and `--mode=memory`.
 
+### T1.8 — Godot Dashboard Performance & Native Integration (`greenlight_integration_tests` + `game/`)
+
+- Integrates all T1.2–T1.7 C++20 engines via `DashboardRuntime` (single dedicated worker thread, bounded pending queue `cap=16`, completed ring `cap=32` with `dropped_completed_count` overflow tracking, `512`-entry bounded dedup rollover, `state_revision` invalidation & SQLite static-fixture guards, immutable `shared_ptr` snapshots, and short-lived WAL reader connections) exposed through `GreenlightEngine` GDExtension (`game/native/greenlight.gdextension`), validated by **`21/21` C++ integration tests (`IT-001`–`IT-021`)** and **`10/10` Godot GUI integration tests (`GD-001`–`GD-010`)** across Windows x86_64 and Pixel 7 ARM64.
+- Benchmarks the 9-page Blue Eclipse dashboard (`game/scenes/dashboard_benchmark.tscn`): Table Architecture A (`CONVENTIONAL`) vs. B (`PAGINATED`) vs. C (`VIRTUALIZED` `VISIBLE_POOL_ROWS = 14`), 0-child `CanvasItem` downsampled charting (`benchmark_chart.gd`), search/sort parity across `500` studios..`1,000,000` financial records, concurrent WAL reads during writes, background Stress `365d` sim / `1M` booking / `200k` BO settlement, HUD throttling (`100`–`1000 ms`), Windows `--stability-mins=1` (`144` cycles), and Android `dumpsys meminfo -d` rendering memory breakdown.
+- Automated CLI flags for `Greenlight.exe`: `--auto-tests`, `--auto-bench`, `--stability-mins=N`, `--auto-quit`, and `--t0` (switches to preserved T0 `8/8` checks).
+
 ## Limitations
 
 - Synthetic workloads, provisional booking/box-office parameters, synthetic denominations (`SYN_USD`..`SYN_GBP`), and benchmark basis-point allocations only; does not represent final CineBook/distribution contracts, ticket taxes, refunds, word-of-mouth propagation, full 500-studio 10-year scale, or complete career save/load persistence.
 - Process-termination crash recovery (`TerminateProcess` / `SIGKILL`) verifies SQLite atomic transaction rollback/recovery on abnormal app exit, not OS kernel crash or physical power-loss storage-cache durability.
-- Godot UI/GDExtension frame-loop blocking budget and integrated Godot application memory remain unverified (T1.8 / T1.9 scope).
-- Total RSS / Working Set / Private memory are OS-measured process metrics and remain distinct from estimated raw entity / allocated vector capacity bytes and on-disk `.db` / `-wal` / `-journal` file sizes.
+- Integrated Godot T1.8 dashboard execution verified on Windows Debug/Release and Pixel 7 Debug/Release; extended multi-hour Android soak, thermal throttling, custom stripped export templates, and cross-platform comparative reporting remain T1.9 / T1.10 scope.
+- Total RSS / Working Set / Private memory / Android PSS are OS-measured process metrics and remain distinct from estimated raw entity / allocated vector capacity bytes and on-disk `.db` / `-wal` / `-journal` file sizes.

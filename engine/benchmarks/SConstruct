@@ -141,6 +141,7 @@ src_bo_agg = "../src/application/box_office/box_office_aggregator.cpp"
 src_bo_fp = "../src/application/box_office/box_office_fingerprint.cpp"
 src_bo_fixture = "../src/application/box_office/box_office_fixture.cpp"
 src_bo_repo = "../src/persistence/benchmark/box_office/box_office_repository.cpp"
+src_dash_rt = "../src/application/dashboard/dashboard_runtime.cpp"
 src_t11_work = "baseline_workload.cpp"
 
 # Preserve original T1.1 object layout on Windows
@@ -306,8 +307,35 @@ targets = [
     bo_bench_program
 ]
 
-# On Android, also build all eight correctness test executables into builds/benchmarks/android/arm64/
+# On Android, also build all nine correctness test executables into builds/benchmarks/android/arm64/
 if target_platform == "android":
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_integration_tests",
+        source=[sqlite_c_obj] + make_objs("inttest", [
+            "../tests/integration/integration_tests.cpp",
+            src_dash_rt,
+            src_memprof,
+            src_random,
+            src_world_gen,
+            src_world_val,
+            src_world_fp,
+            src_sim_eng,
+            src_sim_fp,
+            src_bk_engine,
+            src_bk_fixture,
+            src_bk_agg,
+            src_bk_fp,
+            src_bo_engine,
+            src_bo_fixture,
+            src_bo_agg,
+            src_bo_fp,
+            src_sqlite_conn,
+            src_sqlite_stmt,
+            src_sqlite_tx,
+            src_sqlite_cfg,
+            src_sqlite_repo
+        ])
+    ))
     targets.append(env.Program(
         target=out_dir + "/greenlight_box_office_tests",
         source=[sqlite_c_obj] + make_objs("botest", [
