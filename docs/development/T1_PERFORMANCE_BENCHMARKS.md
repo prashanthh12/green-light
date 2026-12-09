@@ -723,6 +723,54 @@ Candidate T2 Configuration: `WAL + FULL + C4-Covering-9` approved (T1.4 `DELETE 
 - Synthetic fixtures, synthetic audience weights, fixed daily show slots, and gross-booked accounting only; not yet integrated with T1.7 realized box office / exhibitor split math, final career persistence, multi-threaded booking workers, or Godot UI dashboard rendering (`T1.8`/`T1.9`).
 - Workload H validates isolated per-transaction SQLite `WAL + FULL` correctness and small-scale commit cadence (`500` tx), not 1M unbatched single-row SQLite disk transactions.
 
+## T1.7 — Box Office Calculation
+
+### Architecture, Recognition, Currency & Reconciliation Model
+
+- **Shared Checked Arithmetic & Domain Model**:
+  - `engine/src/core/math/checked_arithmetic.h`: Overflow-checked `int64_t`/`uint32_t`/`uint64_t` operations plus portable pure-C++20 `UInt128` (`mul_u64_u64`, `try_div_u128_u32`) avoiding intermediate multiplication overflow in basis-point allocation even near `INT64_MAX`.
+  - `engine/src/domain/box_office/box_office_types.h`: Defines `CurrencyCode` (`SYN_USD` default synthetic benchmark denomination, `SYN_INR`, `SYN_EUR`, `SYN_GBP` since `WorldConfig`/`Market` has no currency column yet), `SettlementStatusCode`, immutable `FinalizedScreeningInput`, `ScreeningSettlementRecord`, `SettlementResult`, and `try_allocate_revenue` (integer basis points `0..10,000` with explicit `HalfUpPrimaryResidualToSecondary` / `FloorPrimaryResidualToSecondary` policy guaranteeing exact conservation `distributor + exhibitor == gross`).
+- **Box Office Engine, Aggregator, Fingerprinting & SQLite Persistence**:
+  - `engine/src/application/box_office/`: `BoxOfficeConfig`, `BoxOfficeState` (contiguous dual `FlatSettlementDigestMap` identity+digest guards preventing identical repeats and conflicting edits without silent eviction, plus compact currency/movie/market/screen/daily/lifetime accumulators with `reserve_capacity` bounding `movie_market_lifetime` by `movies * markets` instead of total settlement count), `BoxOfficeEngine` (`validate_world` + 1-based fast-path lookup, `set_market_currency` + first-seen per-market currency binding rejecting mixed-currency inputs per market via `MixedCurrencyConflict`, explicit `set_movie_release_day` anchoring `has_explicit_release_day` against earlier preview screenings while falling back to inferred earliest settled reporting day only when no explicit release date is supplied, `end_minute <= current_simulation_minute` & `booking_finalized` checks, pre-mutation `check_add_i64` overflow rejection, out-of-order release-day window reconciliation), `reconcile_booked_vs_box_office` (`finalized_booked_gross == recognized + eligible_unsettled + future_booked`), `box_office_aggregator` (opening-day, 3-day = release day + 2 days, first-7-day, release-relative weekly, capacity-weighted occupancy, mixed-currency rejection, and `gross desc, movie_id asc` leaderboards), and versioned FNV-1a `kBoxOfficeFingerprintVersion = 1U`.
+  - **WindowedRollup Cutoff Semantics (`clear_retained_guards_for_window_rollover`)**: Benchmark-only memory experiment strictly non-authoritative relative to T2/T4 durable persistence; accepts `finalized_end_minute_inclusive` sealing historical intervals so re-submitting identical, conflicting, or alternative-`settlement_id` shows at/below the sealed cutoff is rejected as `DuplicateConflict` (assuming finalized window cutoffs accept no late settlements once sealed).
+  - `engine/src/persistence/benchmark/box_office/box_office_repository.{h,cpp}`: Benchmark-only SQLite `WAL + FULL` tables (`bo_screening_settlement`, `bo_movie_daily`, `bo_market_daily`, `bo_movie_lifetime`, index `idx_bo_settlement_movie_day`), atomic `BEGIN IMMEDIATE` single and batched transactions, injectable rollback probes, and C++ parity checks.
+- **Reporting Date & Gameplay Boundary Distinctions**:
+  - Theatrical reporting day follows the screening's synthetic `start_minute / 1440` integer calendar bucket regardless of midnight crossings (`end_minute` in next day) or late settlement recognition minutes.
+  - All financial percentages (basis-point splits), ticket price bands, zero-refund/zero-tax/full-admission recognition, and synthetic currencies are benchmark fixtures, explicitly excluding final distributor agreements, word-of-mouth propagation, taxes, profitability verdicts, and career save persistence.
+
+### Cross-Platform Correctness & Benchmark Results (Windows x86_64 MSVC vs. Google Pixel 7 Android ARM64)
+
+- **Android ELF Verification**: Built with NDK `28.1.13356709` (`aarch64-linux-android24`, `-std=c++20 -O2 -fPIE -static-libstdc++`); `llvm-readobj` verified `greenlight_box_office_tests` and `greenlight_box_office_benchmark` as `elf64-littleaarch64`, `EM_AARCH64`, dependencies limited to `libc.so`, `libdl.so`, and `libm.so`.
+- **Correctness Tests**: **`30/30` T1.7 box office tests (`BO-001`–`BO-030`)** passed on both Windows and Pixel 7, raising cumulative regression coverage to **`162/162` tests per platform** (`WG 16/16`, `RNG 10/10`, `SIM 18/18`, `SUST 8/8`, `DB 26/26`, `TX 26/26`, `BK 28/28`, `BO 30/30`). Post-fix Windows + Pixel 7 runs verified all `30/30` BO tests, `5` canonical `BoxOfficeFingerprint` v1 hashes, cross-platform scalar parity sums (`1M Allocation`, `Rolling 365d` gross, `SQLite WAL+FULL` parity), `T1.1`–`T1.3.1`/`T1.6` regressions, and bidirectional `WAL+FULL` online backup.
+
+| Workload | Scope (`scr` / `shows` [zero-tkt] / `tkt`) | Windows Median (`ms` & rate) | Pixel 7 Median (`ms` & rate) | Retrieval & Top-10 LB (`ms` Win / And) | Peak RSS (Win / And) | Canonical Fingerprint / Parity |
+|---|---|---:|---:|---|---:|---|
+| **MVP [A..E]** | `1,000` / `4,000` [`479`] / `35,213` | `1.142 ms` (`3.50M/s`; min `1.108`, max `1.169`) | `0.768 ms` (`5.21M/s`; min `0.719`, max `0.843`) | Life `0.017 / 0.013` · Top10 `0.006 / 0.003` | `5.148 / 5.543 MiB` | `0xdf3016d4f09b4808` |
+| **Medium [A..E]** | `10,000` / `40,000` [`4,428`] / `350,068` | `13.490 ms` (`2.97M/s`; min `13.160`, max `13.668`) | `11.387 ms` (`3.51M/s`; min `10.989`, max `11.508`) | Life `0.443 / 0.295` · Top10 `0.057 / 0.030` | `19.242 / 20.293 MiB` | `0x33f54c7558999698` |
+| **Stress [A..E]** | `50,000` / `200,000` [`4,072`] / `3,501,325` | **`92.613 ms`** (`2.16M/s`; min `87.637`, max `134.987`) | **`108.642 ms`** (`1.84M/s`; min `108.181`, max `109.426`) | Life `3.199 / 1.901` · Top10 `0.362 / 0.173` (Mkt1 `0.513 / 0.622`) | **`106.664 / 107.820 MiB`** | `0xf5de5e8040d90f6d` |
+| **F. 7d Reconcile** | `MVP-7d` `28,000` shows / `Stress-7d` `280,000` | `9.812 ms` / `186.330 ms` (d7/d10/d14+repeat) | `7.191 ms` / `241.867 ms` | Exact balance `booked == rec + un + fut` (`0` double count) | `EXACT` parity | `0x47c4faccb6fbd68a` / `0xee42d3ccc9fb68f0` |
+| **G. Dup/Invalid** | `100,000` probes (`50k` dup / `25k` con / `25k` fut) | `13.565 ms` (gross unchanged) | `6.613 ms` (gross unchanged) | — | — | `PASS` |
+| **H. SQLite Smoke** | `500` shows (`WAL+FULL`: `500×1` vs `10×50` batch) | Single `792.281 ms` (tx med `1.404`, p95 `2.843`) · Batch50 `24.207 ms` | Single `206.662 ms` (tx med `0.263`, p95 `0.336`) · Batch50 `11.342 ms` | `0.127 MB` DB | — | `EXACT` C++ parity |
+| **I. 1M Allocation** | `1,000,000` integer bp splits (`0/50/70/100/33.33%`) | **`10.358 ms`** (`6.619..21.439`) | **`5.315 ms`** (`4.944..6.985`) | `dist=12,647,935,078,500` · `exhib=12,315,150,421,500` | Conserved exact | Scalar parity (`PASS`) |
+
+- **Workload J — Rolling Long-Term Growth (`MVP` `1,000` screens × `4` shows/day)**:
+  - `7d RetainedGuard` (`28,000` shows, `gross=735,388,709`): settle `10.621 ms` Win / `4.375 ms` And; `agg=0.231 / 0.230 MB`, `state_alloc=2.328 / 2.327 MB`.
+  - `30d RetainedGuard` (`120,000` shows, `gross=3,142,114,817`): settle `33.986 ms` Win / `25.160 ms` And; `agg=0.293 / 0.308 MB`, `state_alloc=8.682 / 8.697 MB`, RSS `13.715 / 14.375 MiB`.
+  - `365d WindowedRollup` (non-authoritative memory experiment; `1,460,000` shows, `gross=38,328,945,438`, `1,456,000` retired window IDs): settle `703.121 ms` Win / `341.490 ms` And; `agg=1.215 / 1.095 MB`, `state_alloc=1.477 / 1.357 MB`, end RSS **`7.750 MiB` Win / `8.449 MiB` And**.
+  - `365d RetainedGuard` (`1,460,000` shows keeping 100% identity+screening guards): settle `576.681 ms` Win / `547.564 ms` And; `agg=1.215 / 1.095 MB`, `state_alloc=68.324 / 68.204 MB`, end RSS **`72.617 MiB` Win / `72.043 MiB` And** (`-12.46 MB` improvement after bounding `movie_market_lifetime` reserve capacity to `movies * markets`).
+- **Three Independent Shortlist Sessions (`S1` / `S2` / `S3`)**:
+  - **Windows (`--mode=shortlist`)**: `MVP` `1.142 / 1.117 / 1.266 ms`, `Medium` `13.490 / 13.531 / 13.679 ms`, `Stress` `92.613 / 92.147 / 102.294 ms` (`top10 = 0.362 / 0.281 / 0.317 ms`), `1M Alloc` `10.358 / 6.684 / 12.128 ms` (Peak RSS `106.664 / 106.672 / 106.672 MiB`).
+  - **Pixel 7 (`--mode=shortlist`)**: `MVP` `0.768 / 0.806 / 1.062 ms`, `Medium` `11.387 / 11.360 / 11.381 ms`, `Stress` `108.642 / 110.853 / 110.327 ms` (`top10 = 0.173 / 0.174 / 0.173 ms`), `1M Alloc` `5.315 / 4.935 / 4.965 ms` (Peak RSS `107.820 / 107.773 / 107.664 MiB`).
+  - All provisional budgets passed (`4k < 10 ms`, `40k < 100 ms`, `200k < 500 ms`, `1M alloc < 2 s`, `top10 < 20 ms`, `lifetime ret < 10 ms`, Compact Peak RSS `< 128 MiB`, `0` dup/reconciliation/platform diffs).
+- **Process Memory Profiling (`greenlight_box_office_benchmark --mode=memory`)**:
+  - **Windows**: Startup `3.617 MiB` -> Stress 200k Settle Compact `RSS 72.395 MiB` (`PeakRSS 91.293 MiB`, `Private 76.652 MiB`; `raw/alloc = 21.226/38.994 MB`) -> Rolling 365d WindowedRollup `RSS 6.586 MiB` (`agg/alloc = 1.215/1.477 MB`) -> After Compact Destruction `3.797 MiB` (`< 128 MiB PASS`) -> Opt-In 200k RetainedHistory `RSS 89.191 MiB` (`PeakRSS 95.297 MiB`) -> `3.801 MiB` post-destruction.
+  - **Pixel 7**: Startup `3.113 MiB` -> Stress 200k Settle Compact `RSS 72.680 MiB` (`PeakRSS 91.477 MiB`, `Private 69.305 MiB`) -> Rolling 365d WindowedRollup `RSS 7.180 MiB` (`agg/alloc = 1.095/1.357 MB`) -> After Compact Destruction `5.086 MiB` (`< 128 MiB PASS`) -> Opt-In 200k RetainedHistory `RSS 90.402 MiB` (`PeakRSS 96.367 MiB`) -> `5.086 MiB` post-destruction.
+
+### Known T1.7 Limitations & Provisional Status
+
+- Benchmark-only provisional exhibition settlement, basis-point splits, calendar attribution (`start_minute / 1440`), and synthetic `SYN_USD`..`SYN_GBP` denominations; not final distribution agreements, ticket tax, exhibitor contracts, refunds/cancellations, word-of-mouth updates, or full career persistence.
+- Retaining all settled IDs in `FlatSettlementDigestMap` grows linearly with lifetime completed screenings (`~68.3 MB` at `1.46M` shows); `WindowedRollup` is strictly a non-authoritative memory benchmark experiment assuming sealed cutoffs (`<= sealed_end_minute_inclusive`) accept no late settlements, whereas production persistence requires durable identity lifecycle archival (`T2`/`T4`).
+
 ## Upcoming Benchmarks
 
 - [x] T1.2 — Procedural entity generation
@@ -730,7 +778,7 @@ Candidate T2 Configuration: `WAL + FULL + C4-Covering-9` approved (T1.4 `DELETE 
 - [x] T1.4 — SQLite insertion and queries
 - [x] T1.5 — SQLite transactions
 - [x] T1.6 — Ticket booking simulation
-- [ ] T1.7 — Box office calculation
+- [x] T1.7 — Box office calculation
 - [ ] T1.8 — Godot dashboard performance
 - [ ] T1.9 — Windows vs Android performance
 - [ ] T1.10 — Optimization and final report

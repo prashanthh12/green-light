@@ -22,8 +22,9 @@ This builds:
 - `builds/benchmarks/greenlight_sqlite_benchmark.exe` (T1.4 SQLite insertion, query, memory, and portability benchmark)
 - `builds/benchmarks/greenlight_transaction_benchmark.exe` (T1.5 SQLite transactions, concurrency, checkpoints, crash recovery, and long-term growth benchmark)
 - `builds/benchmarks/greenlight_booking_benchmark.exe` (T1.6 ticket booking simulation, saturation, 7-day advance booking, memory profile, and isolated SQLite WAL+FULL parity smoke)
+- `builds/benchmarks/greenlight_box_office_benchmark.exe` (T1.7 box office settlement, advance reconciliation, 1M basis-point allocations, 365d rolling growth, SQLite parity, and memory profile)
 
-To build all Windows test executables under `builds/tests/`, run SCons inside `engine/tests/{world,random,simulation,sqlite,transaction,booking}`.
+To build all Windows test executables under `builds/tests/`, run SCons inside `engine/tests/{world,random,simulation,sqlite,transaction,booking,box_office}`.
 
 ## Build & Run (Android ARM64)
 
@@ -33,7 +34,7 @@ python -m SCons platform=android android_api_level=24 ndk_version=28.1.13356709 
 powershell -ExecutionPolicy Bypass -File E:\GreenLight\tools\android\run_native_tests.ps1
 ```
 
-This builds all 15 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`. Use `-SkipExpensiveBenchmarks` with `run_native_tests.ps1` for rapid regression + T1.6 verification without re-running the multi-minute T1.4/T1.5 Stress batch matrices.
+This builds all 17 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`. Use `-SkipExpensiveBenchmarks` with `run_native_tests.ps1` for rapid regression + T1.6/T1.7 verification without re-running the multi-minute T1.4/T1.5 Stress batch matrices.
 
 ## Run
 
@@ -87,9 +88,14 @@ cd E:\GreenLight\builds\benchmarks
 - Models deterministic seat-inventory ticket booking in integer simulation minutes (`MinuteClock`) with `BookingEngine`, `booking_fixture` (integer-weighted demand from market demand, lead actor popularity, and seating capacity), `booking_aggregator` (capacity-weighted movie/screen/market occupancy and hourly/daily/advance aggregates), versioned `compute_booking_fingerprint`, and isolated SQLite `bk_screening` / `bk_booking_order` parity (`WAL + FULL`), validated by `28` correctness tests (`BK-001`–`BK-028`).
 - Executes Workloads **A–E** across `MVP` (`10k` req), `Medium` (`100k` req), and `Stress` (`50k` participating of `200k` screens, `200k` shows, `1M` req), Workload **F** (`100k` req saturation / sold-out behaviour), Workload **G** (`MVP-7d` and `Stress-7d` with `280k` shows / `1M` req), Workload **H** (`500`-tx SQLite WAL+FULL parity smoke), `--mode=shortlist`, and `--mode=memory` (Compact operational mode `< 128 MiB` Peak RSS + Opt-In 1M audit record measurement).
 
+### T1.7 — Box Office Calculation (`greenlight_box_office_benchmark`)
+
+- Consumes finalized T1.6 screening state via `BoxOfficeEngine`, `box_office_aggregator`, `box_office_fingerprint`, `checked_arithmetic` (`UInt128` 128-bit integer basis-point allocation), and isolated SQLite `bo_screening_settlement` / `bo_movie_daily` / `bo_market_daily` / `bo_movie_lifetime` parity (`WAL + FULL`), validated by `30` correctness tests (`BO-001`–`BO-030`).
+- Executes Workloads **A–E** (`MVP`, `Medium`, `Stress` up to `200,000` shows), Workload **F** (7-day advance reconciliation across staged cutoffs), Workload **G** (`100k` duplicate/conflict/invalid probes), Workload **H** (`500` single-tx vs `10×50` batched-tx SQLite WAL+FULL parity), Workload **I** (`1,000,000` basis-point allocations), Workload **J** (`7d`/`30d`/`365d` rolling growth comparing `WindowedRollup` vs `RetainedGuard` across `1,460,000` shows), `--mode=shortlist`, and `--mode=memory`.
+
 ## Limitations
 
-- Synthetic workloads, financial rules, and provisional booking fixtures only; does not represent final CineBook/pricing/gameplay rules, full 500-studio 10-year scale, realized box office settlement (T1.7), or complete career save/load persistence.
+- Synthetic workloads, provisional booking/box-office parameters, synthetic denominations (`SYN_USD`..`SYN_GBP`), and benchmark basis-point allocations only; does not represent final CineBook/distribution contracts, ticket taxes, refunds, word-of-mouth propagation, full 500-studio 10-year scale, or complete career save/load persistence.
 - Process-termination crash recovery (`TerminateProcess` / `SIGKILL`) verifies SQLite atomic transaction rollback/recovery on abnormal app exit, not OS kernel crash or physical power-loss storage-cache durability.
 - Godot UI/GDExtension frame-loop blocking budget and integrated Godot application memory remain unverified (T1.8 / T1.9 scope).
 - Total RSS / Working Set / Private memory are OS-measured process metrics and remain distinct from estimated raw entity / allocated vector capacity bytes and on-disk `.db` / `-wal` / `-journal` file sizes.

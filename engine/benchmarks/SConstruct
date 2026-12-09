@@ -136,6 +136,11 @@ src_bk_fixture = "../src/application/booking/booking_fixture.cpp"
 src_bk_agg = "../src/application/booking/booking_aggregator.cpp"
 src_bk_fp = "../src/application/booking/booking_fingerprint.cpp"
 src_bk_repo = "../src/persistence/benchmark/booking/booking_repository.cpp"
+src_bo_engine = "../src/application/box_office/box_office_engine.cpp"
+src_bo_agg = "../src/application/box_office/box_office_aggregator.cpp"
+src_bo_fp = "../src/application/box_office/box_office_fingerprint.cpp"
+src_bo_fixture = "../src/application/box_office/box_office_fixture.cpp"
+src_bo_repo = "../src/persistence/benchmark/box_office/box_office_repository.cpp"
 src_t11_work = "baseline_workload.cpp"
 
 # Preserve original T1.1 object layout on Windows
@@ -263,6 +268,32 @@ bk_bench_program = env.Program(
     LIBS=mem_libs
 )
 
+bo_bench_program = env.Program(
+    target=out_dir + "/greenlight_box_office_benchmark",
+    source=[sqlite_c_obj] + make_objs("bobench", [
+        "box_office_benchmark_main.cpp",
+        src_memprof,
+        src_random,
+        src_world_gen,
+        src_world_val,
+        src_world_fp,
+        src_bk_engine,
+        src_bk_fixture,
+        src_bk_agg,
+        src_bk_fp,
+        src_bo_engine,
+        src_bo_agg,
+        src_bo_fp,
+        src_bo_fixture,
+        src_sqlite_conn,
+        src_sqlite_stmt,
+        src_sqlite_tx,
+        src_sqlite_cfg,
+        src_bo_repo
+    ]),
+    LIBS=mem_libs
+)
+
 targets = [
     t11_program,
     t12_program,
@@ -271,11 +302,35 @@ targets = [
     mem_program,
     sqlite_bench_program,
     tx_bench_program,
-    bk_bench_program
+    bk_bench_program,
+    bo_bench_program
 ]
 
-# On Android, also build all seven correctness test executables into builds/benchmarks/android/arm64/
+# On Android, also build all eight correctness test executables into builds/benchmarks/android/arm64/
 if target_platform == "android":
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_box_office_tests",
+        source=[sqlite_c_obj] + make_objs("botest", [
+            "../tests/box_office/box_office_tests.cpp",
+            src_random,
+            src_world_gen,
+            src_world_val,
+            src_world_fp,
+            src_bk_engine,
+            src_bk_fixture,
+            src_bk_agg,
+            src_bk_fp,
+            src_bo_engine,
+            src_bo_agg,
+            src_bo_fp,
+            src_bo_fixture,
+            src_sqlite_conn,
+            src_sqlite_stmt,
+            src_sqlite_tx,
+            src_sqlite_cfg,
+            src_bo_repo
+        ])
+    ))
     targets.append(env.Program(
         target=out_dir + "/greenlight_booking_tests",
         source=[sqlite_c_obj] + make_objs("bktest", [

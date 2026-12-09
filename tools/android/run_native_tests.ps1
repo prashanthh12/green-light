@@ -131,7 +131,9 @@ $executables = @(
     "greenlight_transaction_tests",
     "greenlight_transaction_benchmark",
     "greenlight_booking_tests",
-    "greenlight_booking_benchmark"
+    "greenlight_booking_benchmark",
+    "greenlight_box_office_tests",
+    "greenlight_box_office_benchmark"
 )
 
 # 7 & 8. Transfer executables and set permissions.
@@ -232,7 +234,12 @@ $runs = @(
     @{ Name = "t16_booking_benchmark"; Cmd = "$RemoteDir/greenlight_booking_benchmark --dir=$RemoteDir/sqlite_tmp/bk_bench" },
     @{ Name = "t16_shortlist_s2"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl2" },
     @{ Name = "t16_shortlist_s3"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl3" },
-    @{ Name = "mem_booking"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/bk_mem" }
+    @{ Name = "mem_booking"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/bk_mem" },
+    @{ Name = "box_office_tests"; Cmd = "$RemoteDir/greenlight_box_office_tests --dir=$RemoteDir/sqlite_tmp/bo_unit" },
+    @{ Name = "t17_box_office_benchmark"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --dir=$RemoteDir/sqlite_tmp/bo_bench" },
+    @{ Name = "t17_shortlist_s2"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bo_sl2" },
+    @{ Name = "t17_shortlist_s3"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bo_sl3" },
+    @{ Name = "mem_box_office"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/bo_mem" }
 )
 
 if ($SkipExpensiveBenchmarks) {
@@ -244,10 +251,15 @@ if ($SkipExpensiveBenchmarks) {
         @{ Name = "sqlite_tests"; Cmd = "$RemoteDir/greenlight_sqlite_tests --dir=$RemoteDir/sqlite_tmp/unit" },
         @{ Name = "transaction_tests"; Cmd = "$RemoteDir/greenlight_transaction_tests --dir=$RemoteDir/sqlite_tmp/tx_unit" },
         @{ Name = "booking_tests"; Cmd = "$RemoteDir/greenlight_booking_tests --dir=$RemoteDir/sqlite_tmp/bk_unit" },
+        @{ Name = "box_office_tests"; Cmd = "$RemoteDir/greenlight_box_office_tests --dir=$RemoteDir/sqlite_tmp/bo_unit" },
         @{ Name = "t11_benchmarks"; Cmd = "$RemoteDir/greenlight_benchmarks" },
         @{ Name = "t12_world_benchmark"; Cmd = "$RemoteDir/greenlight_world_benchmark" },
         @{ Name = "t13_simulation_benchmark"; Cmd = "$RemoteDir/greenlight_simulation_benchmark" },
         @{ Name = "t16_booking_benchmark"; Cmd = "$RemoteDir/greenlight_booking_benchmark --dir=$RemoteDir/sqlite_tmp/bk_bench" },
+        @{ Name = "t17_box_office_benchmark"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --dir=$RemoteDir/sqlite_tmp/bo_bench" },
+        @{ Name = "t17_shortlist_s2"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bo_sl2" },
+        @{ Name = "t17_shortlist_s3"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bo_sl3" },
+        @{ Name = "mem_box_office"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/bo_mem" },
         @{ Name = "t16_shortlist_s2"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl2" },
         @{ Name = "t16_shortlist_s3"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl3" },
         @{ Name = "mem_booking"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/bk_mem" },
