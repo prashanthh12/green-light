@@ -131,6 +131,11 @@ src_sqlite_repo = "../src/persistence/benchmark/sqlite_benchmark_repository.cpp"
 src_tx_fixture = "../src/persistence/benchmark/transaction/transaction_fixture.cpp"
 src_tx_workloads = "../src/persistence/benchmark/transaction/transaction_workloads.cpp"
 src_tx_recovery = "../src/persistence/benchmark/transaction/recovery_workloads.cpp"
+src_bk_engine = "../src/application/booking/booking_engine.cpp"
+src_bk_fixture = "../src/application/booking/booking_fixture.cpp"
+src_bk_agg = "../src/application/booking/booking_aggregator.cpp"
+src_bk_fp = "../src/application/booking/booking_fingerprint.cpp"
+src_bk_repo = "../src/persistence/benchmark/booking/booking_repository.cpp"
 src_t11_work = "baseline_workload.cpp"
 
 # Preserve original T1.1 object layout on Windows
@@ -236,6 +241,28 @@ tx_bench_program = env.Program(
     LIBS=mem_libs
 )
 
+bk_bench_program = env.Program(
+    target=out_dir + "/greenlight_booking_benchmark",
+    source=[sqlite_c_obj] + make_objs("bkbench", [
+        "booking_benchmark_main.cpp",
+        src_memprof,
+        src_random,
+        src_world_gen,
+        src_world_val,
+        src_world_fp,
+        src_bk_engine,
+        src_bk_fixture,
+        src_bk_agg,
+        src_bk_fp,
+        src_sqlite_conn,
+        src_sqlite_stmt,
+        src_sqlite_tx,
+        src_sqlite_cfg,
+        src_bk_repo
+    ]),
+    LIBS=mem_libs
+)
+
 targets = [
     t11_program,
     t12_program,
@@ -243,11 +270,31 @@ targets = [
     rng_compat_program,
     mem_program,
     sqlite_bench_program,
-    tx_bench_program
+    tx_bench_program,
+    bk_bench_program
 ]
 
-# On Android, also build all six correctness test executables into builds/benchmarks/android/arm64/
+# On Android, also build all seven correctness test executables into builds/benchmarks/android/arm64/
 if target_platform == "android":
+    targets.append(env.Program(
+        target=out_dir + "/greenlight_booking_tests",
+        source=[sqlite_c_obj] + make_objs("bktest", [
+            "../tests/booking/booking_tests.cpp",
+            src_random,
+            src_world_gen,
+            src_world_val,
+            src_world_fp,
+            src_bk_engine,
+            src_bk_fixture,
+            src_bk_agg,
+            src_bk_fp,
+            src_sqlite_conn,
+            src_sqlite_stmt,
+            src_sqlite_tx,
+            src_sqlite_cfg,
+            src_bk_repo
+        ])
+    ))
     targets.append(env.Program(
         target=out_dir + "/greenlight_transaction_tests",
         source=[sqlite_c_obj] + make_objs("txtest", [

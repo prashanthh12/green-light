@@ -129,7 +129,9 @@ $executables = @(
     "greenlight_sqlite_tests",
     "greenlight_sqlite_benchmark",
     "greenlight_transaction_tests",
-    "greenlight_transaction_benchmark"
+    "greenlight_transaction_benchmark",
+    "greenlight_booking_tests",
+    "greenlight_booking_benchmark"
 )
 
 # 7 & 8. Transfer executables and set permissions.
@@ -225,7 +227,12 @@ $runs = @(
     @{ Name = "t15_shortlist_s3"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/tx_sl3" },
     @{ Name = "mem_transaction"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/tx_mem" },
     @{ Name = "wal_backup_win_to_android_verify"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=verify-wal-backup --db=$RemoteDir/sqlite_tmp/win_wal_backup_portable.db" },
-    @{ Name = "wal_backup_android_export"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=export-wal-backup --db=$RemoteDir/sqlite_tmp/and_wal_backup_portable.db --dir=$RemoteDir/sqlite_tmp/tx_exp" }
+    @{ Name = "wal_backup_android_export"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=export-wal-backup --db=$RemoteDir/sqlite_tmp/and_wal_backup_portable.db --dir=$RemoteDir/sqlite_tmp/tx_exp" },
+    @{ Name = "booking_tests"; Cmd = "$RemoteDir/greenlight_booking_tests --dir=$RemoteDir/sqlite_tmp/bk_unit" },
+    @{ Name = "t16_booking_benchmark"; Cmd = "$RemoteDir/greenlight_booking_benchmark --dir=$RemoteDir/sqlite_tmp/bk_bench" },
+    @{ Name = "t16_shortlist_s2"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl2" },
+    @{ Name = "t16_shortlist_s3"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl3" },
+    @{ Name = "mem_booking"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/bk_mem" }
 )
 
 if ($SkipExpensiveBenchmarks) {
@@ -236,7 +243,14 @@ if ($SkipExpensiveBenchmarks) {
         @{ Name = "sustained_tests"; Cmd = "$RemoteDir/greenlight_sustained_tests" },
         @{ Name = "sqlite_tests"; Cmd = "$RemoteDir/greenlight_sqlite_tests --dir=$RemoteDir/sqlite_tmp/unit" },
         @{ Name = "transaction_tests"; Cmd = "$RemoteDir/greenlight_transaction_tests --dir=$RemoteDir/sqlite_tmp/tx_unit" },
-        @{ Name = "t15_concurrency"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=concurrency --dir=$RemoteDir/sqlite_tmp/tx_conc" },
+        @{ Name = "booking_tests"; Cmd = "$RemoteDir/greenlight_booking_tests --dir=$RemoteDir/sqlite_tmp/bk_unit" },
+        @{ Name = "t11_benchmarks"; Cmd = "$RemoteDir/greenlight_benchmarks" },
+        @{ Name = "t12_world_benchmark"; Cmd = "$RemoteDir/greenlight_world_benchmark" },
+        @{ Name = "t13_simulation_benchmark"; Cmd = "$RemoteDir/greenlight_simulation_benchmark" },
+        @{ Name = "t16_booking_benchmark"; Cmd = "$RemoteDir/greenlight_booking_benchmark --dir=$RemoteDir/sqlite_tmp/bk_bench" },
+        @{ Name = "t16_shortlist_s2"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl2" },
+        @{ Name = "t16_shortlist_s3"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bk_sl3" },
+        @{ Name = "mem_booking"; Cmd = "$RemoteDir/greenlight_booking_benchmark --mode=memory --dir=$RemoteDir/sqlite_tmp/bk_mem" },
         @{ Name = "wal_backup_win_to_android_verify"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=verify-wal-backup --db=$RemoteDir/sqlite_tmp/win_wal_backup_portable.db" },
         @{ Name = "wal_backup_android_export"; Cmd = "$RemoteDir/greenlight_transaction_benchmark --mode=export-wal-backup --db=$RemoteDir/sqlite_tmp/and_wal_backup_portable.db --dir=$RemoteDir/sqlite_tmp/tx_exp" }
     )

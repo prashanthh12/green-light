@@ -1,0 +1,57 @@
+#!/usr/bin/env python
+
+import os
+
+env = Environment(
+    ENV=os.environ.copy(),
+    TARGET_ARCH="amd64"
+)
+
+env.Append(
+    CPPPATH=["../../third_party/sqlite"],
+    CXXFLAGS=[
+        "/std:c++20",
+        "/O2",
+        "/EHsc"
+    ],
+    CFLAGS=["/O2"],
+    CPPDEFINES=["NDEBUG"]
+)
+
+sqlite_obj = env.Object(
+    target="../../../builds/tests/obj/bk_sqlite3",
+    source="../../third_party/sqlite/sqlite3.c"
+)
+
+cpp_sources = [
+    "booking_tests.cpp",
+    "../../src/core/random/random_engine.cpp",
+    "../../src/application/world/world_generator.cpp",
+    "../../src/application/world/world_validator.cpp",
+    "../../src/application/world/world_fingerprint.cpp",
+    "../../src/application/booking/booking_engine.cpp",
+    "../../src/application/booking/booking_fixture.cpp",
+    "../../src/application/booking/booking_aggregator.cpp",
+    "../../src/application/booking/booking_fingerprint.cpp",
+    "../../src/persistence/sqlite/sqlite_connection.cpp",
+    "../../src/persistence/sqlite/sqlite_statement.cpp",
+    "../../src/persistence/sqlite/sqlite_transaction.cpp",
+    "../../src/persistence/sqlite/sqlite_configuration.cpp",
+    "../../src/persistence/benchmark/booking/booking_repository.cpp"
+]
+
+objects = [sqlite_obj] + [
+    env.Object(
+        target="../../../builds/tests/obj/bktest_" + os.path.splitext(os.path.basename(src))[0],
+        source=src
+    )
+    for src in cpp_sources
+]
+
+program = env.Program(
+    target="../../../builds/tests/greenlight_booking_tests",
+    source=objects,
+    LIBS=["psapi"]
+)
+
+Default(program)

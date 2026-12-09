@@ -673,13 +673,63 @@ Correctness & Regressions: Passed (`104/104` per platform incl. `TX-026`; post-T
 Reader Latency Acceptance: Verified (`WAL+FULL` 4-reader `p95 = 0.742 ms` Win / `1.002 ms` And vs. `< 100 ms` budget)
 Candidate T2 Configuration: `WAL + FULL + C4-Covering-9` approved (T1.4 `DELETE + FULL` baseline preserved)
 
+## T1.6 — Ticket Booking Simulation
+
+### Architecture, Scheduling, Demand & Benchmark Harness
+
+- **Domain & Core Modules**:
+  - `engine/src/core/calendar/simulation_clock.h`: Added non-breaking `MinuteClock` alongside `kMinutesPerHour = 60`, `kMinutesPerDay = 1440`, `hour_bucket_from_minute`, and `day_bucket_from_minute`.
+  - `engine/src/domain/exhibition/screening_types.h`: Defines `ScreeningStatus` (`Scheduled`, `Open`, `SoldOut`, `Closed`), `Screening` (`[start_minute, end_minute)` with `[booking_open_minute, start_minute)` booking window), `BookingStatusCode` (`Accepted`, `InvalidScreening`, `InvalidQuantity`, `BookingNotOpen`, `BookingClosed`, `InsufficientCapacity`, `DuplicateOperation`, `ArithmeticOverflow`, `InvalidState`), `BookingRequest`, and `BookingResult`.
+  - `engine/src/application/booking/`: `BookingConfig` (provisional `1–6` tickets/request, `4` shows/day × `150m` + `30m` turnaround starting `09:00` / minute `540`, `7`-day release offset = minute `10,080`, `7`-day advance booking window, prices `1000..5000` minor units), `BookingEngine` (world/entity validation, contiguous 1-based world ID fast path with fallback `FlatIdIndexMap`, linked per-screen non-overlap check, checked `int64`/`uint32` arithmetic, zero-eviction `FlatOperationIdSet`, sorted hourly/daily `BucketAccumulator`s), `booking_fixture` (`generate_screening_schedule`, integer-weighted `generate_booking_requests` using `market.demand`, lead `actor.popularity`, `screen.seating_capacity`, `DemandIntensity`, and `RandomEngine` — zero floats or wall-clock), `booking_aggregator` (`compute_capacity_weighted_occupancy`, screening/movie/screen/market/hourly/daily/advance summaries), and `booking_fingerprint` (`kBookingFingerprintVersion = 1`, 64-bit FNV-1a).
+  - `engine/src/persistence/benchmark/booking/booking_repository.{h,cpp}`: Benchmark-only isolated SQLite (`WAL + FULL`) tables `bk_screening` and `bk_booking_order` (with `idx_bk_order_screening`), atomic `BEGIN IMMEDIATE` inventory decrement + idempotent order insert, fault-injection hooks (`AfterCapacityUpdateBeforeOrderInsert`, `BeforeCommit`, explicit rollback), and C++ reference parity checks.
+- **Synthetic Fixtures vs. Gameplay Distinction**:
+  - T1.6 fixtures, scheduling slots, demand weights, and minor-unit price bands are synthetic benchmarks and **provisional** — they are not final CineBook, distribution, dynamic pricing, or full career gameplay rules.
+  - `gross_booked_minor` represents **gross ticket bookings recorded at booking time** and is explicitly distinct from **T1.7 realized box office calculation**, settlements, and theatre splits.
+
+### Cross-Platform Correctness & Benchmark Results (Windows x86_64 MSVC vs. Google Pixel 7 Android ARM64)
+
+- **Provisional Scope**: Validated across tested **Windows x86_64 MSVC** and **Google Pixel 7 (Android ARM64 `arm64-v8a`)** binaries (`EM_AARCH64`, dependencies limited to `libc.so`, `libdl.so`, `libm.so`).
+- **Correctness Tests**: **`28/28` T1.6 booking tests (`BK-001`–`BK-028`)** passed on both Windows and Pixel 7, alongside **`104/104` existing tests (`WG 16/16`, `RNG 10/10`, `SIM 18/18`, `SUST 8/8`, `DB 26/26`, `TX 26/26`) = `132/132` tests passed per platform**. Post-T1.6 regressions (`T1.1`, `T1.2`, `T1.3/T1.3.1`, `T1.3.2` self-test & growth, bidirectional WAL online backup portability `0x6433f6224efc8cd3`) all passed.
+
+| Workload | Scope (`avail_scr` / `part_scr` / `shows` / `reqs`) | Windows Median (`ms` & rate) | Pixel 7 Median (`ms` & rate) | Accepted / Rejected (`tickets`) | Peak RSS (Win / And) | Exact Fingerprint |
+|---|---|---:|---:|---|---|---|
+| **MVP [A..E]** | `1,000` / `1,000` / `4,000` / `10,000` | **C: `0.532 ms`** (`18.78M req/s`) / D: `2.966 ms` | **C: `0.389 ms`** (`25.71M req/s`) / D: `1.751 ms` | `10,000 / 0` (`35,213 / 1,108,784`) | `4.883` / `5.281 MiB` | `0x5b7b88b4ea003640` |
+| **Medium [A..E]** | `20,000` / `10,000` / `40,000` / `100,000` | **C: `6.519 ms`** (`15.34M req/s`) / D: `37.780 ms` | **C: `10.856 ms`** (`9.21M req/s`) / D: `32.871 ms` | `100,000 / 0` (`350,068 / 11,038,696`) | `16.832` / `17.328 MiB` | `0xed0dc90a9ff47b8a` |
+| **Stress [A..E]** | `200,000` / `50,000` / `200,000` / `1,000,000` | **C: `136.270 ms`** (`7.34M req/s`) / D: `530.312 ms` | **C: `219.623 ms`** (`4.55M req/s`) / D: `625.415 ms` | `999,992 / 8` (`3,501,325` acc, `38` rej) | **`98.895`** / **`99.176 MiB`** | `0x4a20b3f9bd6996b1` |
+| **F. Saturation** | `1,000` / `250` / `1,000` / `100,000` | `13.659 ms` (`7.32M req/s`) | `8.288 ms` (`12.07M req/s`) | `14,727 / 85,273` (`81` sold out; `426,408` tkt rej) | Same process HWM | `0xf2a0df8ff7a80001` |
+| **G. MVP-7d** | `1,000` / `1,000` / `28,000` / `50,000` | `3.935 ms` (`12.71M req/s`) | `3.242 ms` (`15.42M req/s`) | `50,000 / 0` (`hourly=321`, `daily=14`) | Same process HWM | `0x13662e725fec2cfa` |
+| **G. Stress-7d** | `200,000` / `10,000` / `280,000` / `1,000,000` | **`140.161 ms`** (`7.13M req/s`) | **`217.969 ms`** (`4.59M req/s`) | `1,000,000 / 0` (`3,499,096` tkt; `gross=10,469,501,312`) | **`110.750`** / **`111.113 MiB`** | `0xf8c38c5a9717ea59` |
+| **H. SQLite Smoke** | `400` shows / `500` tx (`WAL+FULL`) | `441.075 ms` (`1,134 tx/s`; tx med `0.856 ms`, p95 `1.181 ms`) | `264.294 ms` (`1,892 tx/s`; tx med `0.433 ms`, p95 `1.093 ms`) | `500 / 0` (`1,805` tkt; `0.057 MB` DB) | `EXACT` C++ parity | `EXACT` |
+
+- **Sub-Workloads A, B & E Summary (Windows / Pixel 7 Medians)**:
+  - **Schedule Gen (`A`)**: MVP `0.076` / `0.121 ms`; Medium `1.252` / `1.152 ms`; Stress `5.831` / `7.312 ms`.
+  - **Demand Gen (`B`)**: MVP `2.270` / `1.713 ms`; Medium `30.460` / `20.774 ms`; Stress `384.837` / `411.316 ms`.
+  - **Aggregation (`E`)**: Hourly median `0.000–0.002 ms` on both platforms (budget `< 20 ms`), Daily `0.000–0.001 ms`, Movie+Market `0.073` / `0.038 ms` (MVP), `1.020` / `0.721 ms` (Medium), `6.662` / `5.715 ms` (Stress).
+- **Three Independent Shortlist Sessions (`S1` / `S2` / `S3`)**:
+  - **Windows (`--mode=shortlist`)**: MVP `0.532 / 0.519 / 0.534 ms`, Medium `6.519 / 6.549 / 7.211 ms`, Stress `136.270 / 136.155 / 134.649 ms`, Stress-7d `140.161 / 137.194 / 139.158 ms` (Overall Peak RSS `110.750 / 110.746 / 110.734 MiB`).
+  - **Pixel 7 (`--mode=shortlist`)**: MVP `0.389 / 0.623 / 0.390 ms`, Medium `10.856 / 12.802 / 9.207 ms`, Stress `219.623 / 215.153 / 217.848 ms`, Stress-7d `217.969 / 218.060 / 218.207 ms` (Overall Peak RSS `111.113 / 111.094 / 111.125 MiB`).
+  - All provisional latency budgets passed cleanly (`10k < 20 ms`, `100k < 150 ms`, `1M < 2,000 ms`, hourly aggregation `< 20 ms`).
+- **Process Memory Profiling (`greenlight_booking_benchmark --mode=memory`)**:
+  - **Windows**: Startup `3.539 MiB` (`0.508 MiB` Private) -> Stress 1d Compact `89.586 MiB` (`87.004 MiB` Private) -> Stress 7d Advance Compact **`100.906 MiB` PeakRSS (`98.039 MiB` Private, `< 128 MiB PASS`)** -> After Compact Destruction `3.652 MiB` -> Opt-In Audit Retained (`1,000,000 × 72 B AcceptedBookingRecord` structs + 1M request vector) `158.273 MiB` -> After Audit Destruction `3.660 MiB`.
+  - **Pixel 7**: Startup `3.035 MiB` (`0.578 MiB` Private) -> Stress 1d Compact `89.926 MiB` (`86.609 MiB` Private) -> Stress 7d Advance Compact **`101.133 MiB` PeakRSS (`97.816 MiB` Private, `< 128 MiB PASS`)** -> After Compact Destruction `4.098 MiB` -> Opt-In Audit Retained `158.523 MiB` -> After Audit Destruction `4.098 MiB`.
+  - **Memory Budget Interpretation**: Compact operational mode (default `retain_booking_records = false`, keeping 100% of active screenings, `1,000,000` accepted operation IDs in zero-eviction `FlatOperationIdSet`, and hourly/daily/entity totals) stays safely under the `< 128 MiB` budget on both platforms. Enabling `retain_booking_records = true` alongside a simultaneous 1M pre-materialized `BookingRequest` vector adds ~`57–69 MiB` (~`158.5 MiB` total Peak RSS); high-volume audit persistence belongs in SQLite or chunked ingestion rather than unbounded in-RAM record retention.
+
+### Known T1.6 Limitations & Provisional Status
+
+- Compact mode is the default. The zero-eviction `FlatOperationIdSet` uses storage proportional to the number of retained accepted operation identities. Career-long use requires the durable identity lifecycle tracked in T2 and T4. The measured audit-retained mode exceeds the original 128 MiB target on both platforms.
+- Workload F schedules 1,000 screenings (`298,016` seats) across 250 cinema screens (`hot_screening_pool_limit = 250`). All 100,000 requests target the first 250 screenings (`73,944` hot-pool seats), with request quantities drawn uniformly from four through six tickets. The fixture sold `73,600` tickets (`99.53%` of hot-pool capacity; `81` sold-out shows), rejected `85,273` requests all due to `InsufficientCapacity` (`closed=0, not_open=0, dup=0, qty=0`), and achieved `24.70%` (`73,600 / 298,016`) aggregate occupancy across all 1,000 shows. The 750 un-targeted screenings still contribute `224,072` seats to that denominator, and whole-party requests reject when fewer than `4–6` contiguous request seats remain on a partially filled hot screening.
+- Booking eligibility uses each request's timestamp in the half-open interval `[booking_open_minute, screening_start_minute)`. Screening end must follow screening start. Requests consume capacity in submission order even when booking timestamps arrive out of order. The latest accepted minute is a high-water mark. Workload G schedules seven exhibition days and draws purchase timestamps up to seven days before each show, spanning 14 calendar-day booking buckets in the reported MVP run.
+- Compact state retains screening-level financial values and supports movie summaries through the existing booking aggregator. Booking fingerprint v1 covers screening state, accepted operation IDs, counters and time buckets. Compare it with the same external world, booking configuration and input fixture. Those external inputs and the optional audit records are outside the v1 hash.
+- Synthetic fixtures, synthetic audience weights, fixed daily show slots, and gross-booked accounting only; not yet integrated with T1.7 realized box office / exhibitor split math, final career persistence, multi-threaded booking workers, or Godot UI dashboard rendering (`T1.8`/`T1.9`).
+- Workload H validates isolated per-transaction SQLite `WAL + FULL` correctness and small-scale commit cadence (`500` tx), not 1M unbatched single-row SQLite disk transactions.
+
 ## Upcoming Benchmarks
 
 - [x] T1.2 — Procedural entity generation
 - [x] T1.3 — Autonomous studio simulation
 - [x] T1.4 — SQLite insertion and queries
 - [x] T1.5 — SQLite transactions
-- [ ] T1.6 — Ticket booking simulation
+- [x] T1.6 — Ticket booking simulation
 - [ ] T1.7 — Box office calculation
 - [ ] T1.8 — Godot dashboard performance
 - [ ] T1.9 — Windows vs Android performance

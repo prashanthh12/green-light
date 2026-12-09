@@ -98,7 +98,8 @@ Status: Completed
 - [x] T1.3.2 — Cross-platform validation & process memory profiling (completed for tested Windows x86_64 MSVC & Google Pixel 7 Android ARM64; bidirectional RNG portability verified 40/40; complete cross-platform career persistence not yet implemented; T1.8/T1.9 investigation opened for Android T0 APK idle PSS `260.85 MiB` vs `200 MiB` preliminary budget)
 - [x] T1.4 — SQLite insertion and query benchmarks (Windows x86_64 MSVC & Google Pixel 7 Android ARM64 completed: `26/26` DB tests on both platforms, `78` total tests per platform, MVP/Medium/Stress up to `1,231,695` rows across `Q01`–`Q20`, `idx_fin_movie_day` extended covering index achieving `1.030 ms` / `0.745 ms` on `Q12` and `117.196 ms` / `88.240 ms` on `Q20`, bidirectional Windows ↔ Android `.db` portability verified for both MVP and Stress)
 - [x] T1.5 — SQLite transactions (Windows x86_64 MSVC & Google Pixel 7 Android ARM64 approved checkpoint: `26/26` TX tests incl. `TX-026` backup retry/overwrite protection, `104/104` total tests per platform, `31/31` incremental persistence scenarios, `0–4` concurrent readers with `WAL+FULL` reader `p95 <= 1.002 ms` vs `< 100 ms` budget, `7/7` WAL checkpoints, `13/13` killed-child recovery cases per platform, bidirectional WAL online backup portability, `3650d` growth + `Original-9` vs `C4-Covering-9` comparison, full post-T1.5 Windows T1.4 regression `3/3`; **`WAL + FULL + C4-Covering-9` approved as candidate T2 running-career configuration**, preserving T1.4 `DELETE + FULL` baseline)
-- [ ] T1.6 — Ticket booking simulation (next)
+- [x] T1.6 — Ticket booking simulation (provisional synthetic baseline verified on Windows x86_64 MSVC & Google Pixel 7 Android ARM64: `28/28` BK tests, `132/132` total correctness tests per platform, Workloads `A`–`H` up to `280,000` shows / `1,000,000` requests in `136.270 ms` Win / `219.623 ms` And [1d Stress] and `140.161 ms` / `217.969 ms` [7d Stress] with exact `6/6` cross-platform fingerprints, exact SQLite `WAL+FULL` 500-tx parity, `3` independent shortlist runs, and compact Stress Peak RSS `100.906 MiB` Win / `101.133 MiB` And vs `< 128 MiB` budget; distinct from T1.7 realized box office)
+- [ ] T1.7 — Box office calculation (next)
 
 ### Benchmark targets (TDD §20)
 
@@ -121,6 +122,7 @@ These are proposed targets, not achieved benchmarks. Track p95 frame time near/b
 - [ ] Review `database/reference/schema_core.sql` against DDD; treat it as reference, not a production migration.
 - [ ] Implement versioned migrations, repositories, transaction boundaries and parameterized queries for career/world groups.
 - [ ] Implement one database per career, stable entity IDs, seed/rule versions, persisted RNG state, event queue and processed-command identifiers.
+- [ ] Define a durable operation identity lifecycle across T2 career persistence and T4 booking and settlement. Retire in-memory deduplication state only when durable state or a verified replay boundary still prevents duplicate financial effects.
 - [ ] Provide safe save/load, backup/export/import and migration tests. Test interrupted writes and malformed imports.
 
 ### T2.2 Career creation and procedural world
