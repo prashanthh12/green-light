@@ -120,7 +120,7 @@ These are proposed targets, not achieved benchmarks. Track p95 frame time near/b
 
 ## 6. T2 — Career creation, living world, calendar and persistence
 
-**Status (2026-12-14):** implemented and verified on Windows x86_64 MSVC; Android ARM64 libraries build, **on-device re-run pending** (no device attached). Report: `docs/development/T2_CAREER_WORLD_PERSISTENCE.md`; decisions `docs/decisions/0001`–`0005`.
+**Status (2026-12-14):** implemented and verified on Windows x86_64 MSVC and on the Pixel 7 (Android 17, ARM64). Report: `docs/development/T2_CAREER_WORLD_PERSISTENCE.md`; decisions `docs/decisions/0001`–`0005`.
 
 ### T2.1 Persistence foundation
 - [x] Review `database/reference/schema_core.sql` against DDD; treat it as reference, not a production migration. (Reviewed migrations `001_career_core`, `002_finance_ledger`, `003_film_library` in `database/migrations/` derive from it.)
@@ -140,7 +140,7 @@ These are proposed targets, not achieved benchmarks. Track p95 frame time near/b
 - [x] Run simulation work away from the UI thread; send immutable snapshots/results back to Godot. Keep authoritative writes serialized and commit at explicit boundaries. (`CareerRuntime` single writer + `GreenlightCareer` bridge; CR-026, GD-T2-001–GD-T2-012.)
 - [x] Test day vs week advancement equivalence when no blocking decision intervenes, save/reload parity and duplicate command rejection. (CR-013 daily/weekly/monthly/jump/inbox-paused over 400 days, CR-014, CR-016, CR-017.)
 
-**Exit gate:** create, advance, save, close, reload and inspect a valid world. No time advancement may skip due events. Re-run seeded tests on Windows and Android. — **Windows met** (`27/27` CR, `12/12` GD-T2, T1 regressions `187/187` + `10/10` GD); **Android pending** device re-run and golden fingerprint comparison.
+**Exit gate:** create, advance, save, close, reload and inspect a valid world. No time advancement may skip due events. Re-run seeded tests on Windows and Android. — **Met on Windows and Android.** Windows: `27/27` CR, `12/12` GD-T2, T1 regressions `187/187` + `10/10` GD. Pixel 7: `27/27` CR in 4 runs with golden fingerprints identical to Windows, `12/12` GD-T2 on the debug APK, T1 regressions `187/187`.
 
 ### Initial world fixture (GDD §23; proposed)
 

@@ -20,4 +20,4 @@ The same seed and rules must produce the same world on Windows (MSVC) and Androi
 ## Consequences
 
 - Adding, removing or reordering draws inside a handler changes results for that event kind only. Such changes must bump the rule version.
-- Cross-platform parity is guarded by golden fingerprints in CR-025. On Windows (MSVC), MVP / VRD / seed 2026 gives `c8c9a301983ec432` at creation and `f87be221e2b98deb` after one year. Android ARM64 must print the same values before the T2 exit gate closes.
+- Cross-platform parity is guarded by golden fingerprints in CR-025. On Windows (MSVC), MVP / VRD / seed 2026 gives `c8c9a301983ec432` at creation and `f87be221e2b98deb` after one year. The Pixel 7 (Android 17, Clang ARM64) prints the same values; verified 2026-12-14.

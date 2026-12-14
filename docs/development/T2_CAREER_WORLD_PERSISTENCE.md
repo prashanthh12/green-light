@@ -11,8 +11,9 @@ Everything runs through one native career runtime, behind a GDExtension bridge, 
 | Area | Result |
 |---|---|
 | Windows x86_64 (MSVC) | Implemented and verified |
-| Android ARM64 libraries | Build cleanly (debug and release, NDK Clang) |
-| Android on-device run | **Pending.** No device was attached (`adb devices` empty), so the T2 exit gate stays open until CR-001…CR-027 and GD-T2-001…012 are re-run on the Pixel 7. |
+| Android ARM64 (Pixel 7, Android 17, NDK Clang) | Verified on the device: CR-001…CR-027 pass with golden fingerprints identical to Windows, the Godot smoke GD-T2-001…012 passes on the debug APK, and the T1 native regressions still pass |
+
+The T2 exit gate is met on both platforms.
 
 Gameplay values are **provisional** (ADR 0003). No distribution or revenue split is implemented; the 70% / 50% splits remain unapproved.
 
@@ -127,16 +128,18 @@ A failed validation never writes a career (CR-008, CR-010).
   - Time controls: +1 Day, +1 Week, +1 Month, Next Event, Pause on new mail, Stop, Export Save.
 - **Tables** are server-paged and sortable on whitelisted keys, with filters and search.
 
-## 6. Verification (Windows x86_64, MSVC, Godot 4.7.2)
+## 6. Verification (Windows x86_64 and Pixel 7, Godot 4.7.2)
 
-| Suite | Result |
-|---|---|
-| `greenlight_career_tests` CR-001…CR-027 | **27/27** on every run since the last fix (final binaries: 3/3 consecutive runs), executed inside a non-ASCII (`…_Ünïcødé`) directory |
-| Godot `--career-smoke` GD-T2-001…012 (headless and windowed) | **12/12** |
-| T1.8 Godot automation `--auto-tests` via the new main scene | **10/10** (GD-001…GD-010) |
-| T1 native regressions after the shared SQLite changes | **187/187** (sqlite 26, transaction 26, booking 28, box office 30, integration 25, world 16, rng 10, simulation 18, sustained 8) |
-| `embed_migrations.py --check` | Up to date |
-| Android ARM64 `libgreenlight` debug and release | Compiles and links (NDK Clang); **on-device run pending** |
+| Suite | Windows x86_64 (MSVC) | Pixel 7 (Android 17, ARM64 Clang) |
+|---|---|---|
+| `greenlight_career_tests` CR-001…CR-027, run inside a non-ASCII (`…_Ünïcødé`) directory | **27/27** on every run since the last fix (final binaries: 3/3 consecutive runs) | **27/27** in 4 of 4 runs (3 standalone, 1 in the regression script) |
+| Godot `--career-smoke` GD-T2-001…012 | **12/12** headless and windowed | **12/12** on the debug APK (3.2 s); all 11 screens captured at 2400×1080 |
+| T1.8 Godot automation `--auto-tests` via the new main scene | **10/10** (GD-001…GD-010) | Not re-run (T2 does not change it) |
+| T1 native regressions after the shared SQLite changes (sqlite 26, transaction 26, booking 28, box office 30, integration 25, world 16, rng 10, simulation 18, sustained 8) | **187/187** | **187/187**, plus the Windows ↔ Android WAL-backup portability checks in both directions |
+| `embed_migrations.py --check` | Up to date | — |
+| `libgreenlight` GDExtension, debug and release | Builds | Builds |
+
+On the Pixel 7, the transaction suite's first run in the regression script came back empty. A Godot APK export running at the same time shut the `adb` server down mid-run, because Godot's Android exporter stops `adb` when it exits. Run alone, the suite passes 26/26. Don't export from Godot while device tests are running.
 
 **Career test coverage (CR):**
 
@@ -149,32 +152,32 @@ A failed validation never writes a career (CR-008, CR-010).
 | Persistence and read models | CR-019: export, import and consented replace. CR-020: twelve malformed imports. CR-021: failed handler rollback and cancellation. CR-022: hidden attributes never exposed. CR-023: pagination, filters, injection-safe search. CR-024: listing beside a live writer. CR-025: golden fingerprints. |
 | Runtime and timing | CR-026: async runtime create, advance, cancel, resume, close and reopen. CR-027: timing smoke. |
 
-**Golden world-state fingerprints** (MVP, home market VRD, seed 2026, start 2026). Android must reproduce these:
+**Golden world-state fingerprints** (MVP, home market VRD, seed 2026, start 2026). The Pixel 7 reproduces both exactly in every run:
 
 | Moment | Fingerprint |
 |---|---|
 | At creation | `c8c9a301983ec432` |
 | After advancing to 2027-01-02 | `f87be221e2b98deb` |
 
-**Timing smoke** (CR-027, Windows `/O2` test build, MVP world; ranges over 6 runs, not p95 benchmarks):
+**Timing smoke** (CR-027, MVP world, `-O2`/`/O2` test builds). These are ranges over 6 Windows runs and 4 Pixel 7 runs, not p95 benchmarks:
 
-| Operation | Observed | ROADMAP target (Windows / Android) |
-|---|---:|---:|
-| World generation (in memory) | 2.6–7.6 ms | baseline / ≤30 s |
-| Create and write career (incl. migrations, FULL sync) | 141–190 ms | — |
-| Advance one day | 5.7–37 ms | ≤0.5 s / ≤1 s |
-| Advance one month | 5.3–15 ms | ≤5 s / ≤15 s |
-| Advance one year | 29–37 ms | — |
-| People page (100 rows, popularity sort) | 40–68 ms | ≤100 ms / ≤200 ms p95 |
-| Career file size | 792 KiB | — |
+| Operation | Windows | Pixel 7 | ROADMAP target (Windows / Android) |
+|---|---:|---:|---:|
+| World generation (in memory) | 2.6–7.6 ms | 10.6–39.3 ms | baseline / ≤30 s |
+| Create and write career (incl. migrations, FULL sync) | 141–190 ms | 284–441 ms | — |
+| Advance one day | 5.7–37 ms | 3.9–7.9 ms | ≤0.5 s / ≤1 s |
+| Advance one month | 5.3–15 ms | 0.8–2.1 ms | ≤5 s / ≤15 s |
+| Advance one year | 29–37 ms | 5.2–23 ms | — |
+| People page (100 rows, popularity sort) | 40–68 ms | 1.7–5.7 ms | ≤100 ms / ≤200 ms p95 |
+| Career file size | 792 KiB | 792 KiB | — |
 
-Variance is dominated by `FULL` fsyncs on commit. The proper p95 benchmark (N ≥ 30 runs, Windows and Pixel 7) is still to be done.
+Every sample is far inside its target on both platforms. The Pixel 7 is faster than this Windows machine at advancing and paging; that hasn't been profiled yet. The proper p95 benchmark (N ≥ 30 runs on both platforms) is still to be done and should explain it.
 
 ## 7. Limitations and follow-ups
 
-- **Android on-device re-run is pending** (no device attached). Run CR-001…027 and GD-T2-001…012 on the Pixel 7 and compare the golden fingerprints before closing the exit gate.
+- **Smoke-test APK package:** the Pixel 7 holds the locally signed T1.9 release build as `com.greenlight.game`. A debug build can't replace it without uninstalling, which deletes its data, so the on-device smoke uses a separate package, `com.greenlight.game.t2smoke`.
 - **Studio logo** is not implemented (ADR 0003).
-- **People read model** sorts by popularity through correlated subqueries: 40–68 ms on Windows MVP. Expect roughly 2–3× on the Pixel 7 and growth with Medium worlds. If p95 approaches the 200 ms Android budget, add a materialised current-popularity column or index.
+- **People read model** sorts by popularity through correlated subqueries. For an MVP world it takes 1.7–5.7 ms on the Pixel 7 and 40–68 ms on Windows. Expect growth with Medium worlds; if p95 approaches the 100 ms Windows or 200 ms Android budget, add a materialised current-popularity column or index.
 - **Durable operation identity** exists for career commands. T4 booking and settlement must adopt it.
 - **The only T2 events** are the monthly market review and the yearly outlook. Talent ageing, retirement and new entrants belong to T6.7, and NPC production to T3.
 - **Fingerprint maintenance:** new world-state tables are fingerprinted by default; bookkeeping tables must be excluded deliberately (ADR 0004).
@@ -202,4 +205,20 @@ Godot_v4.7.2-stable_win64_console.exe --path game -- --career-smoke --career-sho
 
 # T1.8 automation still routed to the benchmark dashboard
 Godot_v4.7.2-stable_win64_console.exe --path game -- --auto-tests --auto-quit
+
+# Android native suites, career included (Pixel 7 over USB)
+cd engine/benchmarks
+python -m SCons platform=android android_api_level=24 ndk_version=28.1.13356709 -j8
+powershell -ExecutionPolicy Bypass -File tools/android/run_native_tests.ps1 -SkipExpensiveBenchmarks
 ```
+
+**Godot smoke on the Pixel 7.** Finish any `adb` test runs first, because a Godot export shuts `adb` down.
+
+1. Temporarily set two options in the Android preset of `game/export_presets.cfg`, then restore the file after exporting:
+   - `package/unique_name="com.greenlight.game.t2smoke"`
+   - `command_line/extra_args="--career-smoke -- --career-shots=user://career_shots"`
+2. Export with `--export-debug "Android"`.
+3. Run `adb install -r` on the APK.
+4. Start it with `adb shell am start -W -n com.greenlight.game.t2smoke/com.godot.game.GodotAppLauncher`. Flags passed through the launch intent are not forwarded to the game, which is why they are built into the APK.
+5. Read the result from `adb logcat godot:V *:S`.
+6. Copy the screenshots out with `adb exec-out run-as com.greenlight.game.t2smoke cat files/career_shots/<name>.png`.

@@ -42,7 +42,7 @@ python -m SCons platform=android arch=arm64 target=template_debug -j8
 python -m SCons platform=android arch=arm64 target=template_release -j8
 ```
 
-This builds all 18 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` (9 benchmarks + 9 test suites) using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`. Use `-SkipExpensiveBenchmarks` with `run_native_tests.ps1` for rapid regression + T1.6/T1.7/T1.8 verification without re-running the multi-minute T1.4/T1.5 Stress batch matrices.
+This builds all standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` (10 benchmarks + 10 test suites, including the T2 career suite `greenlight_career_tests`) using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`. Use `-SkipExpensiveBenchmarks` with `run_native_tests.ps1` for rapid regression + T1.6/T1.7/T1.8 verification without re-running the multi-minute T1.4/T1.5 Stress batch matrices.
 
 ## Run
 

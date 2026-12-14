@@ -67,10 +67,17 @@ func _frames(n: int) -> void:
 func _shot(name: String) -> void:
 	if _shots_dir == "" or DisplayServer.get_name() == "headless":
 		return
+	# Low-processor mode only redraws on change, so frame_post_draw may never fire
+	# (seen on the Pixel 7). Force continuous drawing just for the capture.
+	var low_power := OS.low_processor_usage_mode
+	OS.low_processor_usage_mode = false
 	await _frames(3)
 	await RenderingServer.frame_post_draw
 	var img := get_viewport().get_texture().get_image()
-	img.save_png(_shots_dir.path_join(name + ".png"))
+	OS.low_processor_usage_mode = low_power
+	var err := img.save_png(_shots_dir.path_join(name + ".png"))
+	if err != OK:
+		push_warning("career smoke: could not save %s (%s)" % [name, error_string(err)])
 
 
 static func _remove_tree(path: String) -> void:
