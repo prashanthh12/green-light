@@ -88,3 +88,11 @@ E:\GreenLight\builds\windows\release\Greenlight.exe -- --auto-bench --auto-quit
 E:\GreenLight\builds\windows\release\Greenlight.exe -- --stability-mins=1 --auto-quit
 E:\GreenLight\builds\windows\release\Greenlight.exe -- --t0
 ```
+
+## 6. T1.9 Follow-On Updates
+
+T1.9 ([T1_9_CROSS_PLATFORM_PERFORMANCE.md](file:///E:/GreenLight/docs/development/T1_9_CROSS_PLATFORM_PERFORMANCE.md)) extended the native runtime and Godot table host while preserving all T1.8 safety contracts:
+
+- Added **`IT-022`–`IT-025`** (`25/25` `integration_tests`, **`187/187` native tests per platform**).
+- Added L1 Bounded K-Heap (`offset + page_size <= 512`), `nth_element` deep-slice path, `should_route_query_async` + UI `BenchmarkTablePanel.handle_async_query_result()` auto-routing (`3.64 ms` Win / `3.46 ms` Pixel 7 cold top-50 `FinRec_1M`), zero-copy `shared_ptr<const vector>` snapshot fields for `booking_screenings` & `box_office_movies`, and `on_app_paused()` sort-cache eviction.
+- Completed Android `Full Stress Active` `dumpsys meminfo -d` (`412.47 MiB` Total PSS), renderer/idle-power comparisons, custom export-template ELF feasibility analysis, and 30-minute soak tests (`3,478` Win / `2,951` Pixel 7 cycles).

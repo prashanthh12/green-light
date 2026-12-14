@@ -202,6 +202,7 @@ namespace greenlight::application::dashboard
         std::int64_t filter_parent_id = 0LL; // 0 = all
         std::string filter_text;
         bool prefer_sqlite_path = false;
+        bool build_full_sort_cache = false;
     };
 
     struct TablePageResult

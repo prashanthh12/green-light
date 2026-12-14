@@ -1,4 +1,5 @@
 #include "register_types.h"
+#include "greenlight_career.h"
 #include "greenlight_engine.h"
 
 #include <godot_cpp/godot.hpp>
@@ -14,6 +15,7 @@ void initialize_greenlight_module(
     }
 
     GDREGISTER_CLASS(GreenlightEngine);
+    GDREGISTER_CLASS(GreenlightCareer);
 }
 
 void uninitialize_greenlight_module(

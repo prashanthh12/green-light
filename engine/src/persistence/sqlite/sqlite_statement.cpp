@@ -235,4 +235,42 @@ namespace greenlight::persistence::sqlite
         }
         return std::string(reinterpret_cast<const char*>(txt), static_cast<std::size_t>(bytes));
     }
+
+    int SqliteStatement::column_type(int col) const noexcept
+    {
+        return (stmt_ != nullptr) ? sqlite3_column_type(stmt_, col) : SQLITE_NULL;
+    }
+
+    bool SqliteStatement::column_is_null(int col) const noexcept
+    {
+        return column_type(col) == SQLITE_NULL;
+    }
+
+    std::string SqliteStatement::column_blob(int col) const
+    {
+        const void* data = sqlite3_column_blob(stmt_, col);
+        const int bytes = sqlite3_column_bytes(stmt_, col);
+        if (data == nullptr || bytes <= 0)
+        {
+            return {};
+        }
+        return std::string(static_cast<const char*>(data), static_cast<std::size_t>(bytes));
+    }
+
+    bool SqliteStatement::bind_blob(int index, const void* data, int size) noexcept
+    {
+        const int rc = sqlite3_bind_blob(stmt_, index, data, size, SQLITE_TRANSIENT);
+        return capture_sqlite_error(rc);
+    }
+
+    int SqliteStatement::column_count() const noexcept
+    {
+        return (stmt_ != nullptr) ? sqlite3_column_count(stmt_) : 0;
+    }
+
+    std::string SqliteStatement::column_name(int col) const
+    {
+        const char* name = (stmt_ != nullptr) ? sqlite3_column_name(stmt_, col) : nullptr;
+        return name != nullptr ? std::string(name) : std::string();
+    }
 }

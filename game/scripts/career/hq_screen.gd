@@ -1,0 +1,607 @@
+extends Control
+
+# Studio headquarters: the career hub. Shows the live date and treasury,
+# moves time forward through validated commands, and browses the world
+# through paginated read models. Every number shown comes from the native
+# snapshot or query_page; nothing here mutates state directly.
+
+const CareerTheme = preload("res://themes/career_theme.gd")
+const PagedTable = preload("res://components/paged_table.gd")
+
+const PAGES := ["Home", "Inbox", "Calendar", "World", "Companies", "Talent", "Film Library", "Finances"]
+const EVENT_LABELS := {
+	"market.monthly_review": "Monthly market review",
+	"world.year_start": "New year - industry outlook",
+}
+const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming"}
+
+var app = null
+var client = null
+
+var _studio_lbl: Label
+var _founder_lbl: Label
+var _date_lbl: Label
+var _time_lbl: Label
+var _cash_lbl: Label
+var _mail_btn: Button
+var _menu_btn: Button
+var _nav_buttons: Array = []
+var _content: PanelContainer
+var _page_idx: int = 0
+var _tables: Array = []
+var _advance_buttons: Array = []
+var _pause_mail: CheckBox
+var _progress_lbl: Label
+var _stop_btn: Button
+var _export_btn: Button
+var _money_lookup: Dictionary = {}
+var _markets: Array = []
+var _last_revision: int = -1
+var _was_busy: bool = false
+
+var _inbox_detail: RichTextLabel
+var _inbox_actions: HBoxContainer
+var _history_table = null
+var _filmography: AcceptDialog
+
+
+func setup(p_app) -> void:
+	app = p_app
+	client = app.client
+	_build_layout()
+	_load_reference_data()
+	client.snapshot_changed.connect(_on_snapshot)
+	_on_snapshot(client.snapshot)
+	show_page(0)
+
+
+func _summary() -> Dictionary:
+	return client.summary()
+
+
+# ------------------------------------------------------------------ layout
+
+func _build_layout() -> void:
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 12)
+	add_child(margin)
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", 10)
+	margin.add_child(root)
+
+	# Top bar
+	var top := CareerTheme.panel()
+	root.add_child(top)
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 24)
+	top.add_child(top_row)
+	var who := VBoxContainer.new()
+	who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_studio_lbl = CareerTheme.heading("", 22)
+	_founder_lbl = CareerTheme.muted("", 13)
+	_founder_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	who.add_child(_studio_lbl)
+	who.add_child(_founder_lbl)
+	top_row.add_child(who)
+	var when := VBoxContainer.new()
+	_date_lbl = CareerTheme.heading("", 20, CareerTheme.ICE_PASS)
+	_time_lbl = CareerTheme.muted("", 13)
+	_time_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	when.add_child(_date_lbl)
+	when.add_child(_time_lbl)
+	top_row.add_child(when)
+	var money := VBoxContainer.new()
+	money.add_child(CareerTheme.muted("Treasury", 13))
+	_cash_lbl = CareerTheme.heading("", 20)
+	money.add_child(_cash_lbl)
+	top_row.add_child(money)
+	_mail_btn = Button.new()
+	_mail_btn.custom_minimum_size = Vector2(120, 44)
+	_mail_btn.pressed.connect(func() -> void: show_page(1))
+	top_row.add_child(_mail_btn)
+	_menu_btn = Button.new()
+	_menu_btn.text = "Main Menu"
+	_menu_btn.custom_minimum_size = Vector2(120, 44)
+	_menu_btn.pressed.connect(_on_menu)
+	top_row.add_child(_menu_btn)
+
+	# Body: navigation + page
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 10)
+	root.add_child(body)
+	var nav := VBoxContainer.new()
+	nav.custom_minimum_size = Vector2(170, 0)
+	nav.add_theme_constant_override("separation", 6)
+	body.add_child(nav)
+	var group := ButtonGroup.new()
+	for i in PAGES.size():
+		var b := Button.new()
+		b.text = PAGES[i]
+		b.toggle_mode = true
+		b.button_group = group
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.custom_minimum_size = Vector2(0, 40)
+		var idx := i
+		b.pressed.connect(func() -> void: show_page(idx))
+		nav.add_child(b)
+		_nav_buttons.append(b)
+	_content = CareerTheme.panel(CareerTheme.BG_PANEL)
+	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_content.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(_content)
+
+	# Time controls
+	var bottom := CareerTheme.panel()
+	root.add_child(bottom)
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 10)
+	bottom.add_child(bar)
+	var advance_lbl := CareerTheme.muted("Advance", 14)
+	advance_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	bar.add_child(advance_lbl)
+	for spec in [["+1 Day", "day"], ["+1 Week", "week"], ["+1 Month", "month"], ["Next Event", "event"]]:
+		var b := Button.new()
+		b.text = spec[0]
+		b.custom_minimum_size = Vector2(110, 42)
+		var kind: String = spec[1]
+		b.pressed.connect(func() -> void: _advance(kind))
+		bar.add_child(b)
+		_advance_buttons.append(b)
+	_pause_mail = CheckBox.new()
+	_pause_mail.text = "Pause on new mail"
+	_pause_mail.button_pressed = true
+	bar.add_child(_pause_mail)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(spacer)
+	_progress_lbl = CareerTheme.muted("", 13)
+	_progress_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	bar.add_child(_progress_lbl)
+	_stop_btn = Button.new()
+	_stop_btn.text = "Stop"
+	_stop_btn.visible = false
+	_stop_btn.custom_minimum_size = Vector2(90, 42)
+	_stop_btn.pressed.connect(func() -> void: client.cancel())
+	bar.add_child(_stop_btn)
+	_export_btn = Button.new()
+	_export_btn.text = "Export Save"
+	_export_btn.custom_minimum_size = Vector2(130, 42)
+	_export_btn.pressed.connect(_on_export)
+	bar.add_child(_export_btn)
+
+	_filmography = AcceptDialog.new()
+	_filmography.title = "Filmography"
+	_filmography.min_size = Vector2i(860, 460)
+	add_child(_filmography)
+
+
+func _load_reference_data() -> void:
+	var page: Dictionary = client.query({"kind": "markets", "limit": 500})
+	_markets = page.get("rows", [])
+	for m in _markets:
+		_money_lookup[String(m.get("currency_code", ""))] = {
+			"symbol": String(m.get("currency_symbol", "")), "scale": int(m.get("minor_scale", 2))}
+
+
+# ----------------------------------------------------------------- snapshot
+
+func _on_snapshot(s: Dictionary) -> void:
+	if not is_inside_tree():
+		return
+	var sm: Dictionary = s.get("summary", {})
+	var busy := bool(s.get("busy", false))
+	if not sm.is_empty():
+		var cur: Dictionary = sm.get("current", {})
+		_studio_lbl.text = String(sm.get("studio_name", ""))
+		_founder_lbl.text = "Founded by %s · home market %s · %s" % [sm.get("founder_name", ""),
+			sm.get("home_market_name", ""), sm.get("currency_code", "")]
+		_date_lbl.text = String(cur.get("long_date", ""))
+		_time_lbl.text = "%02d:%02d · next: %s" % [int(cur.get("hour", 0)), int(cur.get("minute_of_hour", 0)), _next_event_text(sm)]
+		_cash_lbl.text = String(sm.get("cash_text", ""))
+		var unread := int(sm.get("unread_inbox", 0))
+		var blocking := int(sm.get("blocking_decisions", 0))
+		_mail_btn.text = "Inbox (%d)" % unread if unread > 0 else "Inbox"
+		_mail_btn.add_theme_color_override("font_color", CareerTheme.AMBER_WARN if blocking > 0 else CareerTheme.TEXT_PRIMARY)
+	for b in _advance_buttons:
+		b.disabled = busy or int(sm.get("blocking_decisions", 0)) > 0
+	_export_btn.disabled = busy
+	_menu_btn.disabled = busy
+	_stop_btn.visible = busy and String(s.get("running_job", "")) == "command"
+	if busy:
+		_progress_lbl.text = "Simulating… %s · %d events" % [String(s.get("progress_date", "")).substr(0, 10), int(s.get("progress_events", 0))]
+	elif int(sm.get("blocking_decisions", 0)) > 0:
+		_progress_lbl.text = "A decision is waiting in your inbox"
+		_progress_lbl.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+	else:
+		_progress_lbl.text = ""
+		_progress_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
+
+	var rev := int(sm.get("revision", -1))
+	if not busy and (rev != _last_revision or _was_busy):
+		var first := _last_revision < 0
+		_last_revision = rev
+		if not first:
+			_refresh_page()
+	_was_busy = busy
+
+
+func _next_event_text(sm: Dictionary) -> String:
+	var kind := String(sm.get("next_event_kind", ""))
+	if kind == "":
+		return "nothing scheduled"
+	return "%s on %s" % [EVENT_LABELS.get(kind, kind), String(sm.get("next_event_date", "")).substr(0, 10)]
+
+
+# ------------------------------------------------------------------- pages
+
+func show_page(idx: int) -> void:
+	_page_idx = clampi(idx, 0, PAGES.size() - 1)
+	for i in _nav_buttons.size():
+		_nav_buttons[i].set_pressed_no_signal(i == _page_idx)
+	for c in _content.get_children():
+		c.queue_free()
+	_tables = []
+	_history_table = null
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 10)
+	_content.add_child(page)
+	match _page_idx:
+		0: _page_home(page)
+		1: _page_inbox(page)
+		2: _page_calendar(page)
+		3: _page_world(page)
+		4: _page_companies(page)
+		5: _page_talent(page)
+		6: _page_films(page)
+		7: _page_finances(page)
+
+
+func current_page_name() -> String:
+	return PAGES[_page_idx]
+
+
+func _refresh_page() -> void:
+	if _page_idx == 0 or _page_idx == 2:
+		show_page(_page_idx)
+		return
+	for t in _tables:
+		t.refresh()
+
+
+func _table(parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, page_size: int = 50):
+	var t = PagedTable.new()
+	t.money_lookup = _money_lookup
+	parent.add_child(t)
+	t.configure(client, request, columns, sort, ascending, page_size)
+	_tables.append(t)
+	return t
+
+
+func _filters(parent: Control) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	parent.add_child(row)
+	return row
+
+
+func _option(parent: Control, items: Array, on_pick: Callable) -> OptionButton:
+	var o := OptionButton.new()
+	for i in items.size():
+		o.add_item(String(items[i][0]), i)
+	o.item_selected.connect(func(i: int) -> void: on_pick.call(items[i][1]))
+	parent.add_child(o)
+	return o
+
+
+func _market_items() -> Array:
+	var items: Array = [["All markets", 0]]
+	for m in _markets:
+		items.append([String(m.get("name", "")), int(m.get("id", 0))])
+	return items
+
+
+func _search(parent: Control, table) -> LineEdit:
+	var e := LineEdit.new()
+	e.placeholder_text = "Search…"
+	e.custom_minimum_size = Vector2(220, 0)
+	e.max_length = 64
+	e.text_submitted.connect(func(t: String) -> void: table.set_filter("text", t.strip_edges()))
+	e.text_changed.connect(func(t: String) -> void:
+		if t.strip_edges().length() == 0 or t.strip_edges().length() >= 2:
+			table.set_filter("text", t.strip_edges()))
+	parent.add_child(e)
+	return e
+
+
+func _page_home(page: VBoxContainer) -> void:
+	var sm := _summary()
+	var cur: Dictionary = sm.get("current", {})
+	page.add_child(CareerTheme.heading("Studio Headquarters", 24))
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 12)
+	page.add_child(grid)
+	_card(grid, "Today", String(cur.get("long_date", "")), "Next: %s" % _next_event_text(sm))
+	_card(grid, "Treasury", String(sm.get("cash_text", "")), "Opening capital in %s" % sm.get("currency_code", ""))
+	_card(grid, "Inbox", "%d unread" % int(sm.get("unread_inbox", 0)),
+		"%d decision(s) pending" % int(sm.get("pending_decisions", 0)))
+	_card(grid, "The industry", "%d studios & companies" % int(sm.get("companies", 0)),
+		"%d markets · %d people in the business" % [int(sm.get("markets", 0)), int(sm.get("people", 0))])
+	_card(grid, "Film history", "%d released films" % int(sm.get("movies", 0)), "Browse them in the Film Library")
+	_card(grid, "World", "Seed %d" % int(sm.get("seed", 0)), "%s world · %s" % [String(sm.get("world_preset", "")).capitalize(), sm.get("home_market_name", "")])
+
+	page.add_child(CareerTheme.heading("Latest mail", 18, CareerTheme.ICE_PASS))
+	var mail: Dictionary = client.query({"kind": "inbox", "limit": 5})
+	for r in mail.get("rows", []):
+		var l := Label.new()
+		l.text = "%s   %s" % [String(r.get("created_at_date", "")), String(r.get("title", ""))]
+		if r.get("read_at") == null:
+			l.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+		page.add_child(l)
+	page.add_child(CareerTheme.muted("Film production, hiring and releases are on the way. For now, explore the world your studio was born into and watch the markets evolve as time passes.", 13))
+
+
+func _card(grid: GridContainer, title: String, value: String, note: String) -> void:
+	var p := CareerTheme.panel(CareerTheme.BG_DEEP)
+	p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var v := VBoxContainer.new()
+	p.add_child(v)
+	v.add_child(CareerTheme.muted(title, 13))
+	v.add_child(CareerTheme.heading(value, 19))
+	v.add_child(CareerTheme.muted(note, 12))
+	grid.add_child(p)
+
+
+func _page_inbox(page: VBoxContainer) -> void:
+	page.add_child(CareerTheme.heading("Inbox", 24))
+	var split := HSplitContainer.new()
+	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var left := VBoxContainer.new()
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	split.add_child(left)
+	var filters := _filters(left)
+	var right := VBoxContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.custom_minimum_size = Vector2(360, 0)
+	split.add_child(right)
+	page.add_child(split)
+
+	var table = _table(left, {"kind": "inbox"}, [
+		{"key": "created_at", "title": "Date", "fmt": "date", "sort": "created", "width": 110, "expand": false},
+		{"key": "title", "title": "Subject", "width": 260},
+		{"key": "decision_status", "title": "Decision", "width": 90, "expand": false,
+			"labels": {"pending": "Waiting", "resolved": "Decided", "expired": "Expired"}},
+	], "created", false)
+	_option(filters, [["All mail", ""], ["Unread", "unread"], ["Decisions waiting", "pending"]],
+		func(v) -> void: table.set_filter("role", v))
+
+	_inbox_detail = RichTextLabel.new()
+	_inbox_detail.bbcode_enabled = true
+	_inbox_detail.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_inbox_detail.text = "[color=#B8BAD8]Select a message.[/color]"
+	right.add_child(_inbox_detail)
+	_inbox_actions = HBoxContainer.new()
+	_inbox_actions.add_theme_constant_override("separation", 8)
+	right.add_child(_inbox_actions)
+	table.row_selected.connect(_show_mail)
+
+
+func _show_mail(r: Dictionary) -> void:
+	var title := String(r.get("title", "")).replace("[", "[lb]")
+	var body := String(r.get("body", "")).replace("[", "[lb]")
+	_inbox_detail.text = "[font_size=19][b]%s[/b][/font_size]\n[color=#B8BAD8]%s[/color]\n\n%s" % [
+		title, String(r.get("created_at_date", "")), body]
+	for c in _inbox_actions.get_children():
+		c.queue_free()
+	if String(r.get("decision_status", "")) == "pending":
+		var options = JSON.parse_string(String(r.get("options_json", "[]")))
+		var decision_id := int(r.get("decision_id", 0))
+		if options is Array:
+			for opt in options:
+				var b := Button.new()
+				b.text = String(opt).replace("_", " ").capitalize()
+				var key := String(opt)
+				b.pressed.connect(func() -> void: _decide(decision_id, key))
+				_inbox_actions.add_child(b)
+	if r.get("read_at") == null:
+		client.mark_inbox_read(int(r.get("id", 0)))
+
+
+func _decide(decision_id: int, option_key: String) -> void:
+	for c in _inbox_actions.get_children():
+		c.disabled = true
+	client.resolve_decision(decision_id, option_key, func(r: Dictionary) -> void:
+		if bool(r.get("ok", false)):
+			app.toast("Decision recorded.", CareerTheme.ICE_PASS)
+		else:
+			app.toast("Decision rejected: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 6.0))
+
+
+func _page_calendar(page: VBoxContainer) -> void:
+	var cur: Dictionary = _summary().get("current", {})
+	page.add_child(CareerTheme.heading("Calendar", 24))
+	page.add_child(CareerTheme.muted("Today is %s. Time only moves when you advance it, and it stops for any decision that needs you - and for new mail when 'Pause on new mail' is on." % cur.get("long_date", ""), 13))
+	_table(page, {"kind": "events"}, [
+		{"key": "due_minute", "title": "When", "fmt": "datetime", "sort": "due", "width": 150, "expand": false},
+		{"key": "kind", "title": "Event", "labels": EVENT_LABELS, "width": 300},
+	], "due", true)
+
+
+func _page_world(page: VBoxContainer) -> void:
+	page.add_child(CareerTheme.heading("World Markets", 24))
+	var markets = _table(page, {"kind": "markets"}, [
+		{"key": "code", "title": "Code", "width": 60, "expand": false},
+		{"key": "name", "title": "Market", "sort": "name", "width": 140},
+		{"key": "currency_code", "title": "Currency", "width": 80, "expand": false},
+		{"key": "population", "title": "Population", "fmt": "int", "sort": "population", "width": 130},
+		{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "sort": "ticket_price", "width": 120},
+		{"key": "demand_index", "title": "Demand", "fmt": "rating", "sort": "demand", "width": 80},
+		{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 90},
+		{"key": "companies", "title": "Companies", "fmt": "int", "width": 90},
+		{"key": "people", "title": "People", "fmt": "int", "width": 80},
+	], "id", true, 25)
+	markets.custom_minimum_size = Vector2(0, 220)
+	page.add_child(CareerTheme.muted("Select a market to see its monthly history.", 12))
+	markets.row_selected.connect(func(r: Dictionary) -> void:
+		if _history_table == null:
+			_history_table = _table(page, {"kind": "market_history", "entity_id": int(r.get("id", 0))}, [
+				{"key": "snapshot_at", "title": "Month", "fmt": "date", "sort": "at", "width": 110, "expand": false},
+				{"key": "population", "title": "Population", "fmt": "int", "width": 130},
+				{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "currency_key": "_currency", "width": 120},
+				{"key": "demand_index", "title": "Demand", "fmt": "rating", "width": 80},
+				{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 90},
+			], "at", false, 24)
+		_history_table.money_lookup = {"": _money_lookup.get(String(r.get("currency_code", "")), {})}
+		_history_table.set_filter("entity_id", int(r.get("id", 0))))
+
+
+func _page_companies(page: VBoxContainer) -> void:
+	page.add_child(CareerTheme.heading("Companies", 24))
+	var filters := _filters(page)
+	var table = _table(page, {"kind": "companies"}, [
+		{"key": "name", "title": "Company", "sort": "name", "width": 230},
+		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
+		{"key": "roles", "title": "Business", "width": 170, "list_labels": ROLE_LABELS},
+		{"key": "reputation", "title": "Reputation", "fmt": "rating", "sort": "reputation", "width": 100},
+		{"key": "founded_at", "title": "Founded", "fmt": "date", "sort": "founded", "width": 110, "expand": false},
+		{"key": "projects", "title": "Films", "fmt": "int", "sort": "projects", "width": 70},
+	], "reputation", false)
+	_option(filters, [["All businesses", ""], ["Studios", "studio"], ["Distributors", "distributor"],
+		["Cinema chains", "exhibitor"], ["Streaming", "ott"]], func(v) -> void: table.set_filter("role", v))
+	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
+	_search(filters, table)
+
+
+func _page_talent(page: VBoxContainer) -> void:
+	page.add_child(CareerTheme.heading("Talent", 24))
+	var filters := _filters(page)
+	var now := int(_summary().get("current_minute", 0))
+	var table = _table(page, {"kind": "people"}, [
+		{"key": "name", "title": "Name", "sort": "name", "width": 200},
+		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
+		{"key": "primary_profession", "title": "Known for", "width": 100, "labels": {"actor": "Actor", "director": "Director", "writer": "Writer"}},
+		{"key": "born_at", "title": "Age", "fmt": "age", "now_minute": now, "sort": "born", "width": 60},
+		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100},
+		{"key": "credits", "title": "Credits", "fmt": "int", "sort": "credits", "width": 80},
+		{"key": "debut_at", "title": "Debut", "fmt": "date", "sort": "debut", "width": 110, "expand": false},
+	], "popularity", false)
+	_option(filters, [["Everyone", ""], ["Actors", "actor"], ["Directors", "director"], ["Writers", "writer"]],
+		func(v) -> void: table.set_filter("role", v))
+	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
+	_search(filters, table)
+	page.add_child(CareerTheme.muted("Popularity is shown for your home market unless you pick another. Double-click a person for their filmography.", 12))
+	table.row_activated.connect(_show_filmography)
+
+
+func _show_filmography(r: Dictionary) -> void:
+	for c in _filmography.get_children():
+		if c is PagedTable:
+			c.queue_free()
+	_filmography.title = "Filmography - %s" % r.get("name", "")
+	var t = PagedTable.new()
+	t.money_lookup = _money_lookup
+	_filmography.add_child(t)
+	t.configure(client, {"kind": "filmography", "entity_id": int(r.get("id", 0))}, [
+		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 110, "expand": false},
+		{"key": "title", "title": "Title", "sort": "title", "width": 220},
+		{"key": "role_kind", "title": "Role", "width": 110, "labels": {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}},
+		{"key": "studio_name", "title": "Studio", "width": 180},
+		{"key": "gross_minor", "title": "Gross", "fmt": "money", "width": 140},
+		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
+	], "released", false, 50)
+	_filmography.popup_centered()
+
+
+func _page_films(page: VBoxContainer) -> void:
+	page.add_child(CareerTheme.heading("Film Library", 24))
+	var filters := _filters(page)
+	var table = _table(page, {"kind": "movies"}, [
+		{"key": "title", "title": "Title", "sort": "title", "width": 200},
+		{"key": "genre_name", "title": "Genre", "width": 100},
+		{"key": "studio_name", "title": "Studio", "width": 170},
+		{"key": "market_code", "title": "Market", "width": 60, "expand": false},
+		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 105, "expand": false},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 110},
+		{"key": "gross_minor", "title": "Gross", "fmt": "money", "sort": "gross", "width": 150},
+		{"key": "audience_score", "title": "Score", "fmt": "int", "sort": "score", "width": 60},
+		{"key": "director", "title": "Director", "width": 150},
+	], "released", false)
+	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
+	_search(filters, table)
+
+
+func _page_finances(page: VBoxContainer) -> void:
+	var sm := _summary()
+	page.add_child(CareerTheme.heading("Finances", 24))
+	page.add_child(CareerTheme.muted("Double-entry books in %s. Your opening capital is recorded as owner's equity; budgets, payroll and box-office income will post here once production begins." % sm.get("currency_code", ""), 13))
+	_table(page, {"kind": "accounts"}, [
+		{"key": "code", "title": "Account", "sort": "code", "width": 80, "expand": false},
+		{"key": "name", "title": "Name", "width": 200},
+		{"key": "kind", "title": "Type", "width": 100, "labels": {"asset": "Asset", "liability": "Liability", "equity": "Equity", "revenue": "Revenue", "expense": "Expense"}},
+		{"key": "balance_minor", "title": "Balance", "fmt": "money_exact", "natural_sign": true, "width": 200},
+	], "code", true)
+
+
+# ------------------------------------------------------------------ actions
+
+func _advance(kind: String) -> void:
+	var sm := _summary()
+	if sm.is_empty() or client.is_busy():
+		return
+	var native = client.native
+	var cur := int(sm.get("current_minute", 0))
+	var target := cur
+	match kind:
+		"day": target = native.add_days(cur, 1)
+		"week": target = native.add_days(cur, 7)
+		"month": target = native.add_months(cur, 1)
+		"event":
+			var next := int(sm.get("next_event_minute", -1))
+			target = next if next >= cur else native.add_days(cur, 1)
+	if not client.advance_to(target, _pause_mail.button_pressed, _on_advanced):
+		app.toast("The engine is busy.", CareerTheme.AMBER_WARN)
+
+
+func _on_advanced(r: Dictionary) -> void:
+	var status := String(r.get("status", ""))
+	var date := String(r.get("current_date", "")).substr(0, 10)
+	match status:
+		"completed":
+			pass
+		"paused_decision":
+			app.toast("A decision needs your attention (%s)." % date, CareerTheme.AMBER_WARN, 5.0)
+			show_page(1)
+		"paused_inbox":
+			app.toast("New mail arrived on %s." % date, CareerTheme.ICE_PASS)
+			show_page(1)
+		"cancelled":
+			app.toast("Stopped on %s." % date, CareerTheme.TEXT_PRIMARY)
+		_:
+			if String(r.get("error_code", "")) == "stale_revision":
+				app.toast("The career changed meanwhile - please try again.", CareerTheme.AMBER_WARN)
+			else:
+				app.toast("Time could not advance: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 7.0)
+
+
+func _on_export() -> void:
+	var sm := _summary()
+	var slug := ""
+	for ch in String(sm.get("studio_name", "career")).to_lower():
+		slug += ch if (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9") else "_"
+	var date := String(sm.get("current", {}).get("date", ""))
+	var path := "user://exports/%s_%s.glcareer" % [slug.strip_edges(), date]
+	client.export_career(path, func(r: Dictionary) -> void:
+		if bool(r.get("ok", false)):
+			app.toast("Saved a copy to %s" % ProjectSettings.globalize_path(path), CareerTheme.ICE_PASS, 6.0)
+		else:
+			app.toast("Export failed: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 7.0))
+
+
+func _on_menu() -> void:
+	if client.is_busy():
+		return
+	client.close_career(func(_r: Dictionary) -> void: app.show_main_menu())

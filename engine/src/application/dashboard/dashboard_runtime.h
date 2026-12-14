@@ -64,6 +64,7 @@ namespace greenlight::application::dashboard
         RuntimeQueueStats get_queue_stats() const;
 
         TablePageResult query_table_page(const TableQuerySpec& spec) const;
+        bool should_route_query_async(const TableQuerySpec& spec) const;
         ParityVerificationReport verify_native_sqlite_parity(const TableQuerySpec& spec) const;
         ReferenceFingerprintCheck verify_reference_fingerprints() const;
 
@@ -90,8 +91,9 @@ namespace greenlight::application::dashboard
             std::shared_ptr<const domain::world::World> world;
             std::vector<StudioRuntimeView> studios;
             std::shared_ptr<const std::vector<persistence::benchmark::FinancialRecord>> financial_records;
-            std::vector<domain::exhibition::Screening> booking_screenings;
-            std::vector<BoxOfficeMovieRankView> box_office_movies;
+            std::shared_ptr<const std::vector<domain::exhibition::Screening>> booking_screenings;
+            std::shared_ptr<const std::vector<BoxOfficeMovieRankView>> box_office_movies;
+            std::vector<BoxOfficeMovieRankView> top_movies;
             std::string sqlite_db_path;
         };
 
@@ -165,10 +167,13 @@ namespace greenlight::application::dashboard
         std::vector<SimPerfPoint> worker_sim_perf_;
         bool worker_sim_sustained_ = false;
         std::unique_ptr<booking::BookingEngine> worker_booking_;
+        std::shared_ptr<const std::vector<domain::exhibition::Screening>> worker_booking_screenings_snap_;
         std::uint32_t worker_booking_horizon_days_ = 1U;
         std::uint32_t worker_booking_reqs_ = 0U;
         std::uint64_t worker_booking_fp_ = 0ULL;
         std::unique_ptr<box_office::BoxOfficeEngine> worker_box_office_;
+        std::shared_ptr<const std::vector<BoxOfficeMovieRankView>> worker_bo_movies_snap_;
+        std::vector<BoxOfficeMovieRankView> worker_top_movies_;
         std::uint64_t worker_box_office_fp_ = 0ULL;
         std::shared_ptr<const std::vector<persistence::benchmark::FinancialRecord>> worker_fin_records_;
         std::string worker_sqlite_db_path_;

@@ -399,6 +399,11 @@ void GreenlightEngine::_bind_methods()
         DEFVAL(int64_t(0)), DEFVAL(int64_t(0)), DEFVAL(String()), DEFVAL(int64_t(0)),
         DEFVAL(false), DEFVAL(int64_t(0)));
     ClassDB::bind_method(
+        D_METHOD("should_route_query_async", "table_kind", "sort_col", "ascending", "offset", "page_size",
+                 "filter_min", "filter_parent_id", "filter_text", "prefer_sqlite"),
+        &GreenlightEngine::should_route_query_async,
+        DEFVAL(int64_t(0)), DEFVAL(int64_t(0)), DEFVAL(String()), DEFVAL(false));
+    ClassDB::bind_method(
         D_METHOD("verify_table_parity", "table_kind", "sort_col", "ascending", "offset", "page_size",
                  "filter_min", "filter_parent_id"),
         &GreenlightEngine::verify_table_parity, DEFVAL(int64_t(0)), DEFVAL(int64_t(0)));
@@ -694,6 +699,25 @@ Dictionary GreenlightEngine::query_table_page(
         filter_min, filter_parent_id, filter_text, query_token, prefer_sqlite,
         expected_generation);
     return pack_table_page(runtime_->query_table_page(spec));
+}
+
+bool GreenlightEngine::should_route_query_async(
+    int table_kind,
+    int sort_col,
+    bool ascending,
+    int64_t offset,
+    int32_t page_size,
+    int64_t filter_min,
+    int64_t filter_parent_id,
+    const String &filter_text,
+    bool prefer_sqlite
+) const
+{
+    if (!runtime_) return false;
+    const auto spec = make_query_spec(
+        table_kind, sort_col, ascending, offset, page_size,
+        filter_min, filter_parent_id, filter_text, 0, prefer_sqlite, 0);
+    return runtime_->should_route_query_async(spec);
 }
 
 Dictionary GreenlightEngine::verify_table_parity(

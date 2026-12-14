@@ -1,0 +1,134 @@
+#ifndef GREENLIGHT_APPLICATION_CAREER_CAREER_RUNTIME_H
+#define GREENLIGHT_APPLICATION_CAREER_CAREER_RUNTIME_H
+
+#include "career_service.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace greenlight::application::career
+{
+    enum class CareerJobKind : std::uint8_t
+    {
+        Create = 0,
+        Open = 1,
+        Close = 2,
+        Command = 3,
+        Export = 4,
+        Import = 5
+    };
+
+    const char* career_job_kind_name(CareerJobKind kind) noexcept;
+
+    struct CareerJob
+    {
+        CareerJobKind kind = CareerJobKind::Command;
+        domain::career::CareerSetup setup;   // Create
+        std::string uuid;                    // Open
+        CareerCommand command;               // Command
+        std::string path;                    // Export / Import
+        bool replace_existing = false;       // Import
+    };
+
+    struct CareerJobResult
+    {
+        std::uint64_t job_id = 0ULL;
+        CareerJobKind kind = CareerJobKind::Command;
+        bool ok = false;
+        std::string status;
+        std::string error_code;
+        std::string error;
+        std::string uuid;
+        CommandResult command;
+        double elapsed_ms = 0.0;
+    };
+
+    struct CareerRuntimeSnapshot
+    {
+        bool open = false;
+        bool busy = false;
+        std::string running_job;
+        std::int64_t progress_minute = 0;
+        std::int64_t progress_events = 0;
+        persistence::career::CareerSummary summary;
+    };
+
+    /**
+     * Single-writer asynchronous host for CareerService (TDD §18).
+     *
+     * One worker thread owns the service and therefore the only write
+     * connection. Godot submits jobs, polls completed results and reads
+     * immutable snapshots; paginated read models use a separate read-only
+     * connection that never blocks the writer (WAL).
+     */
+    class CareerRuntime
+    {
+    public:
+        static constexpr std::size_t kMaxPending = 16U;
+        static constexpr std::size_t kMaxCompleted = 64U;
+
+        explicit CareerRuntime(std::filesystem::path careers_root);
+        ~CareerRuntime();
+
+        CareerRuntime(const CareerRuntime&) = delete;
+        CareerRuntime& operator=(const CareerRuntime&) = delete;
+
+        /** Returns a job id, or 0 when the queue is full or the runtime is stopping. */
+        std::uint64_t submit(CareerJob job);
+        std::vector<CareerJobResult> poll(std::size_t max_count = 16U);
+        /** Cooperative: the running advance stops at its next committed event boundary. */
+        void request_cancel() noexcept;
+        void shutdown();
+
+        CareerRuntimeSnapshot snapshot() const;
+        persistence::career::QueryPage page(const persistence::career::PageRequest& request);
+        const std::filesystem::path& careers_root() const noexcept { return root_; }
+
+        /** Test seam: runs `fn` on the worker with exclusive access to the service. */
+        bool run_on_worker(const std::function<void(CareerService&)>& fn);
+
+    private:
+        struct Pending
+        {
+            std::uint64_t id = 0ULL;
+            CareerJob job;
+        };
+
+        void worker_loop();
+        CareerJobResult run_job(std::uint64_t id, const CareerJob& job);
+        void publish_snapshot(bool busy, const std::string& running);
+
+        const std::filesystem::path root_;
+        std::unique_ptr<CareerService> service_;
+
+        mutable std::mutex mutex_;
+        std::condition_variable cv_;
+        std::deque<Pending> pending_;
+        std::deque<CareerJobResult> completed_;
+        std::deque<std::function<void(CareerService&)>> worker_calls_;
+        std::uint64_t next_id_ = 1ULL;
+        bool stopping_ = false;
+        std::atomic<bool> cancel_{false};
+
+        mutable std::mutex snapshot_mutex_;
+        CareerRuntimeSnapshot snapshot_;
+        std::string published_uuid_;
+
+        std::mutex reader_mutex_;
+        persistence::sqlite::SqliteConnection reader_;
+        std::string reader_uuid_;
+
+        std::thread worker_;
+    };
+}
+
+#endif

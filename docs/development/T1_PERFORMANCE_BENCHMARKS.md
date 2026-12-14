@@ -822,6 +822,29 @@ Architectural and integration design details are documented in [T1_8_GODOT_NATIV
   5. **Extended `>= 30`-Minute Stability Outstanding**: T1.8 completed `1`-minute Windows stability (`144` cycles) and `6`-cycle Android stability; multi-hour / 30+ minute soak runs remain T1.9 scope.
 - **Worker & Fixture Semantics**: Bounded `512`-entry `client_command_id` FIFO wraps cleanly in memory and is not durable career idempotency; `DashboardRuntime` tracks `state_revision`, labels SQLite `financial_record`/`movie`/`actor`/`screen`/`studio` tables as static benchmark fixtures (`sqlite_is_static_benchmark_fixture`), refuses false parity across simulation mutations, and logs `dropped_completed_count` on completed-queue eviction. Android Release `Greenlight.apk` is aligned unsigned pending a project owner release keystore (`Greenlight-local-signed.apk` used locally; never committed).
 
+## T1.9 — Cross-Platform Comparative Performance & Optimization
+
+Full comparative experiments, stage-by-stage Android `dumpsys meminfo -d` tables, ELF template analysis, renderer/idle-power trade-offs, and 30-minute soak records are documented in [T1_9_CROSS_PLATFORM_PERFORMANCE.md](file:///E:/GreenLight/docs/development/T1_9_CROSS_PLATFORM_PERFORMANCE.md).
+
+### Summary of Measured Improvements & Preserved Open Items (`3` Sessions per Platform)
+
+- **Native & Godot Correctness Regression**: **`187/187` C++ tests** passing on both Windows x86_64 MSVC and Google Pixel 7 ARM64 (`WG 16/16`, `RNG 10/10`, `SIM 18/18`, `SUST 8/8`, `DB 26/26`, `TX 26/26`, `BK 28/28`, `BO 30/30`, **`IT 25/25`** incl. `IT-022`–`IT-025`), plus **`GD-001`–`GD-010` (`10/10`)**, preserved **T0 `8/8`**, and bidirectional WAL online backup (`PASS`).
+- **Financial Sorting (`FinRec_1M_AmtDESC` Cold `1,000,000` Rows)**:
+  - Standalone `greenlight_financial_sort_benchmark` A–G comparison rejected Candidate `F idx_fin_amount_id` (`+15.9826 MB` / `+23%` DB size, `+39%/+51%` index build, `+91.7%/+41.1%` 100k pre-indexed INSERT penalty) and **retained `C4-Covering-9`**.
+  - Sync prefix `offset + page_size <= 512` routed to L1-resident Bounded K-Heap (`~4–12 KB`): standalone `3.13–7.23 ms` Win / `1.78–1.91 ms` And; integrated Godot `FinRec_1M_AmtDESC` top-50 median fell from `170.918 ms -> 3.637 ms` Win (**`47×` faster**) and `111.817 ms -> 3.463 ms` Pixel 7 (**`32×` faster**, top `25..250` all `<= 5.05 ms`).
+  - Uncached deep slices (`offset=500,000`) and SQLite `>50k` queries automatically route async via `should_route_query_async` + `submit_async_table_query`, keeping UI smooth (`59.96 FPS` Win / `59.65 FPS` And during `167.4/121.4 ms` worker sort) and warming `sort_cache_` (`0.021 ms` Win / `0.045 ms` And subsequent hits), with `BenchmarkTablePanel` stale-token supersession verified (`total_dispatches=2`, `stale_drops=2`, `final_matching=1,000,000` across `3/3` runs per platform).
+- **Snapshot Deduplication & Full Android `dumpsys meminfo -d` Stages (`Pixel 7 Release`)**:
+  - `ImmutableDatasetSnapshot` (`shared_ptr<const vector>` for `200k` screenings / `25k` BO movies + `partial_sort` top-16 + eager release of `24 MB`/`18 MB` staging buffers + `on_app_paused()` cache clear): Windows Idle WS dropped `165.004 -> 151.77 MiB` (`-13.23 MiB`); Pixel 7 unpaused Stress `VmHWM` dropped `487.246 -> 466.42 MiB` (`489.08 decimal MB < 500 MB`).
+  - Complete Pixel 7 `dumpsys meminfo -d`: Bare Godot Minimal Blank (No GDExtension) `241.69 MiB` PSS (`Graphics 110.16 MiB` [`EGL 60.73 + GL 49.44`]) -> T0 Scene `275.01 MiB` -> Dashboard Idle `269.29 MiB` (`295.36 MiB` pre-run; Debug `317.43 MiB`) -> MVP `276.03 MiB` -> Medium `274.41 MiB` -> Stress World `246.22 MiB` -> **Full Stress Active `412.47 MiB` Total PSS (`482.01 MiB` RSS, `Native Heap 213.27 MiB`, `Graphics 140.36 MiB`)** -> Post-Destroy `277.01 MiB` PSS.
+- **Renderer, Resolution, Idle Power & Custom Templates**:
+  - **Retain `gl_compatibility` (`OpenGL 3.3` / `GLES 3.2` `canvas_items`)**: `Mobile` (`D3D12`/`Vulkan`) and `Forward+ Vulkan` add `+142..+428 MiB` Win idle / `+137..+156 MiB` Android idle (`568.57 MiB` Stress PSS on Pixel 7); `viewport 540p` lowers idle PSS to `248.23 MiB` but blurs dense financial UI text.
+  - **`OS.low_processor_usage_mode = true`**: `-75.8%` Win (`1.484 -> 0.359 s` / 8s) and `-78.6%` Android (`234 -> 50` ticks / 7s) idle CPU with `-13.57 MiB` Android PSS (`264.58 MiB`) and instant `7.29 ms` mobile wake frame (`Investigate / Adopt` in T2).
+  - **Custom Template ELF Inspection**: `libgodot_android.so` (`71.11 MB` raw / `24.02 MB` compressed = `82.7%` of APK vs our `2.43 MB` `.so`) compiles unused `OpenXR` (`650` matches), `JoltPhysics`, `GodotPhysics2D/3D`, `Vulkan`, `NavigationServer3D`; `android_source.zip` contains precompiled `.aar` (`0` C++ source files). Official template retained through T1–T4.
+- **Extended `>= 30`-Minute Mixed Stability Soaks**:
+  - **Windows Release (`30.00 min`, `3,478` cycles)**: `Peak RSS 299.227 MiB` flat from min `7.00` to `30.00` (end `122.973 MiB`), `nodes = 279`, `objs = 2,084 -> 2,106`, `drop = 0`, `wal_b = 0`.
+  - **Pixel 7 Release (`30.01 min`, `2,951` cycles + `5` Pause/Resume `KEYCODE_HOME` interrupts)**: `same_pid = True` across all 5 resumes, `VmHWM = 412.277 MiB` frozen flat min `1.07..29.26`, `TOTAL PSS 295,637 KiB -> 262,982 KiB` (`0` upward drift), `nodes = 279`, `objs = 2,113`, `drop = 0`, battery temp `35.7 °C -> 36.6 °C` (`+0.9 °C`), `0` crashes/ANRs.
+- **Unresolved Open Items**: Android idle PSS (`269.29–295.36 MiB`) still exceeds the preliminary `200 MiB` budget due to Godot `4.7.2` + Mali-G710's `241.69 MiB` empty-scene baseline; 60 Hz compositor VSync jitter remains `16.92 ms` Win / `19.26 ms` And `p95` (`> 16.67 ms`); low/mid-range Android 4 GB phones remain untested.
+
 ## Upcoming Benchmarks
 
 - [x] T1.2 — Procedural entity generation
@@ -831,5 +854,5 @@ Architectural and integration design details are documented in [T1_8_GODOT_NATIV
 - [x] T1.6 — Ticket booking simulation
 - [x] T1.7 — Box office calculation
 - [x] T1.8 — Godot dashboard performance & native integration
-- [ ] T1.9 — Windows vs Android performance
+- [x] T1.9 — Windows vs Android performance
 - [ ] T1.10 — Optimization and final report

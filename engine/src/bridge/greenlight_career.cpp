@@ -1,0 +1,579 @@
+#include "greenlight_career.h"
+
+#include "../application/career/career_world_builder.h"
+#include "../core/calendar/civil_calendar.h"
+#include "../core/platform/utf8_path.h"
+
+#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
+
+#include <algorithm>
+#include <filesystem>
+#include <system_error>
+
+using namespace godot;
+
+namespace
+{
+    namespace ac = greenlight::application::career;
+    namespace dc = greenlight::domain::career;
+    namespace pc = greenlight::persistence::career;
+    namespace cal = greenlight::core::calendar;
+    namespace plat = greenlight::core::platform;
+
+    std::string to_std(const String &s)
+    {
+        const CharString utf8 = s.utf8();
+        return utf8.get_data() ? std::string(utf8.get_data()) : std::string();
+    }
+
+    String to_godot(const std::string &s)
+    {
+        return String::utf8(s.c_str());
+    }
+
+    String resolve_path(const String &path)
+    {
+        if (path.begins_with("user://") || path.begins_with("res://"))
+        {
+            return ProjectSettings::get_singleton()->globalize_path(path);
+        }
+        return path;
+    }
+
+    const char *kWeekdays[7] = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
+    const char *kMonths[12] = {"January", "February", "March", "April", "May", "June",
+                               "July", "August", "September", "October", "November", "December"};
+
+    const char *tier_key(dc::CapitalTier t)
+    {
+        switch (t)
+        {
+        case dc::CapitalTier::Indie: return "indie";
+        case dc::CapitalTier::Established: return "established";
+        case dc::CapitalTier::Major: return "major";
+        case dc::CapitalTier::Custom: return "custom";
+        }
+        return "established";
+    }
+
+    std::string money_text(int64_t minor, int32_t scale, const std::string &symbol)
+    {
+        scale = std::clamp(scale, 0, 6);
+        const bool negative = minor < 0;
+        // Magnitude without overflow for INT64_MIN.
+        const uint64_t magnitude = negative ? static_cast<uint64_t>(-(minor + 1)) + 1ULL : static_cast<uint64_t>(minor);
+        uint64_t divisor = 1ULL;
+        for (int32_t i = 0; i < scale; ++i) divisor *= 10ULL;
+        const std::string whole = std::to_string(magnitude / divisor);
+        std::string grouped;
+        grouped.reserve(whole.size() + whole.size() / 3U);
+        for (std::size_t i = 0; i < whole.size(); ++i)
+        {
+            if (i != 0U && (whole.size() - i) % 3U == 0U) grouped.push_back(',');
+            grouped.push_back(whole[i]);
+        }
+        std::string out = negative ? "-" : "";
+        if (!symbol.empty()) out += symbol + " ";
+        out += grouped;
+        if (scale > 0)
+        {
+            std::string frac = std::to_string(magnitude % divisor);
+            while (frac.size() < static_cast<std::size_t>(scale)) frac.insert(frac.begin(), '0');
+            out += "." + frac;
+        }
+        return out;
+    }
+
+    bool parse_setup(const Dictionary &d, dc::CareerSetup &out, std::string &error)
+    {
+        out = dc::CareerSetup();
+        out.studio_name = to_std(String(d.get("studio_name", "")).strip_edges());
+        out.founder_name = to_std(String(d.get("founder_name", "")).strip_edges());
+        out.home_market_code = to_std(String(d.get("home_market_code", "VRD")));
+        out.start_year = static_cast<int32_t>(int64_t(d.get("start_year", int64_t(dc::kDefaultStartYear))));
+        out.seed = static_cast<uint32_t>(int64_t(d.get("seed", int64_t(2026))) & 0xFFFFFFFFLL);
+        out.custom_capital_tickets_worth = int64_t(d.get("custom_capital_tickets_worth", int64_t(0)));
+        out.difficulty = to_std(String(d.get("difficulty", "standard")));
+
+        const std::string tier = to_std(String(d.get("capital_tier", "established")));
+        if (tier == "indie") out.capital_tier = dc::CapitalTier::Indie;
+        else if (tier == "established") out.capital_tier = dc::CapitalTier::Established;
+        else if (tier == "major") out.capital_tier = dc::CapitalTier::Major;
+        else if (tier == "custom") out.capital_tier = dc::CapitalTier::Custom;
+        else
+        {
+            error = "Unknown capital preset: " + tier;
+            return false;
+        }
+
+        const std::string size = to_std(String(d.get("world_size", "mvp")));
+        if (size == "tiny") out.world_size = dc::WorldSize::Tiny;
+        else if (size == "mvp") out.world_size = dc::WorldSize::Mvp;
+        else if (size == "medium") out.world_size = dc::WorldSize::Medium;
+        else
+        {
+            error = "Unknown world size: " + size;
+            return false;
+        }
+        return ac::validate_career_setup(out, &error);
+    }
+
+    Dictionary minute_info(int64_t minute)
+    {
+        Dictionary d;
+        const cal::CivilDateTime dt = cal::datetime_from_minute(minute);
+        const uint32_t wd = cal::weekday_from_minute(minute);
+        d["minute"] = minute;
+        d["year"] = static_cast<int64_t>(dt.date.year);
+        d["month"] = static_cast<int64_t>(dt.date.month);
+        d["day"] = static_cast<int64_t>(dt.date.day);
+        d["hour"] = static_cast<int64_t>(dt.hour);
+        d["minute_of_hour"] = static_cast<int64_t>(dt.minute);
+        d["weekday"] = static_cast<int64_t>(wd);
+        d["weekday_name"] = String(kWeekdays[wd % 7U]);
+        d["month_name"] = String(kMonths[(dt.date.month + 11U) % 12U]);
+        d["date"] = to_godot(cal::format_date(dt.date));
+        d["date_time"] = to_godot(cal::format_minute(minute));
+        d["long_date"] = String(kWeekdays[wd % 7U]) + ", " + String::num_int64(dt.date.day) + " " +
+                         String(kMonths[(dt.date.month + 11U) % 12U]) + " " + String::num_int64(dt.date.year);
+        return d;
+    }
+
+    Dictionary summary_dict(const pc::CareerSummary &s)
+    {
+        Dictionary d;
+        d["uuid"] = to_godot(s.uuid);
+        d["studio_name"] = to_godot(s.studio_name);
+        d["founder_name"] = to_godot(s.founder_name);
+        d["start_minute"] = s.start_minute;
+        d["current_minute"] = s.current_minute;
+        d["current"] = minute_info(s.current_minute);
+        d["revision"] = s.revision;
+        d["player_company_id"] = s.player_company_id;
+        d["home_market_id"] = s.home_market_id;
+        d["home_market_name"] = to_godot(s.home_market_name);
+        d["currency_code"] = to_godot(s.currency_code);
+        d["currency_symbol"] = to_godot(s.currency_symbol);
+        d["minor_scale"] = s.minor_scale;
+        d["cash_minor"] = s.cash_minor;
+        d["cash_text"] = to_godot(money_text(s.cash_minor, static_cast<int32_t>(s.minor_scale), s.currency_symbol));
+        d["unread_inbox"] = s.unread_inbox;
+        d["pending_decisions"] = s.pending_decisions;
+        d["blocking_decisions"] = s.blocking_decisions;
+        d["next_event_minute"] = s.next_event_minute;
+        d["next_event_kind"] = to_godot(s.next_event_kind);
+        d["next_event_date"] = s.next_event_minute >= 0 ? to_godot(cal::format_minute(s.next_event_minute)) : String();
+        d["markets"] = s.markets;
+        d["companies"] = s.companies;
+        d["people"] = s.people;
+        d["movies"] = s.movies;
+        d["world_preset"] = to_godot(s.world_preset);
+        d["seed"] = s.seed;
+        return d;
+    }
+
+    Variant value_of(const pc::QueryValue &v)
+    {
+        switch (v.kind)
+        {
+        case pc::QueryValue::Kind::Int: return Variant(v.i);
+        case pc::QueryValue::Kind::Text: return Variant(to_godot(v.s));
+        case pc::QueryValue::Kind::Null:
+        default: return Variant();
+        }
+    }
+}
+
+GreenlightCareer::GreenlightCareer() = default;
+
+GreenlightCareer::~GreenlightCareer()
+{
+    shutdown();
+}
+
+void GreenlightCareer::_bind_methods()
+{
+    ClassDB::bind_method(D_METHOD("set_careers_dir", "dir_path"), &GreenlightCareer::set_careers_dir);
+    ClassDB::bind_method(D_METHOD("get_careers_dir"), &GreenlightCareer::get_careers_dir);
+    ClassDB::bind_method(D_METHOD("shutdown"), &GreenlightCareer::shutdown);
+
+    ClassDB::bind_method(D_METHOD("list_careers"), &GreenlightCareer::list_careers);
+    ClassDB::bind_method(D_METHOD("get_home_market_choices", "start_year"), &GreenlightCareer::get_home_market_choices);
+    ClassDB::bind_method(D_METHOD("get_setup_limits"), &GreenlightCareer::get_setup_limits);
+    ClassDB::bind_method(D_METHOD("validate_setup", "setup"), &GreenlightCareer::validate_setup);
+
+    ClassDB::bind_method(D_METHOD("submit_create_career", "setup"), &GreenlightCareer::submit_create_career);
+    ClassDB::bind_method(D_METHOD("submit_open_career", "uuid"), &GreenlightCareer::submit_open_career);
+    ClassDB::bind_method(D_METHOD("submit_close_career"), &GreenlightCareer::submit_close_career);
+    ClassDB::bind_method(
+        D_METHOD("submit_advance", "command_id", "target_minute", "stop_on_inbox", "expected_revision"),
+        &GreenlightCareer::submit_advance, DEFVAL(false), DEFVAL(int64_t(-1)));
+    ClassDB::bind_method(
+        D_METHOD("submit_resolve_decision", "command_id", "decision_id", "option_key", "expected_revision"),
+        &GreenlightCareer::submit_resolve_decision, DEFVAL(int64_t(-1)));
+    ClassDB::bind_method(
+        D_METHOD("submit_mark_inbox_read", "command_id", "inbox_item_id"), &GreenlightCareer::submit_mark_inbox_read);
+    ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
+    ClassDB::bind_method(
+        D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("request_cancel"), &GreenlightCareer::request_cancel);
+    ClassDB::bind_method(
+        D_METHOD("poll_completed_jobs", "max_count"), &GreenlightCareer::poll_completed_jobs, DEFVAL(16));
+
+    ClassDB::bind_method(D_METHOD("get_snapshot"), &GreenlightCareer::get_snapshot);
+    ClassDB::bind_method(D_METHOD("query_page", "request"), &GreenlightCareer::query_page);
+
+    ClassDB::bind_method(D_METHOD("new_command_id", "prefix"), &GreenlightCareer::new_command_id);
+    ClassDB::bind_method(D_METHOD("describe_minute", "minute"), &GreenlightCareer::describe_minute);
+    ClassDB::bind_method(D_METHOD("add_days", "minute", "days"), &GreenlightCareer::add_days);
+    ClassDB::bind_method(D_METHOD("add_months", "minute", "months"), &GreenlightCareer::add_months);
+    ClassDB::bind_method(D_METHOD("start_of_next_month", "minute"), &GreenlightCareer::start_of_next_month);
+    ClassDB::bind_method(
+        D_METHOD("format_money", "amount_minor", "minor_scale", "symbol"), &GreenlightCareer::format_money);
+}
+
+bool GreenlightCareer::set_careers_dir(const String &dir_path)
+{
+    const String resolved = resolve_path(dir_path);
+    const std::string utf8 = to_std(resolved);
+    if (utf8.empty()) return false;
+    std::error_code ec;
+    const std::filesystem::path root = plat::path_from_utf8(utf8);
+    std::filesystem::create_directories(root, ec);
+    if (!std::filesystem::is_directory(root, ec)) return false;
+    shutdown();
+    runtime_ = std::make_unique<ac::CareerRuntime>(root);
+    careers_dir_ = resolved;
+    return true;
+}
+
+String GreenlightCareer::get_careers_dir() const
+{
+    return careers_dir_;
+}
+
+void GreenlightCareer::shutdown()
+{
+    if (runtime_)
+    {
+        runtime_->shutdown();
+        runtime_.reset();
+    }
+}
+
+Array GreenlightCareer::list_careers() const
+{
+    Array out;
+    if (!runtime_) return out;
+    for (const ac::CareerListing &l : ac::CareerService::list_careers(runtime_->careers_root()))
+    {
+        Dictionary d;
+        d["uuid"] = to_godot(l.uuid);
+        d["studio_name"] = to_godot(l.studio_name);
+        d["founder_name"] = to_godot(l.founder_name);
+        d["world_preset"] = to_godot(l.world_preset);
+        d["current_minute"] = l.current_minute;
+        d["current_date"] = to_godot(l.current_date);
+        d["modified_unix"] = l.modified_unix;
+        d["readable"] = l.readable;
+        d["error"] = to_godot(l.error);
+        out.push_back(d);
+    }
+    return out;
+}
+
+Array GreenlightCareer::get_home_market_choices(int32_t start_year) const
+{
+    Array out;
+    for (const ac::HomeMarketChoice &c : ac::list_home_market_choices(start_year))
+    {
+        Dictionary d;
+        d["code"] = to_godot(c.code);
+        d["name"] = to_godot(c.name);
+        d["currency_code"] = to_godot(c.currency_code);
+        d["currency_name"] = to_godot(c.currency_name);
+        d["currency_symbol"] = to_godot(c.currency_symbol);
+        d["minor_scale"] = static_cast<int64_t>(c.minor_scale);
+        d["avg_ticket_price_minor"] = c.avg_ticket_price_minor;
+        d["ticket_price_text"] =
+            to_godot(money_text(c.avg_ticket_price_minor, static_cast<int32_t>(c.minor_scale), c.currency_symbol));
+        Array presets;
+        for (const ac::CapitalPreset &p : c.capital_presets)
+        {
+            Dictionary pd;
+            pd["tier"] = String(tier_key(p.tier));
+            pd["tier_name"] = String(dc::capital_tier_name(p.tier));
+            pd["tickets_worth"] = p.tickets_worth;
+            pd["amount_minor"] = p.amount_minor;
+            pd["amount_text"] = to_godot(money_text(p.amount_minor, static_cast<int32_t>(c.minor_scale), c.currency_symbol));
+            presets.push_back(pd);
+        }
+        d["capital_presets"] = presets;
+        out.push_back(d);
+    }
+    return out;
+}
+
+Dictionary GreenlightCareer::get_setup_limits() const
+{
+    Dictionary d;
+    d["min_start_year"] = static_cast<int64_t>(dc::kMinStartYear);
+    d["max_start_year"] = static_cast<int64_t>(dc::kMaxStartYear);
+    d["default_start_year"] = static_cast<int64_t>(dc::kDefaultStartYear);
+    d["max_name_length"] = static_cast<int64_t>(dc::kMaxStudioNameLength);
+    d["min_custom_tickets_worth"] = dc::kMinCustomTicketsWorth;
+    d["max_custom_tickets_worth"] = dc::kMaxCustomTicketsWorth;
+    d["default_seed"] = int64_t(2026);
+    PackedStringArray tiers;
+    tiers.push_back("indie");
+    tiers.push_back("established");
+    tiers.push_back("major");
+    tiers.push_back("custom");
+    d["capital_tiers"] = tiers;
+    PackedStringArray sizes;
+    sizes.push_back("tiny");
+    sizes.push_back("mvp");
+    sizes.push_back("medium");
+    d["world_sizes"] = sizes;
+    d["default_world_size"] = String("mvp");
+    // Presets, capital values and world sizes are provisional until the
+    // economy rules are approved (ROADMAP T2, DATABASE_DESIGN rule_version).
+    d["provisional"] = true;
+    return d;
+}
+
+Dictionary GreenlightCareer::validate_setup(const Dictionary &setup) const
+{
+    Dictionary d;
+    dc::CareerSetup parsed;
+    std::string error;
+    const bool ok = parse_setup(setup, parsed, error);
+    d["ok"] = ok;
+    d["error"] = to_godot(error);
+    return d;
+}
+
+int64_t GreenlightCareer::submit(ac::CareerJob job)
+{
+    if (!runtime_) return 0;
+    return static_cast<int64_t>(runtime_->submit(std::move(job)));
+}
+
+int64_t GreenlightCareer::submit_create_career(const Dictionary &setup)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Create;
+    std::string error;
+    if (!parse_setup(setup, job.setup, error)) return 0;
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_open_career(const String &uuid)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Open;
+    job.uuid = to_std(uuid);
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_close_career()
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Close;
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_advance(const String &command_id, int64_t target_minute, bool stop_on_inbox,
+                                         int64_t expected_revision)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Command;
+    job.command.command_id = to_std(command_id);
+    job.command.kind = ac::CommandKind::AdvanceTo;
+    job.command.target_minute = target_minute;
+    job.command.stop_on_inbox = stop_on_inbox;
+    job.command.expected_revision = expected_revision;
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_resolve_decision(const String &command_id, int64_t decision_id,
+                                                  const String &option_key, int64_t expected_revision)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Command;
+    job.command.command_id = to_std(command_id);
+    job.command.kind = ac::CommandKind::ResolveDecision;
+    job.command.entity_id = decision_id;
+    job.command.option_key = to_std(option_key);
+    job.command.expected_revision = expected_revision;
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_mark_inbox_read(const String &command_id, int64_t inbox_item_id)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Command;
+    job.command.command_id = to_std(command_id);
+    job.command.kind = ac::CommandKind::MarkInboxRead;
+    job.command.entity_id = inbox_item_id;
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_export(const String &destination_path)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Export;
+    job.path = to_std(resolve_path(destination_path));
+    if (job.path.empty()) return 0;
+    std::error_code ec;
+    std::filesystem::create_directories(plat::path_from_utf8(job.path).parent_path(), ec);
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_import(const String &source_path, bool replace_existing)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Import;
+    job.path = to_std(resolve_path(source_path));
+    job.replace_existing = replace_existing;
+    if (job.path.empty()) return 0;
+    return submit(std::move(job));
+}
+
+void GreenlightCareer::request_cancel()
+{
+    if (runtime_) runtime_->request_cancel();
+}
+
+Array GreenlightCareer::poll_completed_jobs(int32_t max_count)
+{
+    Array out;
+    if (!runtime_) return out;
+    for (const ac::CareerJobResult &r : runtime_->poll(static_cast<std::size_t>(std::max<int32_t>(1, max_count))))
+    {
+        Dictionary d;
+        d["job_id"] = static_cast<int64_t>(r.job_id);
+        d["kind"] = String(ac::career_job_kind_name(r.kind));
+        d["ok"] = r.ok;
+        d["status"] = to_godot(r.status);
+        d["error_code"] = to_godot(r.error_code);
+        d["error"] = to_godot(r.error);
+        d["uuid"] = to_godot(r.uuid);
+        d["elapsed_ms"] = r.elapsed_ms;
+        if (r.kind == ac::CareerJobKind::Command)
+        {
+            d["duplicate"] = r.command.duplicate;
+            d["revision"] = r.command.revision;
+            d["current_minute"] = r.command.current_minute;
+            d["current_date"] = to_godot(cal::format_minute(r.command.current_minute));
+            d["events_processed"] = r.command.events_processed;
+        }
+        out.push_back(d);
+    }
+    return out;
+}
+
+Dictionary GreenlightCareer::get_snapshot() const
+{
+    Dictionary d;
+    if (!runtime_)
+    {
+        d["open"] = false;
+        d["busy"] = false;
+        return d;
+    }
+    const ac::CareerRuntimeSnapshot s = runtime_->snapshot();
+    d["open"] = s.open;
+    d["busy"] = s.busy;
+    d["running_job"] = to_godot(s.running_job);
+    d["progress_minute"] = s.progress_minute;
+    d["progress_date"] = to_godot(cal::format_minute(s.progress_minute));
+    d["progress_events"] = s.progress_events;
+    if (s.open) d["summary"] = summary_dict(s.summary);
+    return d;
+}
+
+Dictionary GreenlightCareer::query_page(const Dictionary &request)
+{
+    Dictionary d;
+    if (!runtime_)
+    {
+        d["ok"] = false;
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    pc::PageRequest r;
+    r.kind = to_std(String(request.get("kind", "")));
+    r.offset = int64_t(request.get("offset", int64_t(0)));
+    r.limit = static_cast<int32_t>(int64_t(request.get("limit", int64_t(50))));
+    r.sort = to_std(String(request.get("sort", "")));
+    r.ascending = bool(request.get("ascending", true));
+    r.market_id = int64_t(request.get("market_id", int64_t(0)));
+    r.role = to_std(String(request.get("role", "")));
+    r.text = to_std(String(request.get("text", "")));
+    r.entity_id = int64_t(request.get("entity_id", int64_t(0)));
+
+    const pc::QueryPage page = runtime_->page(r);
+    d["ok"] = page.ok;
+    d["error"] = to_godot(page.error);
+    d["total"] = page.total;
+    d["offset"] = page.offset;
+    PackedStringArray columns;
+    if (!page.rows.empty())
+    {
+        for (const auto &kv : page.rows.front()) columns.push_back(to_godot(kv.first));
+    }
+    d["columns"] = columns;
+    Array rows;
+    for (const pc::QueryRow &row : page.rows)
+    {
+        Dictionary rd;
+        for (const auto &kv : row) rd[to_godot(kv.first)] = value_of(kv.second);
+        rows.push_back(rd);
+    }
+    d["rows"] = rows;
+    return d;
+}
+
+String GreenlightCareer::new_command_id(const String &prefix)
+{
+    std::string p;
+    for (char c : to_std(prefix))
+    {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                        c == '_' || c == '.';
+        if (ok && p.size() < 20U) p.push_back(c);
+    }
+    if (p.empty()) p = "cmd";
+    // 8 random hex digits (per session) + a counter: unique per intent, <= 64 chars.
+    const std::string salt = ac::CareerService::generate_uuid().substr(0, 8);
+    ++command_counter_;
+    return to_godot(p + "-" + salt + "-" + std::to_string(command_counter_));
+}
+
+Dictionary GreenlightCareer::describe_minute(int64_t minute) const
+{
+    return minute_info(minute);
+}
+
+int64_t GreenlightCareer::add_days(int64_t minute, int64_t days) const
+{
+    return minute + days * cal::kCalMinutesPerDay;
+}
+
+int64_t GreenlightCareer::add_months(int64_t minute, int32_t months) const
+{
+    return cal::add_months(minute, months);
+}
+
+int64_t GreenlightCareer::start_of_next_month(int64_t minute) const
+{
+    return cal::start_of_next_month(minute);
+}
+
+String GreenlightCareer::format_money(int64_t amount_minor, int32_t minor_scale, const String &symbol) const
+{
+    return to_godot(money_text(amount_minor, minor_scale, to_std(symbol)));
+}

@@ -18,6 +18,7 @@ var _main_thread_apply_ms: float = 0.0
 var _actors_tab: bool = true
 var _automation_running: bool = false
 var _stability_minutes: float = 0.0
+var _stage_pause_ms: int = 0
 
 var _nav_buttons: Array[Button] = []
 var _page_containers: Array[Control] = []
@@ -69,6 +70,18 @@ func _ready() -> void:
 
 	# Support CLI automation on Windows or command_line args on Android
 	var args := OS.get_cmdline_args() + OS.get_cmdline_user_args()
+	for a in args:
+		if a == "--low-power":
+			OS.low_processor_usage_mode = true
+		elif a.begins_with("--idle-sleep-usec="):
+			OS.low_processor_usage_mode_sleep_usec = int(a.split("=")[1])
+		elif a.begins_with("--max-fps="):
+			Engine.max_fps = int(a.split("=")[1])
+		elif a.begins_with("--stage-pause-ms="):
+			_stage_pause_ms = int(a.split("=")[1])
+		elif a.begins_with("--vsync="):
+			DisplayServer.window_set_vsync_mode(int(a.split("=")[1]))
+
 	if "--t0" in args:
 		call_deferred("_switch_to_t0")
 		return
@@ -82,6 +95,10 @@ func _ready() -> void:
 		elif a.begins_with("--stability-mins="):
 			_stability_minutes = float(a.split("=")[1])
 			call_deferred("_run_long_stability_deferred", _stability_minutes)
+			return
+		elif a.begins_with("--idle-probe-ms="):
+			var probe_ms := int(a.split("=")[1])
+			call_deferred("_run_idle_probe_deferred", probe_ms)
 			return
 
 func _notification(what: int) -> void:
@@ -97,6 +114,20 @@ func _notification(what: int) -> void:
 func _exit_tree() -> void:
 	if engine != null:
 		engine.call("shutdown")
+
+func _input(event: InputEvent) -> void:
+	if _automation_running or engine == null:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_F9:
+			_run_automation_deferred(true, 6)
+		elif event.keycode == KEY_F8:
+			_stage_pause_ms = 4500
+			_run_automation_deferred(true, 6)
+		elif event.keycode == KEY_F10:
+			_run_automation_deferred(false, 0)
+		elif event.keycode == KEY_F7:
+			_switch_to_t0()
 
 func _process(_delta: float) -> void:
 	if engine == null:
@@ -127,6 +158,10 @@ func drain_jobs_once() -> Array:
 		return jobs
 	var t0 := Time.get_ticks_usec()
 	for job in jobs:
+		if bool(job.get("has_table_page", false)):
+			if _shared_table and _shared_table.has_method("handle_async_query_result"):
+				_shared_table.handle_async_query_result(job)
+			continue
 		_cached_summary = job.get("summary", {})
 		_summary_dirty = true
 		if _lbl_job_status:
@@ -579,7 +614,7 @@ func _refresh_summary_ui() -> void:
 		else:
 			_lbl_fin_stats.text = "SQLite Benchmark DB: Not populated yet"
 
-	if _table_host_slot and _table_host_slot.visible and _shared_table:
+	if _table_host_slot and _table_host_slot.visible and _shared_table and not _automation_running and int(_shared_table.get("_active_async_job_id")) == 0:
 		_shared_table.refresh_table()
 
 func _switch_to_t0() -> void:
@@ -601,40 +636,130 @@ func _run_automation_deferred(run_benchmarks: bool, cycles: int) -> void:
 		await get_tree().create_timer(0.2).timeout
 		get_tree().quit(0 if int(res.get("passed", 0)) == int(res.get("total", -1)) else 1)
 
+func _run_idle_probe_deferred(probe_ms: int) -> void:
+	if _automation_running:
+		return
+	_automation_running = true
+	await get_tree().create_timer(1.5).timeout
+	var t0_us := Time.get_ticks_usec()
+	var frame_dts := PackedFloat64Array()
+	var cpu_dts := PackedFloat64Array()
+	var end_msec := Time.get_ticks_msec() + maxi(1000, probe_ms)
+	while Time.get_ticks_msec() < end_msec:
+		var dt_s := get_process_delta_time()
+		if dt_s > 0.0:
+			frame_dts.append(dt_s * 1000.0)
+		cpu_dts.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
+		await get_tree().process_frame
+	var wall_ms := float(Time.get_ticks_usec() - t0_us) / 1000.0
+	var fst: Dictionary = T18Automation.calc_stats(frame_dts)
+	var cst: Dictionary = T18Automation.calc_stats(cpu_dts)
+	var mem: Dictionary = engine.call("get_native_memory_stats")
+	print("[T19_IDLE_PROBE] os=%s low_proc=%s sleep_us=%d max_fps=%d wall_ms=%.1f frames=%d eff_fps=%.2f frame_p50=%.3f frame_p95=%.3f frame_max=%.3f cpu_p50=%.3f cpu_p95=%.3f rss_mib=%.3f peak_mib=%.3f" % [
+		OS.get_name(), str(OS.low_processor_usage_mode), OS.low_processor_usage_mode_sleep_usec,
+		Engine.max_fps, wall_ms, frame_dts.size(),
+		(float(frame_dts.size()) * 1000.0 / wall_ms) if wall_ms > 0.0 else 0.0,
+		fst["p50"], fst["p95"], fst["max"], cst["p50"], cst["p95"],
+		float(mem.get("rss_mib", 0.0)), float(mem.get("peak_rss_mib", 0.0))
+	])
+	_automation_running = false
+	var args := OS.get_cmdline_args() + OS.get_cmdline_user_args()
+	if "--auto-quit" in args:
+		await get_tree().create_timer(0.2).timeout
+		get_tree().quit(0)
+
 func _run_long_stability_deferred(minutes: float) -> void:
 	if _automation_running:
 		return
 	_automation_running = true
 	var lines := PackedStringArray()
-	var end_msec := Time.get_ticks_msec() + int(minutes * 60000.0)
+	var start_msec := Time.get_ticks_msec()
+	var end_msec := start_msec + int(minutes * 60000.0)
+	var next_minute_mark_ms := start_msec + 60000
 	var cycle := 0
-	T18Automation.log_line(lines, "[T18_STABILITY_START] target_minutes=%.2f" % minutes)
+	T18Automation.log_line(lines, "[T19_STABILITY_START] os=%s target_minutes=%.2f renderer=%s" % [
+		OS.get_name(), minutes, ProjectSettings.get_setting("rendering/renderer/rendering_method", "unknown")
+	])
 	while Time.get_ticks_msec() < end_msec:
 		cycle += 1
 		var p_idx := cycle % 3
 		var s_cr: Dictionary = engine.call("submit_create_world", p_idx, 2026, 0)
-		await T18Automation.await_job(self, int(s_cr.get("job_id", 0)))
-		var s_sim: Dictionary = engine.call("submit_advance_simulation", 30, false, 0, 0)
-		await T18Automation.await_job(self, int(s_sim.get("job_id", 0)))
+		await T18Automation.await_job(self, int(s_cr.get("job_id", 0)), 45.0)
+		var s_sim: Dictionary = engine.call("submit_advance_simulation", 30, (cycle % 2 == 0), 0, 0)
+		await T18Automation.await_job(self, int(s_sim.get("job_id", 0)), 45.0)
+
+		var bk_reqs := 5000 if p_idx == 0 else (20000 if p_idx == 1 else 50000)
+		var s_bk: Dictionary = engine.call("submit_booking_workload", bk_reqs, 1, true, 0, 0)
+		await T18Automation.await_job(self, int(s_bk.get("job_id", 0)), 45.0)
+
+		var s_bo: Dictionary = engine.call("submit_box_office_settlement", 1, 0, 0)
+		await T18Automation.await_job(self, int(s_bo.get("job_id", 0)), 45.0)
+
+		if cycle % 3 == 1:
+			var fin_n := 10000 if p_idx != 2 else 100000
+			var s_pop: Dictionary = engine.call("submit_populate_sqlite", fin_n, true, true, 0, 0)
+			await T18Automation.await_job(self, int(s_pop.get("job_id", 0)), 60.0)
+			if p_idx == 2:
+				var s_aq: Dictionary = engine.call("submit_async_table_query", 7, 1, false, 20000, 50, 0, 0, "", 9000 + cycle, false, 0, 0)
+				await T18Automation.await_job(self, int(s_aq.get("job_id", 0)), 45.0)
+		elif cycle % 4 == 0:
+			var s_burst: Dictionary = engine.call("submit_concurrent_write_burst", 10, 100, 2, 0, 0)
+			var b_id := int(s_burst.get("job_id", 0))
+			if cycle % 8 == 0 and b_id > 0:
+				await get_tree().create_timer(0.01).timeout
+				engine.call("cancel_job", b_id)
+			await T18Automation.await_job(self, b_id, 45.0)
+
+		# Financial sort query + table scroll + chart update + page switch
 		navigate_to_page(cycle % 9)
-		await T18Automation.sample_frames(self, 20)
-		var mem: Dictionary = engine.call("get_native_memory_stats")
-		if cycle % 5 == 0 or Time.get_ticks_msec() >= end_msec:
-			T18Automation.log_line(lines, "[T18_STABILITY_SAMPLE] cycle=%d rss_mib=%.3f peak_mib=%.3f priv_mib=%.3f nodes=%d objs=%d static_mib=%.3f" % [
-				cycle, mem.get("rss_mib", 0.0), mem.get("peak_rss_mib", 0.0), mem.get("private_mib", 0.0),
+		if _shared_table:
+			_shared_table.set_sort_and_refresh(1, false, "", 0)
+			_shared_table.scroll_by_rows(25)
+		await T18Automation.sample_frames(self, 15)
+
+		if cycle % 5 == 0:
+			var s_des_mid: Dictionary = engine.call("submit_destroy_world", 0)
+			await T18Automation.await_job(self, int(s_des_mid.get("job_id", 0)), 30.0)
+
+		var now_ms := Time.get_ticks_msec()
+		if now_ms >= next_minute_mark_ms or now_ms >= end_msec or cycle == 1:
+			while now_ms >= next_minute_mark_ms:
+				next_minute_mark_ms += 60000
+			var elapsed_min := float(now_ms - start_msec) / 60000.0
+			var mem: Dictionary = engine.call("get_native_memory_stats")
+			var qs: Dictionary = engine.call("get_queue_stats")
+			var summ: Dictionary = engine.call("get_summary_snapshot")
+			T18Automation.log_line(lines, "[T19_STABILITY_SAMPLE] min=%.2f cycle=%d rss_mib=%.3f peak_mib=%.3f priv_mib=%.3f nodes=%d objs=%d static_mib=%.3f pend=%d comp=%d drop=%d wal_b=%d db_b=%d fps=%.1f" % [
+				elapsed_min, cycle, mem.get("rss_mib", 0.0), mem.get("peak_rss_mib", 0.0), mem.get("private_mib", 0.0),
 				int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
 				int(Performance.get_monitor(Performance.OBJECT_COUNT)),
-				Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0
+				Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+				int(qs.get("pending_count", 0)), int(qs.get("completed_count", 0)), int(qs.get("dropped_completed_count", 0)),
+				int(summ.get("sqlite_wal_bytes", 0)), int(summ.get("sqlite_db_bytes", 0)),
+				Engine.get_frames_per_second()
 			])
+			var sf := FileAccess.open("user://t19_stability_report.txt", FileAccess.WRITE)
+			if sf:
+				sf.store_string("\n".join(lines))
+				sf.close()
+
 	var s_des: Dictionary = engine.call("submit_destroy_world", 0)
-	await T18Automation.await_job(self, int(s_des.get("job_id", 0)))
+	await T18Automation.await_job(self, int(s_des.get("job_id", 0)), 30.0)
 	var mem_end: Dictionary = engine.call("get_native_memory_stats")
-	T18Automation.log_line(lines, "[T18_STABILITY_END] cycles=%d final_rss_mib=%.3f peak_mib=%.3f nodes=%d objs=%d" % [
-		cycle, mem_end.get("rss_mib", 0.0), mem_end.get("peak_rss_mib", 0.0),
+	var qs_end: Dictionary = engine.call("get_queue_stats")
+	var total_min := float(Time.get_ticks_msec() - start_msec) / 60000.0
+	T18Automation.log_line(lines, "[T19_STABILITY_END] elapsed_min=%.2f cycles=%d final_rss_mib=%.3f peak_mib=%.3f priv_mib=%.3f nodes=%d objs=%d drop=%d" % [
+		total_min, cycle, mem_end.get("rss_mib", 0.0), mem_end.get("peak_rss_mib", 0.0), mem_end.get("private_mib", 0.0),
 		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
-		int(Performance.get_monitor(Performance.OBJECT_COUNT))
+		int(Performance.get_monitor(Performance.OBJECT_COUNT)),
+		int(qs_end.get("dropped_completed_count", 0))
 	])
+	var sf2 := FileAccess.open("user://t19_stability_report.txt", FileAccess.WRITE)
+	if sf2:
+		sf2.store_string("\n".join(lines))
+		sf2.close()
 	_automation_running = false
 	var args := OS.get_cmdline_args() + OS.get_cmdline_user_args()
 	if "--auto-quit" in args:
+		await get_tree().create_timer(0.2).timeout
 		get_tree().quit(0)
