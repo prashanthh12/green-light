@@ -1,0 +1,678 @@
+extends VBoxContainer
+
+# Productions (T3): the player's slate. Every button submits a validated
+# studio command to the native runtime - the same path NPC studios use - and
+# the page re-reads the read models when the command completes. Script and
+# screening figures are the studio's own estimates; hidden quality never
+# leaves the engine. Budgets, fees and schedules are provisional (ADR 0006).
+
+const CareerTheme = preload("res://themes/career_theme.gd")
+const PagedTable = preload("res://components/paged_table.gd")
+
+const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-production", "shooting": "Shooting",
+	"postproduction": "Post-production", "suspended": "Suspended", "release_ready": "Ready for release",
+	"cancelled": "Cancelled", "released": "Released", "catalogue": "Catalogue"}
+const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
+const ROLE_PROFESSION := {"director": "director", "writer": "writer", "lead_actor": "actor", "supporting_actor": "actor"}
+const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole"}
+const TASK_LABELS := {"preproduction": "Pre-production", "shooting": "Shooting", "postproduction": "Post-production"}
+const SLATE_FILTERS := [["Active slate", "active"], ["Finished films", "finished"], ["Cancelled", "cancelled"], ["Everything", ""]]
+
+var hq = null
+var client = null
+var app = null
+
+var _projects = null
+var _detail: VBoxContainer
+var _selected_id: int = 0
+var _money: Dictionary = {"symbol": "", "scale": 2}
+var _catalogue: Dictionary = {}
+var _pitch_btn: Button
+
+var _new_dialog: ConfirmationDialog
+var _new_title: LineEdit
+var _new_genre: OptionButton
+var _new_tier: OptionButton
+var _new_logline: LineEdit
+
+var _cast_dialog: AcceptDialog
+var _cast_table = null
+var _cast_role: Dictionary = {}
+var _cast_person: Dictionary = {}
+var _cast_quote: int = 0
+var _cast_info: Label
+var _cast_pct: SpinBox
+var _cast_offer_btn: Button
+var _cast_audition_btn: Button
+
+var _pitch_dialog: AcceptDialog
+var _pitch_table = null
+var _pitch_row: Dictionary = {}
+var _pitch_info: RichTextLabel
+var _pitch_accept: Button
+var _pitch_decline: Button
+
+var _campaign_dialog: ConfirmationDialog
+var _campaign_weeks: SpinBox
+var _campaign_budget: SpinBox
+
+
+func setup(p_hq, selected_project: int) -> void:
+	hq = p_hq
+	client = hq.client
+	app = hq.app
+	_selected_id = selected_project
+	_catalogue = client.native.get_studio_catalogue()
+	var code := String(client.summary().get("currency_code", ""))
+	_money = hq._money_lookup.get(code, {"symbol": code, "scale": 2})
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_theme_constant_override("separation", 10)
+	_build()
+
+
+func selected_project() -> int:
+	return _selected_id
+
+
+func money(amount_minor: int) -> String:
+	return client.native.format_money(amount_minor, int(_money.get("scale", 2)), String(_money.get("symbol", "")))
+
+
+# ------------------------------------------------------------------ layout
+
+func _build() -> void:
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	add_child(head)
+	var title := CareerTheme.heading("Productions", 24)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	_pitch_btn = Button.new()
+	_pitch_btn.custom_minimum_size = Vector2(170, 40)
+	_pitch_btn.pressed.connect(_open_pitches)
+	head.add_child(_pitch_btn)
+	var new_btn := Button.new()
+	new_btn.text = "New Project"
+	new_btn.custom_minimum_size = Vector2(140, 40)
+	new_btn.pressed.connect(_open_new_project)
+	head.add_child(new_btn)
+	_update_pitch_button()
+
+	var filters: HBoxContainer = hq._filters(self)
+	var split := HSplitContainer.new()
+	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(split)
+	var left := VBoxContainer.new()
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left.size_flags_stretch_ratio = 1.0
+	split.add_child(left)
+	_projects = hq._table(left, {"kind": "projects", "role": "active"}, [
+		{"key": "title", "title": "Title", "sort": "title", "width": 150},
+		{"key": "stage", "title": "Stage", "sort": "stage", "width": 110, "labels": STAGE_LABELS},
+		{"key": "budget_minor", "title": "Budget", "fmt": "money", "sort": "budget", "width": 100},
+	], "created", false, 25)
+	hq._option(filters, SLATE_FILTERS, func(v) -> void: _projects.set_filter("role", v))
+	hq._search(filters, _projects)
+	_projects.row_selected.connect(func(r: Dictionary) -> void: _select(int(r.get("id", 0))))
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_stretch_ratio = 1.5
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	split.add_child(scroll)
+	_detail = VBoxContainer.new()
+	_detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_detail.add_theme_constant_override("separation", 8)
+	scroll.add_child(_detail)
+
+	_build_dialogs()
+	_render_detail()
+
+
+func refresh() -> void:
+	_update_pitch_button()
+	_render_detail()
+
+
+func _update_pitch_button() -> void:
+	var pending: Dictionary = client.query({"kind": "pitches", "role": "pending", "limit": 1})
+	var n := int(pending.get("total", 0))
+	_pitch_btn.text = "Director Pitches (%d)" % n if n > 0 else "Director Pitches"
+	_pitch_btn.add_theme_color_override("font_color", CareerTheme.AMBER_WARN if n > 0 else CareerTheme.TEXT_PRIMARY)
+
+
+func _select(project_id: int) -> void:
+	_selected_id = project_id
+	hq.selected_project_id = project_id
+	_render_detail()
+
+
+# ------------------------------------------------------------------ detail
+
+func _clear_detail() -> void:
+	for c in _detail.get_children():
+		c.queue_free()
+
+
+func _render_detail() -> void:
+	_clear_detail()
+	if _selected_id <= 0:
+		_detail.add_child(CareerTheme.muted("Select a project, start a new one, or answer a director's pitch. Your studio develops, casts and shoots films through the same rules as every rival studio.", 13))
+		return
+	var page: Dictionary = client.query({"kind": "projects", "entity_id": _selected_id, "limit": 1})
+	var rows: Array = page.get("rows", [])
+	if rows.is_empty():
+		_detail.add_child(CareerTheme.muted("This project is no longer on your slate.", 13))
+		return
+	var p: Dictionary = rows[0]
+	var stage := String(p.get("stage", ""))
+
+	_detail.add_child(CareerTheme.heading(String(p.get("title", "")), 22))
+	_detail.add_child(CareerTheme.muted("%s · %s budget · %s" % [p.get("genre_name", ""), TIER_LABELS.get(String(p.get("budget_tier", "")), ""),
+		"pitched by a director" if String(p.get("origin_kind", "")) == "director_pitch" else "studio concept"], 13))
+	if String(p.get("logline", "")) != "":
+		var logline_lbl := CareerTheme.muted("\"%s\"" % p.get("logline", ""), 13)
+		logline_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+		_detail.add_child(logline_lbl)
+	var stage_lbl := CareerTheme.heading(STAGE_LABELS.get(stage, stage), 17, CareerTheme.AMBER_WARN if stage == "suspended" else CareerTheme.ICE_PASS)
+	_detail.add_child(stage_lbl)
+	if stage == "suspended":
+		_detail.add_child(CareerTheme.muted("Suspended: %s. Resuming needs %s." % [String(p.get("suspended_reason", "")).replace("_", " "),
+			money(int(p.get("pending_cost_minor", 0)))], 13))
+
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 8)
+	_detail.add_child(grid)
+	_fact(grid, "Production budget", money(int(p.get("budget_minor", 0))), "")
+	_fact(grid, "Spent so far", money(int(p.get("spent_minor", 0))), "Reserved: %s" % money(int(p.get("committed_minor", 0))))
+	_fact(grid, "Script", _estimate(p, "script_low", "script_high"),
+		"%d draft(s) · %d rewrite(s)%s" % [int(p.get("drafts", 0)), int(p.get("revisions_requested", 0)),
+		" · writing…" if int(p.get("draft_due", 0)) == 1 else ""])
+	_fact(grid, "Team", "%d / %d roles" % [int(p.get("roles_filled", 0)), int(p.get("roles_total", 0))],
+		"%d offer(s) waiting" % int(p.get("offers_pending", 0)))
+	_fact(grid, "Current stage ends", String(p.get("stage_ends_at_date", "-")) if p.get("stage_ends_at") != null else "-",
+		"%d incident(s)" % int(p.get("incidents", 0)))
+	if p.get("movie_id") != null:
+		_fact(grid, "Test screenings", _estimate(p, "screening_low", "screening_high"), "Audience estimate")
+	elif p.get("awareness") == null:
+		_fact(grid, "Audience", "Unannounced", "Announce to start building awareness")
+	else:
+		_fact(grid, "Audience", _rating(p.get("awareness")) + " aware", _rating(p.get("anticipation")) + " anticipation")
+
+	_render_actions(p)
+	_render_team(p)
+	_render_history(p)
+
+
+func _fact(grid: GridContainer, title: String, value: String, note: String) -> void:
+	var box := CareerTheme.panel(CareerTheme.BG_DEEP)
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var v := VBoxContainer.new()
+	box.add_child(v)
+	v.add_child(CareerTheme.muted(title, 12))
+	v.add_child(CareerTheme.heading(value, 16))
+	if note != "":
+		v.add_child(CareerTheme.muted(note, 11))
+	grid.add_child(box)
+
+
+func _estimate(p: Dictionary, lo_key: String, hi_key: String) -> String:
+	if p.get(lo_key) == null:
+		return "not read yet"
+	return "%d - %d" % [int(p.get(lo_key, 0)) / 100, int(p.get(hi_key, 0)) / 100]
+
+
+func _rating(v) -> String:
+	return "-" if v == null else "%.1f%%" % (float(v) / 100.0)
+
+
+func _render_actions(p: Dictionary) -> void:
+	var stage := String(p.get("stage", ""))
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 8)
+	_detail.add_child(row)
+	var drafted := int(p.get("drafts", 0)) > 0
+	var writing := int(p.get("draft_due", 0)) == 1
+	if stage == "development":
+		var rewrite := _action(row, "Request Rewrite", "request_revision", p)
+		rewrite.disabled = not drafted or writing or int(p.get("revisions_requested", 0)) >= 3
+		rewrite.tooltip_text = "The writer revises the script (up to three rewrites; costs part of the writer's fee)."
+		var go := _action(row, "Greenlight", "greenlight", p)
+		go.disabled = not drafted or writing or int(p.get("required_open", 1)) > 0
+		go.tooltip_text = "Needs a delivered script and a signed director, writer and lead. Reserves the production budget."
+	if stage == "suspended":
+		_action(row, "Resume Production", "resume_project", p)
+	if stage in ["development", "preproduction", "shooting", "postproduction", "release_ready"] and p.get("announced_at") == null:
+		_action(row, "Announce", "announce", p)
+	if stage == "release_ready" and p.get("trailer_at") == null:
+		_action(row, "Release Trailer", "release_trailer", p)
+	if p.get("announced_at") != null and stage not in ["cancelled", "suspended"]:
+		var camp := Button.new()
+		camp.text = "Run Campaign…"
+		camp.custom_minimum_size = Vector2(0, 38)
+		camp.pressed.connect(func() -> void: _open_campaign(p))
+		row.add_child(camp)
+	if stage in ["development", "preproduction", "shooting", "postproduction", "suspended"]:
+		var cancel := _action(row, "Cancel Project", "cancel_project", p)
+		cancel.add_theme_color_override("font_color", CareerTheme.CORAL_ERR)
+		cancel.tooltip_text = "Before shooting, unpaid fee instalments lapse; once cameras roll the cast is paid in full (pay-or-play)."
+
+
+func _action(row: Control, label: String, action: String, p: Dictionary) -> Button:
+	var b := Button.new()
+	b.text = label
+	b.custom_minimum_size = Vector2(0, 38)
+	var pid := int(p.get("id", 0))
+	b.pressed.connect(func() -> void:
+		b.disabled = true
+		_submit(action, {"project_id": pid}, label))
+	row.add_child(b)
+	return b
+
+
+func _render_team(p: Dictionary) -> void:
+	_detail.add_child(CareerTheme.heading("Cast & crew", 17, CareerTheme.ICE_PASS))
+	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": int(p.get("id", 0)), "limit": 20})
+	var castable := String(p.get("stage", "")) == "development"
+	for r in roles.get("rows", []):
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 8)
+		_detail.add_child(line)
+		var kind := String(r.get("role_kind", ""))
+		var label := "%s%s" % [ROLE_LABELS.get(kind, kind), " %d" % int(r.get("billing_order", 1)) if kind != "director" and kind != "writer" else ""]
+		var role_lbl := Label.new()
+		role_lbl.text = label + (" *" if int(r.get("required", 0)) == 1 else "")
+		role_lbl.custom_minimum_size = Vector2(110, 0)
+		line.add_child(role_lbl)
+		var who := Label.new()
+		who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		who.clip_text = true
+		line.add_child(who)
+		if r.get("contract_id") != null:
+			who.text = "%s · %s" % [r.get("person_name", ""), money(int(r.get("fee_minor", 0)))]
+		elif r.get("offer_id") != null:
+			who.text = "Offer to %s (%s) awaiting reply" % [r.get("offer_person_name", ""), money(int(r.get("offer_fee_minor", 0)))]
+			who.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+			var oid := int(r.get("offer_id", 0))
+			var withdraw := Button.new()
+			withdraw.text = "Withdraw"
+			withdraw.pressed.connect(func() -> void: _submit("withdraw_offer", {"offer_id": oid}, "Withdraw offer"))
+			line.add_child(withdraw)
+		else:
+			who.text = "Open"
+			who.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
+			if castable:
+				var cast := Button.new()
+				cast.text = "Cast…"
+				var role_row: Dictionary = r
+				cast.pressed.connect(func() -> void: _open_cast(role_row, String(p.get("title", ""))))
+				line.add_child(cast)
+	_detail.add_child(CareerTheme.muted("* required before a greenlight. Directors and cast are booked exclusively for their production dates.", 11))
+
+
+func _render_history(p: Dictionary) -> void:
+	var tabs := TabContainer.new()
+	tabs.custom_minimum_size = Vector2(0, 260)
+	_detail.add_child(tabs)
+	var pid := int(p.get("id", 0))
+	var lookup := {String(client.summary().get("currency_code", "")): _money}
+
+	var sched := VBoxContainer.new()
+	sched.name = "Schedule"
+	tabs.add_child(sched)
+	var t1 = hq._table(sched, {"kind": "tasks", "entity_id": pid}, [
+		{"key": "kind", "title": "Stage", "width": 120, "labels": TASK_LABELS},
+		{"key": "state", "title": "State", "width": 80, "capitalize": true},
+		{"key": "planned_start", "title": "Start", "fmt": "date", "width": 100, "expand": false},
+		{"key": "planned_end", "title": "End", "fmt": "date", "width": 100, "expand": false},
+		{"key": "delay_days", "title": "Delay (days)", "fmt": "int", "width": 90},
+	], "start", true, 10)
+	t1.money_lookup = lookup
+
+	var spend := VBoxContainer.new()
+	spend.name = "Spending"
+	tabs.add_child(spend)
+	var t2 = hq._table(spend, {"kind": "spend", "entity_id": pid}, [
+		{"key": "posted_at", "title": "Date", "fmt": "date", "width": 100, "expand": false},
+		{"key": "memo", "title": "What", "width": 240},
+		{"key": "amount_minor", "title": "Amount", "fmt": "money_exact", "width": 130},
+	], "at", false, 25)
+	t2.money_lookup = lookup
+
+	var scripts := VBoxContainer.new()
+	scripts.name = "Script drafts"
+	tabs.add_child(scripts)
+	hq._table(scripts, {"kind": "scripts", "entity_id": pid}, [
+		{"key": "revision_no", "title": "Draft", "fmt": "int", "width": 60},
+		{"key": "writer_name", "title": "Writer", "width": 160},
+		{"key": "delivered_at", "title": "Delivered", "fmt": "date", "width": 100, "expand": false},
+		{"key": "estimate_low", "title": "Reader low", "fmt": "rating", "width": 90},
+		{"key": "estimate_high", "title": "Reader high", "fmt": "rating", "width": 90},
+	], "revision", true, 10)
+
+	var incidents := VBoxContainer.new()
+	incidents.name = "Incidents"
+	tabs.add_child(incidents)
+	var t4 = hq._table(incidents, {"kind": "incidents", "entity_id": pid}, [
+		{"key": "occurred_at", "title": "Date", "fmt": "date", "width": 100, "expand": false},
+		{"key": "description", "title": "What happened", "width": 260},
+		{"key": "delay_days", "title": "Delay", "fmt": "int", "width": 60},
+		{"key": "cost_minor", "title": "Cost", "fmt": "money_exact", "width": 120},
+	], "at", false, 10)
+	t4.money_lookup = lookup
+
+	var marketing := VBoxContainer.new()
+	marketing.name = "Marketing"
+	tabs.add_child(marketing)
+	var t5 = hq._table(marketing, {"kind": "campaigns", "entity_id": pid}, [
+		{"key": "kind", "title": "Type", "width": 100, "capitalize": true},
+		{"key": "market_name", "title": "Market", "width": 110},
+		{"key": "started_at", "title": "Started", "fmt": "date", "width": 100, "expand": false},
+		{"key": "spent_minor", "title": "Spent", "fmt": "money_exact", "width": 120},
+		{"key": "awareness", "title": "Awareness", "fmt": "rating", "width": 80},
+		{"key": "status", "title": "Status", "width": 80, "capitalize": true},
+	], "started", false, 10)
+	t5.money_lookup = lookup
+
+
+# ---------------------------------------------------------------- commands
+
+func _submit(action: String, args: Dictionary, label: String, on_ok: Callable = Callable()) -> void:
+	var done := func(r: Dictionary) -> void:
+		if bool(r.get("ok", false)):
+			app.toast("%s: done." % label, CareerTheme.ICE_PASS)
+			if on_ok.is_valid():
+				on_ok.call(r)
+		else:
+			app.toast("%s: %s" % [label, r.get("error", "rejected")], CareerTheme.CORAL_ERR, 6.0)
+		if is_inside_tree():
+			refresh()
+	if not client.studio_command(action, args, done):
+		app.toast("The engine is busy.", CareerTheme.AMBER_WARN)
+
+
+# ------------------------------------------------------------------ dialogs
+
+func _build_dialogs() -> void:
+	# New project
+	_new_dialog = ConfirmationDialog.new()
+	_new_dialog.title = "New Project"
+	_new_dialog.ok_button_text = "Create"
+	_new_dialog.min_size = Vector2i(520, 300)
+	var form := GridContainer.new()
+	form.columns = 2
+	form.add_theme_constant_override("h_separation", 12)
+	form.add_theme_constant_override("v_separation", 10)
+	_new_dialog.add_child(form)
+	form.add_child(_label("Working title"))
+	_new_title = LineEdit.new()
+	_new_title.max_length = 80
+	_new_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	form.add_child(_new_title)
+	form.add_child(_label("Genre"))
+	_new_genre = OptionButton.new()
+	for g in _catalogue.get("genres", []):
+		_new_genre.add_item(String(g.get("name", "")))
+		_new_genre.set_item_metadata(_new_genre.item_count - 1, String(g.get("code", "")))
+	form.add_child(_new_genre)
+	form.add_child(_label("Budget"))
+	_new_tier = OptionButton.new()
+	for t in _catalogue.get("budget_tiers", []):
+		_new_tier.add_item("%s (~%s tickets' worth)" % [TIER_LABELS.get(String(t.get("key", "")), ""), _group(int(t.get("tickets_worth", 0)))])
+		_new_tier.set_item_metadata(_new_tier.item_count - 1, String(t.get("key", "")))
+	_new_tier.select(1)
+	form.add_child(_new_tier)
+	form.add_child(_label("Logline"))
+	_new_logline = LineEdit.new()
+	_new_logline.max_length = 200
+	_new_logline.placeholder_text = "Optional - one sentence"
+	form.add_child(_new_logline)
+	_new_dialog.confirmed.connect(_create_project)
+	add_child(_new_dialog)
+
+	# Casting
+	_cast_dialog = AcceptDialog.new()
+	_cast_dialog.title = "Casting"
+	_cast_dialog.ok_button_text = "Close"
+	_cast_dialog.min_size = Vector2i(900, 560)
+	var cast_box := VBoxContainer.new()
+	cast_box.add_theme_constant_override("separation", 8)
+	_cast_dialog.add_child(cast_box)
+	var cast_filters := HBoxContainer.new()
+	cast_box.add_child(cast_filters)
+	_cast_table = PagedTable.new()
+	_cast_table.money_lookup = hq._money_lookup
+	cast_box.add_child(_cast_table)
+	_cast_table.configure(client, {"kind": "people", "role": "actor"}, [
+		{"key": "name", "title": "Name", "sort": "name", "width": 200},
+		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
+		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100},
+		{"key": "credits", "title": "Credits", "fmt": "int", "sort": "credits", "width": 80},
+	], "popularity", false, 25)
+	hq._search(cast_filters, _cast_table)
+	_cast_table.row_selected.connect(_on_cast_pick)
+	_cast_info = CareerTheme.muted("Pick someone to see their asking fee.", 13)
+	cast_box.add_child(_cast_info)
+	var offer_row := HBoxContainer.new()
+	offer_row.add_theme_constant_override("separation", 10)
+	cast_box.add_child(offer_row)
+	offer_row.add_child(_label("Offer"))
+	_cast_pct = SpinBox.new()
+	_cast_pct.min_value = 50
+	_cast_pct.max_value = 300
+	_cast_pct.step = 5
+	_cast_pct.value = 100
+	_cast_pct.suffix = "% of asking"
+	_cast_pct.custom_minimum_size = Vector2(170, 0)
+	_cast_pct.value_changed.connect(func(_v: float) -> void: _update_cast_info())
+	offer_row.add_child(_cast_pct)
+	_cast_audition_btn = Button.new()
+	_cast_audition_btn.text = "Hold Audition"
+	_cast_audition_btn.tooltip_text = "Costs a little, but gives your own read on their fit for the part."
+	_cast_audition_btn.pressed.connect(_audition)
+	offer_row.add_child(_cast_audition_btn)
+	_cast_offer_btn = Button.new()
+	_cast_offer_btn.text = "Make Offer"
+	_cast_offer_btn.pressed.connect(_make_offer)
+	offer_row.add_child(_cast_offer_btn)
+	add_child(_cast_dialog)
+
+	# Pitches
+	_pitch_dialog = AcceptDialog.new()
+	_pitch_dialog.title = "Director Pitches"
+	_pitch_dialog.ok_button_text = "Close"
+	_pitch_dialog.min_size = Vector2i(900, 520)
+	var pitch_box := VBoxContainer.new()
+	pitch_box.add_theme_constant_override("separation", 8)
+	_pitch_dialog.add_child(pitch_box)
+	_pitch_table = PagedTable.new()
+	pitch_box.add_child(_pitch_table)
+	_pitch_table.configure(client, {"kind": "pitches", "role": "pending"}, [
+		{"key": "title", "title": "Title", "width": 180},
+		{"key": "genre_name", "title": "Genre", "width": 90},
+		{"key": "director_name", "title": "Director", "width": 160},
+		{"key": "budget_tier", "title": "Budget", "width": 80, "labels": TIER_LABELS},
+		{"key": "open_until", "title": "Answer by", "fmt": "date", "width": 100, "expand": false},
+	], "proposed", false, 25)
+	_pitch_table.row_selected.connect(_on_pitch_pick)
+	_pitch_info = RichTextLabel.new()
+	_pitch_info.bbcode_enabled = true
+	_pitch_info.custom_minimum_size = Vector2(0, 90)
+	pitch_box.add_child(_pitch_info)
+	var pitch_row := HBoxContainer.new()
+	pitch_row.add_theme_constant_override("separation", 10)
+	pitch_box.add_child(pitch_row)
+	_pitch_accept = Button.new()
+	_pitch_accept.text = "Develop It"
+	_pitch_accept.pressed.connect(func() -> void: _answer_pitch("accept_pitch", "Pitch accepted"))
+	pitch_row.add_child(_pitch_accept)
+	_pitch_decline = Button.new()
+	_pitch_decline.text = "Pass"
+	_pitch_decline.pressed.connect(func() -> void: _answer_pitch("decline_pitch", "Pitch declined"))
+	pitch_row.add_child(_pitch_decline)
+	add_child(_pitch_dialog)
+
+	# Campaign
+	_campaign_dialog = ConfirmationDialog.new()
+	_campaign_dialog.title = "Marketing Campaign"
+	_campaign_dialog.ok_button_text = "Start Campaign"
+	_campaign_dialog.min_size = Vector2i(460, 220)
+	var cform := GridContainer.new()
+	cform.columns = 2
+	cform.add_theme_constant_override("h_separation", 12)
+	cform.add_theme_constant_override("v_separation", 10)
+	_campaign_dialog.add_child(cform)
+	cform.add_child(_label("Weeks"))
+	_campaign_weeks = SpinBox.new()
+	_campaign_weeks.min_value = 1
+	_campaign_weeks.max_value = int(_catalogue.get("max_campaign_weeks", 12))
+	_campaign_weeks.value = 4
+	cform.add_child(_campaign_weeks)
+	cform.add_child(_label("Total budget (%s)" % String(_money.get("symbol", ""))))
+	_campaign_budget = SpinBox.new()
+	_campaign_budget.min_value = 1
+	_campaign_budget.max_value = 1000000000
+	_campaign_budget.step = 1
+	_campaign_budget.allow_greater = true
+	_campaign_budget.custom_minimum_size = Vector2(200, 0)
+	cform.add_child(_campaign_budget)
+	add_child(_campaign_dialog)
+
+
+func _label(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	return l
+
+
+static func _group(n: int) -> String:
+	return PagedTable._group(n)
+
+
+func _open_new_project() -> void:
+	_new_title.text = ""
+	_new_logline.text = ""
+	_new_dialog.popup_centered()
+	_new_title.grab_focus()
+
+
+func _create_project() -> void:
+	var title := _new_title.text.strip_edges()
+	if title == "":
+		app.toast("A project needs a working title.", CareerTheme.AMBER_WARN)
+		return
+	var args := {"title": title, "genre": String(_new_genre.get_item_metadata(_new_genre.selected)),
+		"budget_tier": String(_new_tier.get_item_metadata(_new_tier.selected)), "logline": _new_logline.text.strip_edges()}
+	_submit("create_project", args, "New project", func(r: Dictionary) -> void:
+		_selected_id = int(r.get("entity_id", 0))
+		hq.selected_project_id = _selected_id
+		_projects.refresh())
+
+
+func _open_cast(role_row: Dictionary, project_title: String) -> void:
+	_cast_role = role_row
+	_cast_person = {}
+	_cast_quote = 0
+	var kind := String(role_row.get("role_kind", ""))
+	_cast_dialog.title = "Casting - %s for %s" % [ROLE_LABELS.get(kind, kind), project_title]
+	_cast_table.set_filter("role", ROLE_PROFESSION.get(kind, "actor"))
+	_cast_pct.value = 100
+	_cast_audition_btn.visible = kind == "lead_actor" or kind == "supporting_actor"
+	_update_cast_info()
+	_cast_dialog.popup_centered()
+
+
+func _on_cast_pick(r: Dictionary) -> void:
+	_cast_person = r
+	var q: Dictionary = client.native.get_talent_quote(int(r.get("id", 0)), String(_cast_role.get("role_kind", "")))
+	_cast_quote = int(q.get("fee_minor", 0)) if bool(q.get("ok", false)) else 0
+	_update_cast_info()
+
+
+func _offer_amount() -> int:
+	return int(_cast_quote * int(_cast_pct.value) / 100)
+
+
+func _update_cast_info() -> void:
+	var ready := not _cast_person.is_empty() and _cast_quote > 0
+	_cast_offer_btn.disabled = not ready
+	_cast_audition_btn.disabled = _cast_person.is_empty()
+	if _cast_person.is_empty():
+		_cast_info.text = "Pick someone to see their asking fee. Popularity and past audience reception drive what they ask."
+	elif _cast_quote <= 0:
+		_cast_info.text = "%s: no quote available." % _cast_person.get("name", "")
+	else:
+		_cast_info.text = "%s asks %s. Your offer: %s. Offers below the asking fee may be turned down; replies arrive within days." % [
+			_cast_person.get("name", ""), money(_cast_quote), money(_offer_amount())]
+
+
+func _make_offer() -> void:
+	if _cast_person.is_empty():
+		return
+	var args := {"role_id": int(_cast_role.get("id", 0)), "person_id": int(_cast_person.get("id", 0)), "amount_minor": _offer_amount()}
+	_submit("make_offer", args, "Offer to %s" % _cast_person.get("name", ""), func(_r: Dictionary) -> void: _cast_dialog.hide())
+
+
+func _audition() -> void:
+	if _cast_person.is_empty():
+		return
+	var name := String(_cast_person.get("name", ""))
+	var args := {"role_id": int(_cast_role.get("id", 0)), "person_id": int(_cast_person.get("id", 0))}
+	_submit("audition", args, "Audition with %s" % name, func(r: Dictionary) -> void:
+		var detail = JSON.parse_string(String(r.get("detail_json", "{}")))
+		if detail is Dictionary and detail.has("estimate_low"):
+			_cast_info.text = "Audition: you rate %s %d - %d for this part. %s" % [name, int(detail.get("estimate_low", 0)) / 100,
+				int(detail.get("estimate_high", 0)) / 100, "Asking fee %s." % money(_cast_quote) if _cast_quote > 0 else ""])
+
+
+func _open_pitches() -> void:
+	_pitch_row = {}
+	_pitch_table.refresh()
+	_pitch_info.text = "[color=#B8BAD8]Directors bring you film ideas. Developing one makes it your project with the director attached.[/color]"
+	_pitch_accept.disabled = true
+	_pitch_decline.disabled = true
+	_pitch_dialog.popup_centered()
+
+
+func _on_pitch_pick(r: Dictionary) -> void:
+	_pitch_row = r
+	_pitch_accept.disabled = false
+	_pitch_decline.disabled = false
+	var pitch_logline := String(r.get("logline", "")).replace("[", "[lb]")
+	_pitch_info.text = "[b]%s[/b] - %s, %s budget\nDirector: %s%s\n\n%s" % [String(r.get("title", "")).replace("[", "[lb]"), r.get("genre_name", ""),
+		TIER_LABELS.get(String(r.get("budget_tier", "")), ""), r.get("director_name", ""),
+		" · writer: %s" % r.get("writer_name", "") if r.get("writer_name") != null else "", pitch_logline]
+
+
+func _answer_pitch(action: String, label: String) -> void:
+	if _pitch_row.is_empty():
+		return
+	_pitch_accept.disabled = true
+	_pitch_decline.disabled = true
+	_submit(action, {"pitch_id": int(_pitch_row.get("id", 0))}, label, func(r: Dictionary) -> void:
+		_pitch_table.refresh()
+		if action == "accept_pitch":
+			_selected_id = int(r.get("entity_id", 0))
+			hq.selected_project_id = _selected_id
+			_pitch_dialog.hide()
+			_projects.refresh())
+
+
+func _open_campaign(p: Dictionary) -> void:
+	var scale := int(_money.get("scale", 2))
+	var unit := 1
+	for _i in scale:
+		unit *= 10
+	_campaign_budget.value = maxi(1, int(p.get("budget_minor", 0)) / unit / 20)
+	var pid := int(p.get("id", 0))
+	for c in _campaign_dialog.confirmed.get_connections():
+		_campaign_dialog.confirmed.disconnect(c.callable)
+	_campaign_dialog.confirmed.connect(func() -> void:
+		var args := {"project_id": pid, "market_id": int(hq._home_market_id()), "weeks": int(_campaign_weeks.value),
+			"amount_minor": int(_campaign_budget.value) * unit}
+		_submit("start_campaign", args, "Campaign"))
+	_campaign_dialog.popup_centered()

@@ -5,7 +5,9 @@
 #include "sqlite3.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace greenlight::persistence::sqlite
@@ -54,9 +56,28 @@ namespace greenlight::persistence::sqlite
 
         static const char* sqlite_version() noexcept;
 
+        /**
+         * Prepared-statement cache for hot paths that run the same SQL many
+         * times. acquire_cached returns a reset statement for exclusive use, or
+         * nullptr when the SQL is already in use (the caller then prepares its
+         * own) or cannot be prepared (see last_error()). Every acquired
+         * statement must be handed back with release_cached. close() finalizes
+         * the cache before closing the database.
+         */
+        SqliteStatement* acquire_cached(const char* sql);
+        void release_cached(SqliteStatement* statement) noexcept;
+        std::size_t cached_statement_count() const noexcept { return cache_.size(); }
+
     private:
+        struct CachedStatement
+        {
+            SqliteStatement statement;
+            bool busy = false;
+        };
+
         sqlite3* db_ = nullptr;
         std::string last_error_;
+        std::unordered_map<std::string, std::unique_ptr<CachedStatement>> cache_;
     };
 }
 

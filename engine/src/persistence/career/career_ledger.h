@@ -1,0 +1,97 @@
+#ifndef GREENLIGHT_PERSISTENCE_CAREER_CAREER_LEDGER_H
+#define GREENLIGHT_PERSISTENCE_CAREER_CAREER_LEDGER_H
+
+#include "../sqlite/sqlite_connection.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace greenlight::persistence::career
+{
+    /**
+     * Double-entry ledger and cash commitments (TDD §15, DDD §11, ADR 0006 §2).
+     *
+     * Every function runs inside the caller's write transaction. A journal
+     * entry belongs to one company and one currency, is inserted as a draft,
+     * checked for balance with checked arithmetic and posted in the same
+     * transaction; posted entries are immutable (migration 002 triggers).
+     * A source key can be used once, so a retried payment cannot post twice.
+     */
+
+    inline constexpr const char* kAccountCash = "1000";
+    inline constexpr const char* kAccountEquity = "3000";
+    inline constexpr const char* kAccountTalentFees = "5100";
+    inline constexpr const char* kAccountProduction = "5200";
+    inline constexpr const char* kAccountMarketing = "5300";
+    inline constexpr const char* kAccountDevelopment = "5400";
+
+    /** Returns the account id, creating a known chart-of-accounts code on first use. */
+    bool ensure_account(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,
+                        const std::string& code, std::int64_t& out_id, std::string* error_message);
+
+    struct LedgerLine
+    {
+        std::string account_code;
+        std::int64_t debit_minor = 0;
+        std::int64_t credit_minor = 0;
+    };
+
+    struct LedgerPosting
+    {
+        std::int64_t company_id = 0;
+        std::string currency_code;
+        std::string source_key;     // unique business key
+        std::string business_group; // e.g. project:12
+        std::string memo;
+        std::int64_t at_minute = 0;
+        std::vector<LedgerLine> lines;
+    };
+
+    /** Validates, inserts, balance-checks and posts one entry. */
+    bool post_entry(sqlite::SqliteConnection& conn, const LedgerPosting& posting, std::int64_t* out_entry_id, std::string* error_message);
+
+    /** Posted balance (debits - credits) of one account code; 0 if the account does not exist yet. */
+    bool account_balance(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,
+                         const std::string& code, std::int64_t& out_minor, std::string* error_message);
+
+    bool cash_balance(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,
+                      std::int64_t& out_minor, std::string* error_message);
+
+    /** Sum of remaining amounts of open commitments. */
+    bool open_commitments(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,
+                          std::int64_t& out_minor, std::string* error_message);
+
+    /** Cash minus open commitments: what a new obligation may use. */
+    bool available_cash(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,
+                        std::int64_t& out_minor, std::string* error_message);
+
+    /**
+     * Pays an expense from cash (debit expense, credit cash). `from_commitment`
+     * draws the same amount from that open commitment first (reserved money);
+     * otherwise the payment must fit in available cash. Fails with
+     * "insufficient_funds:" prefix when cash cannot cover it.
+     */
+    bool pay_expense(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,
+                     const std::string& expense_code, std::int64_t amount_minor, const std::string& source_key,
+                     const std::string& business_group, const std::string& memo, std::int64_t at_minute,
+                     std::optional<std::int64_t> from_commitment, std::int64_t* out_entry_id, std::string* error_message);
+
+    /** Reserves cash. Fails with "insufficient_funds:" when available cash is too low. */
+    bool create_commitment(sqlite::SqliteConnection& conn, std::int64_t company_id, std::optional<std::int64_t> project_id,
+                           const std::string& source_key, const std::string& currency_code, std::int64_t amount_minor,
+                           std::int64_t at_minute, std::int64_t& out_id, std::string* error_message);
+
+    /** Closes an open commitment: settled (fully used) or released (remainder freed). */
+    bool close_commitment(sqlite::SqliteConnection& conn, std::int64_t commitment_id, bool settled, std::int64_t at_minute,
+                          std::string* error_message);
+
+    bool find_commitment(sqlite::SqliteConnection& conn, const std::string& source_key, std::optional<std::int64_t>& out_id,
+                         std::int64_t* out_remaining, std::string* error_message);
+
+    /** True when the message came from a funds check (so callers can map it to an error code). */
+    bool is_insufficient_funds(const std::string& error_message) noexcept;
+}
+
+#endif

@@ -29,7 +29,9 @@ namespace greenlight::persistence::career
 
     struct PageRequest
     {
-        std::string kind;           // markets, companies, people, movies, inbox, events, market_history, filmography, accounts
+        std::string kind;           // markets, companies, people, movies, inbox, events, market_history, filmography, accounts,
+                                    // T3: projects, industry_projects, project_roles, offers, contracts, tasks, spend, pitches,
+                                    // campaigns, scripts, auditions, incidents
         std::int64_t offset = 0;
         std::int32_t limit = 50;    // 1..500
         std::string sort;           // whitelisted per kind; empty = default

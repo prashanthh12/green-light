@@ -85,21 +85,19 @@ namespace greenlight::application::career
         return snapshot_;
     }
 
-    pc::QueryPage CareerRuntime::page(const pc::PageRequest& request)
+    bool CareerRuntime::ensure_reader_locked(std::string& error)
     {
         std::string uuid;
         {
             std::lock_guard<std::mutex> lock(snapshot_mutex_);
             uuid = published_uuid_;
         }
-        std::lock_guard<std::mutex> lock(reader_mutex_);
         if (uuid.empty())
         {
             reader_.close();
             reader_uuid_.clear();
-            pc::QueryPage none;
-            none.error = "No career is open.";
-            return none;
+            error = "No career is open.";
+            return false;
         }
         if (reader_uuid_ != uuid || !reader_.is_open())
         {
@@ -109,14 +107,52 @@ namespace greenlight::application::career
             if (!reader_.open(core::platform::utf8_from_path(db), false) || !reader_.execute("PRAGMA query_only=1;") ||
                 !reader_.execute("PRAGMA busy_timeout=2000;"))
             {
-                pc::QueryPage failed;
-                failed.error = "Unable to open read connection: " + reader_.last_error();
+                error = "Unable to open read connection: " + reader_.last_error();
                 reader_.close();
-                return failed;
+                return false;
             }
             reader_uuid_ = uuid;
         }
+        return true;
+    }
+
+    pc::QueryPage CareerRuntime::page(const pc::PageRequest& request)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        std::string error;
+        if (!ensure_reader_locked(error))
+        {
+            pc::QueryPage failed;
+            failed.error = error;
+            return failed;
+        }
         return pc::query_page(reader_, request);
+    }
+
+    bool CareerRuntime::talent_quote_for_player(std::int64_t person_id, const std::string& role_kind, std::int64_t& out_fee_minor,
+                                                std::string& error)
+    {
+        std::int64_t player = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (player <= 0)
+        {
+            error = "No player studio.";
+            return false;
+        }
+        // Read-only: the quote uses public popularity, track record and the current ticket price.
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = talent_quote(reader_, person_id, player, role_kind, out_fee_minor, &error);
+        reader_.execute("COMMIT;");
+        return ok;
     }
 
     bool CareerRuntime::run_on_worker(const std::function<void(CareerService&)>& fn)

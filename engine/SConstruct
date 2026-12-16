@@ -57,10 +57,13 @@ sources += [
     "src/application/career/career_world_builder.cpp",
     "src/application/career/career_calendar.cpp",
     "src/application/career/career_service.cpp",
+    "src/application/career/studio_operations.cpp",
+    "src/application/career/studio_ai.cpp",
     "src/application/career/career_runtime.cpp",
     "src/persistence/career/career_schema.cpp",
     "src/persistence/career/career_repository.cpp",
     "src/persistence/career/career_queries.cpp",
+    "src/persistence/career/career_ledger.cpp",
     "third_party/sqlite/sqlite3.c",
 ]
 

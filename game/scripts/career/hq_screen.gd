@@ -7,12 +7,19 @@ extends Control
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
+const ProductionsPage = preload("res://scripts/career/productions_page.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 const EVENT_LABELS := {
 	"market.monthly_review": "Monthly market review",
 	"world.year_start": "New year - industry outlook",
+	"industry.monthly_review": "Studios review their slates",
+	"talent.offer_response": "Talent replies to an offer",
+	"development.script_draft": "Script draft due",
+	"production.stage_end": "Production milestone",
+	"marketing.campaign_week": "Campaign week",
 }
+const STAGE_LABELS := ProductionsPage.STAGE_LABELS
 const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming"}
 
 var app = null
@@ -38,6 +45,9 @@ var _money_lookup: Dictionary = {}
 var _markets: Array = []
 var _last_revision: int = -1
 var _was_busy: bool = false
+
+var selected_project_id: int = 0
+var _productions = null
 
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
@@ -245,6 +255,7 @@ func show_page(idx: int) -> void:
 		c.queue_free()
 	_tables = []
 	_history_table = null
+	_productions = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
@@ -252,15 +263,25 @@ func show_page(idx: int) -> void:
 		0: _page_home(page)
 		1: _page_inbox(page)
 		2: _page_calendar(page)
-		3: _page_world(page)
-		4: _page_companies(page)
-		5: _page_talent(page)
-		6: _page_films(page)
-		7: _page_finances(page)
+		3: _page_productions(page)
+		4: _page_industry(page)
+		5: _page_world(page)
+		6: _page_companies(page)
+		7: _page_talent(page)
+		8: _page_films(page)
+		9: _page_finances(page)
 
 
 func current_page_name() -> String:
 	return PAGES[_page_idx]
+
+
+func show_page_named(page_name: String) -> void:
+	show_page(maxi(0, PAGES.find(page_name)))
+
+
+func _home_market_id() -> int:
+	return int(_summary().get("home_market_id", 0))
 
 
 func _refresh_page() -> void:
@@ -269,6 +290,8 @@ func _refresh_page() -> void:
 		return
 	for t in _tables:
 		t.refresh()
+	if _productions != null:
+		_productions.refresh()
 
 
 func _table(parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, page_size: int = 50):
@@ -342,7 +365,11 @@ func _page_home(page: VBoxContainer) -> void:
 		if r.get("read_at") == null:
 			l.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 		page.add_child(l)
-	page.add_child(CareerTheme.muted("Film production, hiring and releases are on the way. For now, explore the world your studio was born into and watch the markets evolve as time passes.", 13))
+	var slate: Dictionary = client.query({"kind": "projects", "role": "active", "limit": 1})
+	var pitches: Dictionary = client.query({"kind": "pitches", "role": "pending", "limit": 1})
+	page.add_child(CareerTheme.heading("Your slate", 18, CareerTheme.ICE_PASS))
+	page.add_child(CareerTheme.muted("%d film(s) in the works · %d director pitch(es) waiting. Develop, cast and shoot films under Productions; rival studios work through the same rules (Industry). Releases and box office arrive in the next milestone." % [
+		int(slate.get("total", 0)), int(pitches.get("total", 0))], 13))
 
 
 func _card(grid: GridContainer, title: String, value: String, note: String) -> void:
@@ -429,6 +456,30 @@ func _page_calendar(page: VBoxContainer) -> void:
 		{"key": "due_minute", "title": "When", "fmt": "datetime", "sort": "due", "width": 150, "expand": false},
 		{"key": "kind", "title": "Event", "labels": EVENT_LABELS, "width": 300},
 	], "due", true)
+
+
+func _page_productions(page: VBoxContainer) -> void:
+	_productions = ProductionsPage.new()
+	page.add_child(_productions)
+	_productions.setup(self, selected_project_id)
+
+
+func _page_industry(page: VBoxContainer) -> void:
+	page.add_child(CareerTheme.heading("Industry Slate", 24))
+	page.add_child(CareerTheme.muted("What the trade press knows: films rival studios have announced or put into production. Budgets and quality stay private.", 13))
+	var filters := _filters(page)
+	var table = _table(page, {"kind": "industry_projects"}, [
+		{"key": "title", "title": "Title", "sort": "title", "width": 190},
+		{"key": "studio_name", "title": "Studio", "sort": "studio", "width": 180},
+		{"key": "genre_name", "title": "Genre", "width": 90},
+		{"key": "stage", "title": "Stage", "sort": "stage", "width": 120, "labels": STAGE_LABELS},
+		{"key": "director", "title": "Director", "width": 150},
+		{"key": "lead_actor", "title": "Lead", "width": 150},
+		{"key": "greenlit_at", "title": "Greenlit", "fmt": "date", "sort": "greenlit", "width": 105, "expand": false},
+	], "greenlit", false)
+	_option(filters, [["All stages", ""], ["Development", "development"], ["Pre-production", "preproduction"], ["Shooting", "shooting"],
+		["Post-production", "postproduction"], ["Ready for release", "release_ready"]], func(v) -> void: table.set_filter("role", v))
+	_search(filters, table)
 
 
 func _page_world(page: VBoxContainer) -> void:
@@ -537,7 +588,7 @@ func _page_films(page: VBoxContainer) -> void:
 func _page_finances(page: VBoxContainer) -> void:
 	var sm := _summary()
 	page.add_child(CareerTheme.heading("Finances", 24))
-	page.add_child(CareerTheme.muted("Double-entry books in %s. Your opening capital is recorded as owner's equity; budgets, payroll and box-office income will post here once production begins." % sm.get("currency_code", ""), 13))
+	page.add_child(CareerTheme.muted("Double-entry books in %s. Opening capital is owner's equity; talent fees, production, marketing and development costs post here as they are paid. Box-office income arrives with releases (next milestone)." % sm.get("currency_code", ""), 13))
 	_table(page, {"kind": "accounts"}, [
 		{"key": "code", "title": "Account", "sort": "code", "width": 80, "expand": false},
 		{"key": "name", "title": "Name", "width": 200},

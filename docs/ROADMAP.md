@@ -160,25 +160,27 @@ OTT companies may exist as generated background entities before OTT gameplay is 
 
 ## 7. T3 — Autonomous studios, development and production
 
+**Status (2026-12-16):** implemented and verified on Windows x86_64 MSVC and on the Pixel 7 (Android 17, ARM64). Report: `docs/development/T3_STUDIOS_DEVELOPMENT_PRODUCTION.md`; decisions `docs/decisions/0006` (provisional rules) and `0007` (calendar transaction grouping). All T3 values are provisional.
+
 ### T3.1 Shared company decision engine and finance foundation
-- [ ] Define actor/company attributes, goals, budget constraints and decision cadence; approve only the rules needed for this slice.
-- [ ] Implement NPC proposals and project evaluation through the same validated commands used by the player. No permanent rival assignment.
-- [ ] Implement financial accounts, balanced journal entries, commitments, expenses and cash checks using integer minor units; currency conversion and rounding policy must be explicit.
-- [ ] Test NPC parity, insufficient funds, conflicting commitments and replay determinism.
+- [x] Define actor/company attributes, goals, budget constraints and decision cadence; approve only the rules needed for this slice. (Seeded NPC studio profiles — risk appetite, quality focus, two genres, slate target — and a monthly industry review; ADR 0006 §8, provisional.)
+- [x] Implement NPC proposals and project evaluation through the same validated commands used by the player. No permanent rival assignment. (One `apply_studio_action` path; NPCs read public information only; ST-004 parity, ST-014 pitches.)
+- [x] Implement financial accounts, balanced journal entries, commitments, expenses and cash checks using integer minor units; currency conversion and rounding policy must be explicit. (Expense accounts 5100–5400, unique source keys, available = cash − commitments; no FX in T3 — same-currency campaigns, ticket-price parity for fees; ADR 0006 §2.)
+- [x] Test NPC parity, insufficient funds, conflicting commitments and replay determinism. (ST-004, ST-006, ST-007, ST-008.)
 
 ### T3.2 Movie development and talent
-- [ ] Build proposal inbox, director narration, script revisions, roles and greenlight/reject actions.
-- [ ] Implement auditions, casting, talent offers and contracts, fee obligations and schedule reservations.
-- [ ] Approve an initial movie quality model: screenplay, direction, acting and technical components; separate quality from popularity and revenue. Version weights; use bounded uncertainty, not budget-guaranteed outcomes.
-- [ ] Implement project budget and progress UI, searchable people and company profiles, notifications.
+- [x] Build proposal inbox, director narration, script revisions, roles and greenlight/reject actions. (Director pitches with loglines via inbox and the Pitches dialog; drafts and up to 3 rewrites with reader estimates; ST-003, ST-014.)
+- [x] Implement auditions, casting, talent offers and contracts, fee obligations and schedule reservations. (Asking fees from public popularity and track record; 25/50/25 fee instalments; exclusive non-overlapping reservations; greenlight finds the earliest clash-free start within 120 days; ST-007, ST-017.)
+- [x] Approve an initial movie quality model: screenplay, direction, acting and technical components; separate quality from popularity and revenue. Version weights; use bounded uncertainty, not budget-guaranteed outcomes. (`t3-quality-1` 30/30/25/15, integer-only, saturating budget effect; ST-009 low-budget/high-quality 8780 vs high-budget/low-quality 2030. Provisional, not final approval.)
+- [x] Implement project budget and progress UI, searchable people and company profiles, notifications. (Productions and Industry pages, casting/new-project/pitch/campaign dialogs, T3 inbox notifications; GD-T3-001–GD-T3-008.)
 
 ### T3.3 Production and basic marketing
-- [ ] Implement pre-production, shooting and post-production task dependencies, staff scheduling, delays, expenses and completion.
-- [ ] Create movie/version/credit records and quality assessments after production; keep private assessments distinct from public information.
-- [ ] Add basic announcements, trailer/campaign actions, awareness, anticipation and associated costs. Store campaign history.
-- [ ] Test low-budget/high-quality and high-budget/low-quality fixtures, overlapping talent reservations and failed/cancelled production.
+- [x] Implement pre-production, shooting and post-production task dependencies, staff scheduling, delays, expenses and completion. (Dependent tasks, stage budgets, incidents that stretch reservations or become overtime, suspension instead of overspending; ST-010–ST-012.)
+- [x] Create movie/version/credit records and quality assessments after production; keep private assessments distinct from public information. (Movie, 2D version, credits, hidden quality components; owners see a screening estimate only; ST-015.)
+- [x] Add basic announcements, trailer/campaign actions, awareness, anticipation and associated costs. Store campaign history. (ST-013.)
+- [x] Test low-budget/high-quality and high-budget/low-quality fixtures, overlapping talent reservations and failed/cancelled production. (ST-009, ST-007, ST-010, ST-011, ST-017.)
 
-**Exit gate:** both player and NPC can independently develop and finish a movie, with valid contracts, no incompatible reservations, traceable expenses and persisted movie records. The NPC path cannot bypass player constraints.
+**Exit gate:** both player and NPC can independently develop and finish a movie, with valid contracts, no incompatible reservations, traceable expenses and persisted movie records. The NPC path cannot bypass player constraints. — **Met on Windows and Android.** Windows: `17/17` ST (ST-003 player film, ST-005 NPC studios finished 86 films in 2 MVP years), `27/27` CR with new goldens `2ccda6a566a7dea3` / `8836354a6e983cac`, T1 regressions `187/187`, Godot smoke `20/20`. Day-advance p95 14–17 ms and worst month 140–311 ms against 0.5 s / 5 s budgets (ST-016). Pixel 7: `17/17` ST and `27/27` CR in 4 runs each with identical goldens and the same NPC outcome, T1 regressions `187/187`, Godot smoke `20/20` on the debug APK; day p95 11–16 ms and worst month 109–140 ms against 1 s / 15 s. Known limitation: no revenue until T4.
 
 ## 8. T4 — Distribution, exhibition, CineBook and box office
 

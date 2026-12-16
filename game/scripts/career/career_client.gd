@@ -88,6 +88,13 @@ func mark_inbox_read(inbox_id: int, callback: Callable = Callable()) -> bool:
 	return _track(native.submit_mark_inbox_read(native.new_command_id("read"), inbox_id), callback)
 
 
+# T3 studio actions (create_project, make_offer, greenlight, ...): one validated
+# command path shared with NPC studios. Result carries entity_id and detail_json.
+func studio_command(action: String, args: Dictionary, callback: Callable) -> bool:
+	var rev: int = int(summary().get("revision", -1))
+	return _track(native.submit_studio_command(native.new_command_id("studio"), action, args, rev), callback)
+
+
 func export_career(destination: String, callback: Callable) -> bool:
 	return _track(native.submit_export(destination), callback)
 

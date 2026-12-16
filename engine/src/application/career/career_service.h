@@ -6,10 +6,12 @@
 #include "../../persistence/sqlite/sqlite_connection.h"
 #include "career_calendar.h"
 #include "career_world_builder.h"
+#include "studio_operations.h"
 
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -33,7 +35,8 @@ namespace greenlight::application::career
     {
         AdvanceTo = 0,
         ResolveDecision = 1,
-        MarkInboxRead = 2
+        MarkInboxRead = 2,
+        Studio = 3
     };
 
     const char* command_kind_name(CommandKind kind) noexcept;
@@ -48,6 +51,8 @@ namespace greenlight::application::career
         bool stop_on_inbox = false;          // AdvanceTo
         std::int64_t entity_id = 0;          // decision id / inbox id
         std::string option_key;              // ResolveDecision
+        StudioAction studio_action = StudioAction::CreateProject; // Studio
+        StudioArgs studio;                                        // Studio
     };
 
     struct CommandResult
@@ -60,6 +65,8 @@ namespace greenlight::application::career
         std::int64_t revision = 0;
         std::int64_t current_minute = 0;
         std::int64_t events_processed = 0;
+        std::int64_t entity_id = 0;      // Studio: the project, offer, campaign... the action created or changed
+        std::string detail_json = "{}";  // Studio: action-specific result
         std::string result_json;
     };
 
@@ -119,6 +126,16 @@ namespace greenlight::application::career
         persistence::career::QueryPage page(const persistence::career::PageRequest& request);
         bool fingerprint(std::uint64_t& out, std::string* error_message);
 
+        /**
+         * Applies a studio action for any company in its own transaction, without
+         * a command record. Used by tests to drive NPC studios through exactly the
+         * validation the player's commands get (NPC parity).
+         */
+        OpResult apply_studio_as(std::int64_t company_id, StudioAction action, const StudioArgs& args);
+
+        /** Test hook: runs `fn` with a studio context in its own transaction (rolled back unless it succeeds). */
+        OpResult with_studio_context(const std::string& rng_domain, const std::function<OpResult(StudioContext&)>& fn);
+
         /** Extension point: tests and later modules register event handlers here. */
         CareerCalendar& calendar() noexcept { return calendar_; }
         persistence::sqlite::SqliteConnection& writer() noexcept { return writer_; }
@@ -128,6 +145,10 @@ namespace greenlight::application::career
 
     private:
         bool open_reader(std::string* error_message);
+        /** Runs one studio action inside the caller's transaction. */
+        OpResult run_studio(std::int64_t actor, persistence::career::CareerState& state, StudioAction action, const StudioArgs& args);
+        OpResult run_in_context(persistence::career::CareerState& state, const std::string& rng_domain,
+                                const std::function<OpResult(StudioContext&)>& fn);
 
         std::filesystem::path root_;
         std::string open_uuid_;

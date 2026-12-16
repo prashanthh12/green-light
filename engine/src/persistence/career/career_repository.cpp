@@ -3,6 +3,7 @@
 #include "../../core/hash/fnv1a.h"
 #include "../../domain/career/career_types.h"
 #include "../sqlite/sqlite_statement.h"
+#include "sql_query.h"
 
 #include <cstdio>
 
@@ -393,32 +394,28 @@ namespace greenlight::persistence::career
 
     bool read_career_state(SqliteConnection& conn, CareerState& out, std::string* error_message)
     {
-        auto st = conn.prepare(
+        Sql st(conn,
             "SELECT uuid,display_name,seed,start_minute,current_minute,revision,next_sequence,player_company_id,"
             "reporting_currency,founder_name,world_preset FROM career WHERE id=1;");
-        bool has_row = false;
-        bool done = false;
-        if (!st.is_valid()) return fail(error_message, conn.last_error());
-        if (!st.step(has_row, done) || !has_row) return fail(error_message, "Career record not found.");
-        out.uuid = st.column_text(0);
-        out.display_name = st.column_text(1);
-        out.seed = static_cast<std::uint32_t>(st.column_int64(2));
-        out.start_minute = st.column_int64(3);
-        out.current_minute = st.column_int64(4);
-        out.revision = st.column_int64(5);
-        out.next_sequence = st.column_int64(6);
-        out.player_company_id = st.column_int64(7);
-        out.reporting_currency = st.column_text(8);
-        out.founder_name = st.column_text(9);
-        out.world_preset = st.column_text(10);
+        if (!st.next()) return st.ok() ? fail(error_message, "Career record not found.") : st.fail_into(error_message);
+        out.uuid = st.col_t(0);
+        out.display_name = st.col_t(1);
+        out.seed = static_cast<std::uint32_t>(st.col_i(2));
+        out.start_minute = st.col_i(3);
+        out.current_minute = st.col_i(4);
+        out.revision = st.col_i(5);
+        out.next_sequence = st.col_i(6);
+        out.player_company_id = st.col_i(7);
+        out.reporting_currency = st.col_t(8);
+        out.founder_name = st.col_t(9);
+        out.world_preset = st.col_t(10);
         return true;
     }
 
     bool write_career_progress(SqliteConnection& conn, const CareerState& s, std::string* error_message)
     {
-        auto st = conn.prepare("UPDATE career SET current_minute=?,revision=?,next_sequence=? WHERE id=1;");
-        if (!st.is_valid()) return fail(error_message, conn.last_error());
-        if (!Bind(st).i64(s.current_minute).i64(s.revision).i64(s.next_sequence).run(error_message)) return false;
+        Sql st(conn, "UPDATE career SET current_minute=?,revision=?,next_sequence=? WHERE id=1;");
+        if (!st.i(s.current_minute).i(s.revision).i(s.next_sequence).exec(error_message)) return false;
         if (changes(conn) != 1) return fail(error_message, "Career progress update affected no row.");
         return true;
     }
@@ -426,23 +423,19 @@ namespace greenlight::persistence::career
     bool next_pending_event(SqliteConnection& conn, std::optional<EventRow>& out, std::string* error_message)
     {
         out.reset();
-        auto st = conn.prepare(
+        Sql st(conn,
             "SELECT id,due_minute,priority,sequence,kind,subject_id,payload_version,payload_json FROM scheduled_event "
             "WHERE state='pending' ORDER BY due_minute,priority,sequence LIMIT 1;");
-        if (!st.is_valid()) return fail(error_message, conn.last_error());
-        bool has_row = false;
-        bool done = false;
-        if (!st.step(has_row, done)) return fail(error_message, st.last_error());
-        if (!has_row) return true;
+        if (!st.next()) return st.ok() ? true : st.fail_into(error_message);
         EventRow ev;
-        ev.id = st.column_int64(0);
-        ev.due_minute = st.column_int64(1);
-        ev.priority = static_cast<std::int32_t>(st.column_int64(2));
-        ev.sequence = st.column_int64(3);
-        ev.kind = st.column_text(4);
-        if (!st.column_is_null(5)) ev.subject_id = st.column_int64(5);
-        ev.payload_version = static_cast<std::int32_t>(st.column_int64(6));
-        ev.payload_json = st.column_text(7);
+        ev.id = st.col_i(0);
+        ev.due_minute = st.col_i(1);
+        ev.priority = static_cast<std::int32_t>(st.col_i(2));
+        ev.sequence = st.col_i(3);
+        ev.kind = st.col_t(4);
+        ev.subject_id = st.col_opt(5);
+        ev.payload_version = static_cast<std::int32_t>(st.col_i(6));
+        ev.payload_json = st.col_t(7);
         out = std::move(ev);
         return true;
     }
@@ -462,12 +455,11 @@ namespace greenlight::persistence::career
     {
         if (due_minute < not_before) return fail(error_message, "Cannot schedule an event in the past (" + kind + ").");
         if (kind.empty() || kind.size() > 64U) return fail(error_message, "Invalid event kind.");
-        auto st = conn.prepare(
+        Sql st(conn,
             "INSERT INTO scheduled_event(due_minute,priority,sequence,kind,subject_id,payload_version,payload_json,state) "
             "VALUES(?,?,?,?,?,1,?,'pending');");
-        if (!st.is_valid()) return fail(error_message, conn.last_error());
-        if (!Bind(st).i64(due_minute).i64(priority).i64(state.next_sequence).text(kind).opt(subject_id)
-                 .text(payload_json.empty() ? std::string("{}") : payload_json).run(error_message))
+        if (!st.i(due_minute).i(priority).i(state.next_sequence).t(kind).opt(subject_id)
+                 .t(payload_json.empty() ? std::string("{}") : payload_json).exec(error_message))
         {
             return false;
         }
@@ -478,9 +470,8 @@ namespace greenlight::persistence::career
 
     bool mark_event_processed(SqliteConnection& conn, std::int64_t event_id, std::int64_t at_minute, std::string* error_message)
     {
-        auto st = conn.prepare("UPDATE scheduled_event SET state='processed',processed_at=? WHERE id=? AND state='pending';");
-        if (!st.is_valid()) return fail(error_message, conn.last_error());
-        if (!Bind(st).i64(at_minute).i64(event_id).run(error_message)) return false;
+        Sql st(conn, "UPDATE scheduled_event SET state='processed',processed_at=? WHERE id=? AND state='pending';");
+        if (!st.i(at_minute).i(event_id).exec(error_message)) return false;
         if (changes(conn) != 1) return fail(error_message, "Event was not pending.");
         return true;
     }

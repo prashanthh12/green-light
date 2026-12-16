@@ -1,6 +1,8 @@
 #include "greenlight_career.h"
 
 #include "../application/career/career_world_builder.h"
+#include "../application/career/studio_rules.h"
+#include "../application/career/world_data_pack.h"
 #include "../core/calendar/civil_calendar.h"
 #include "../core/platform/utf8_path.h"
 
@@ -215,6 +217,11 @@ void GreenlightCareer::_bind_methods()
         &GreenlightCareer::submit_resolve_decision, DEFVAL(int64_t(-1)));
     ClassDB::bind_method(
         D_METHOD("submit_mark_inbox_read", "command_id", "inbox_item_id"), &GreenlightCareer::submit_mark_inbox_read);
+    ClassDB::bind_method(
+        D_METHOD("submit_studio_command", "command_id", "action", "args", "expected_revision"),
+        &GreenlightCareer::submit_studio_command, DEFVAL(int64_t(-1)));
+    ClassDB::bind_method(D_METHOD("get_talent_quote", "person_id", "role_kind"), &GreenlightCareer::get_talent_quote);
+    ClassDB::bind_method(D_METHOD("get_studio_catalogue"), &GreenlightCareer::get_studio_catalogue);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -421,6 +428,76 @@ int64_t GreenlightCareer::submit_mark_inbox_read(const String &command_id, int64
     return submit(std::move(job));
 }
 
+int64_t GreenlightCareer::submit_studio_command(const String &command_id, const String &action, const Dictionary &args,
+                                                int64_t expected_revision)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::Command;
+    job.command.command_id = to_std(command_id);
+    job.command.kind = ac::CommandKind::Studio;
+    job.command.expected_revision = expected_revision;
+    if (!ac::parse_studio_action(to_std(action), job.command.studio_action)) return 0;
+    ac::StudioArgs &a = job.command.studio;
+    a.project_id = int64_t(args.get("project_id", int64_t(0)));
+    a.role_id = int64_t(args.get("role_id", int64_t(0)));
+    a.person_id = int64_t(args.get("person_id", int64_t(0)));
+    a.pitch_id = int64_t(args.get("pitch_id", int64_t(0)));
+    a.offer_id = int64_t(args.get("offer_id", int64_t(0)));
+    a.market_id = int64_t(args.get("market_id", int64_t(0)));
+    a.amount_minor = int64_t(args.get("amount_minor", int64_t(0)));
+    a.weeks = int64_t(args.get("weeks", int64_t(0)));
+    a.title = to_std(String(args.get("title", "")));
+    a.genre = to_std(String(args.get("genre", "")));
+    a.budget_tier = to_std(String(args.get("budget_tier", "")));
+    a.logline = to_std(String(args.get("logline", "")));
+    return submit(std::move(job));
+}
+
+Dictionary GreenlightCareer::get_talent_quote(int64_t person_id, const String &role_kind)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    int64_t fee = 0;
+    std::string error;
+    const bool ok = runtime_->talent_quote_for_player(person_id, to_std(role_kind), fee, error);
+    d["ok"] = ok;
+    d["fee_minor"] = fee;
+    d["error"] = to_godot(error);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_studio_catalogue() const
+{
+    Dictionary d;
+    Array genres;
+    for (const ac::GenreInfo &g : ac::genre_catalogue())
+    {
+        Dictionary gd;
+        gd["code"] = String(g.code);
+        gd["name"] = String(g.name);
+        genres.push_back(gd);
+    }
+    d["genres"] = genres;
+    Array tiers;
+    for (ac::BudgetTier t : ac::kAllTiers)
+    {
+        Dictionary td;
+        td["key"] = String(ac::budget_tier_name(t));
+        td["tickets_worth"] = ac::tier_tickets(t);
+        tiers.push_back(td);
+    }
+    d["budget_tiers"] = tiers;
+    d["max_campaign_weeks"] = ac::kCampaignMaxWeeks;
+    // Budgets, fees, schedules and quality weights are provisional (ADR 0006).
+    d["provisional"] = true;
+    return d;
+}
+
 int64_t GreenlightCareer::submit_export(const String &destination_path)
 {
     ac::CareerJob job;
@@ -469,6 +546,8 @@ Array GreenlightCareer::poll_completed_jobs(int32_t max_count)
             d["current_minute"] = r.command.current_minute;
             d["current_date"] = to_godot(cal::format_minute(r.command.current_minute));
             d["events_processed"] = r.command.events_processed;
+            d["entity_id"] = r.command.entity_id;
+            d["detail_json"] = to_godot(r.command.detail_json);
         }
         out.push_back(d);
     }

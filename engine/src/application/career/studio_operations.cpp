@@ -1,0 +1,2176 @@
+#include "studio_operations.h"
+
+#include "../../core/calendar/civil_calendar.h"
+#include "../../core/hash/fnv1a.h"
+#include "../../persistence/career/career_ledger.h"
+#include "../../persistence/career/sql_query.h"
+#include "world_data_pack.h"
+
+#include <algorithm>
+#include <iterator>
+#include <tuple>
+#include <vector>
+
+namespace greenlight::application::career
+{
+    namespace pc = persistence::career;
+    using persistence::sqlite::SqliteConnection;
+    using pc::Sql;
+    using namespace studio_detail;
+
+    namespace
+    {
+        namespace cal = core::calendar;
+
+        constexpr std::size_t kFundsPrefix = sizeof("insufficient_funds: ") - 1U;
+
+        bool fail(std::string* error_message, std::string msg)
+        {
+            if (error_message != nullptr) *error_message = std::move(msg);
+            return false;
+        }
+
+        OpResult from_error(const std::string& why)
+        {
+            if (pc::is_insufficient_funds(why)) return OpResult::error("insufficient_funds", why.substr(kFundsPrefix));
+            return OpResult::error("failed", why);
+        }
+
+        std::string js(const std::string& s) { return "\"" + pc::json_escape(s) + "\""; }
+        std::string group_of(std::int64_t project_id) { return "project:" + std::to_string(project_id); }
+        std::string num(std::int64_t v) { return std::to_string(v); }
+
+        bool payload_flag(const std::string& payload, const char* key)
+        {
+            return payload.find(std::string("\"") + key + "\":1") != std::string::npos;
+        }
+
+        std::string trim(const std::string& s)
+        {
+            const auto b = s.find_first_not_of(" \t\r\n");
+            if (b == std::string::npos) return std::string();
+            const auto e = s.find_last_not_of(" \t\r\n");
+            return s.substr(b, e - b + 1);
+        }
+
+        bool has_control_chars(const std::string& s)
+        {
+            for (unsigned char ch : s)
+            {
+                if (ch < 0x20U || ch == 0x7FU) return true;
+            }
+            return false;
+        }
+
+        const char* stage_for_task(const std::string& kind)
+        {
+            if (kind == "preproduction") return "preproduction";
+            if (kind == "shooting") return "shooting";
+            return "postproduction";
+        }
+
+        const char* stage_label(const std::string& kind)
+        {
+            if (kind == "preproduction") return "Pre-production";
+            if (kind == "shooting") return "Shooting";
+            return "Post-production";
+        }
+
+        /** Rolls back everything an operation wrote when it fails. Nested use is fine. */
+        class Savepoint
+        {
+        public:
+            explicit Savepoint(SqliteConnection& c) : c_(c) { ok_ = c_.execute("SAVEPOINT studio_op;"); }
+            Savepoint(const Savepoint&) = delete;
+            Savepoint& operator=(const Savepoint&) = delete;
+            ~Savepoint()
+            {
+                if (ok_ && !released_)
+                {
+                    c_.execute("ROLLBACK TO studio_op;");
+                    c_.execute("RELEASE studio_op;");
+                }
+            }
+            bool ok() const noexcept { return ok_; }
+            bool release()
+            {
+                released_ = c_.execute("RELEASE studio_op;");
+                return released_;
+            }
+
+        private:
+            SqliteConnection& c_;
+            bool ok_ = false;
+            bool released_ = false;
+        };
+
+        bool person_attr(SqliteConnection& conn, std::int64_t person_id, const char* key, std::int64_t& out, std::string* e)
+        {
+            out = 5000;
+            Sql q(conn, "SELECT value FROM person_attribute WHERE person_id=? AND attribute_key=? ORDER BY at_minute DESC LIMIT 1;");
+            q.i(person_id).t(key);
+            if (q.next()) out = q.col_i(0);
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool person_name(SqliteConnection& conn, std::int64_t person_id, std::string& out, std::string* e)
+        {
+            Sql q(conn, "SELECT name FROM person WHERE id=?;");
+            q.i(person_id);
+            if (q.next())
+            {
+                out = q.col_t(0);
+                return true;
+            }
+            return q.ok() ? fail(e, "Person not found.") : q.fail_into(e);
+        }
+
+        struct ContractRow
+        {
+            std::int64_t id = 0;
+            std::int64_t person_id = 0;
+            std::int64_t role_id = 0;
+            std::string role_kind;
+            std::int64_t billing = 0;
+            std::int64_t fee = 0;
+        };
+
+        bool active_contracts(SqliteConnection& conn, std::int64_t project_id, std::vector<ContractRow>& out, std::string* e)
+        {
+            out.clear();
+            Sql q(conn,
+                "SELECT c.id,c.person_id,c.project_role_id,r.role_kind,r.billing_order,c.fee_minor FROM talent_contract c "
+                "JOIN project_role r ON r.id=c.project_role_id WHERE c.project_id=? AND c.status='active' ORDER BY r.id;");
+            q.i(project_id);
+            while (q.next())
+            {
+                out.push_back({q.col_i(0), q.col_i(1), q.col_i(2), q.col_t(3), q.col_i(4), q.col_i(5)});
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        std::string contract_commitment_key(std::int64_t contract_id) { return "contract:" + num(contract_id); }
+        std::string budget_commitment_key(std::int64_t project_id) { return "budget:" + num(project_id); }
+
+        bool close_commitment_by_key(SqliteConnection& conn, const std::string& key, std::int64_t now, std::string* e)
+        {
+            std::optional<std::int64_t> id;
+            std::int64_t remaining = 0;
+            if (!pc::find_commitment(conn, key, id, &remaining, e)) return false;
+            if (!id.has_value()) return true;
+            return pc::close_commitment(conn, *id, remaining == 0, now, e);
+        }
+
+        /** Pays one due fee instalment from its contract's commitment. */
+        bool pay_obligation(StudioContext& ctx, std::int64_t obligation_id, const std::string& title, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            Sql q(conn,
+                "SELECT o.company_id,o.project_id,o.contract_id,o.milestone,o.amount_minor,o.currency_code,o.status,p.name "
+                "FROM payment_obligation o JOIN talent_contract c ON c.id=o.contract_id JOIN person p ON p.id=c.person_id WHERE o.id=?;");
+            q.i(obligation_id);
+            if (!q.next()) return q.ok() ? fail(e, "Payment obligation not found.") : q.fail_into(e);
+            const std::int64_t company = q.col_i(0);
+            const std::int64_t project = q.col_i(1);
+            const std::int64_t contract = q.col_i(2);
+            const std::string milestone = q.col_t(3);
+            const std::int64_t amount = q.col_i(4);
+            const std::string currency = q.col_t(5);
+            const std::string status = q.col_t(6);
+            const std::string who = q.col_t(7);
+            if (status != "due") return true;
+
+            std::optional<std::int64_t> commitment;
+            if (!pc::find_commitment(conn, contract_commitment_key(contract), commitment, nullptr, e)) return false;
+            std::int64_t entry = 0;
+            if (!pc::pay_expense(conn, company, currency, pc::kAccountTalentFees, amount,
+                                 "fee:" + num(contract) + ":" + milestone, group_of(project),
+                                 "Fee (" + milestone + "): " + who + " - " + title, ctx.now(), commitment, &entry, e))
+            {
+                return false;
+            }
+            Sql upd(conn, "UPDATE payment_obligation SET status='paid',settled_at=?,journal_entry_id=? WHERE id=?;");
+            upd.i(ctx.now()).i(entry).i(obligation_id);
+            return upd.exec(e);
+        }
+
+        bool pay_project_obligations(StudioContext& ctx, std::int64_t project_id, const char* milestone, const std::string& title,
+                                     std::string* e)
+        {
+            std::vector<std::int64_t> ids;
+            {
+                Sql q(ctx.conn(), milestone == nullptr
+                    ? "SELECT id FROM payment_obligation WHERE project_id=? AND status='due' ORDER BY id;"
+                    : "SELECT id FROM payment_obligation WHERE project_id=? AND status='due' AND milestone=? ORDER BY id;");
+                q.i(project_id);
+                if (milestone != nullptr) q.t(milestone);
+                while (q.next()) ids.push_back(q.col_i(0));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            for (std::int64_t id : ids)
+            {
+                if (!pay_obligation(ctx, id, title, e)) return false;
+            }
+            return true;
+        }
+
+        struct TaskRow
+        {
+            std::int64_t id = 0;
+            std::int64_t project_id = 0;
+            std::string kind;
+            std::string state;
+            std::int64_t planned_start = 0;
+            std::int64_t planned_end = 0;
+            std::int64_t budget = 0;
+            std::int64_t spent = 0;
+            std::int64_t delay_days = 0;
+        };
+
+        bool load_task(SqliteConnection& conn, std::int64_t id, TaskRow& out, std::string* e)
+        {
+            out = TaskRow{};
+            Sql q(conn,
+                "SELECT id,project_id,kind,state,planned_start,planned_end,budget_minor,spent_minor,delay_days "
+                "FROM production_task WHERE id=?;");
+            q.i(id);
+            if (q.next())
+            {
+                out = {q.col_i(0), q.col_i(1), q.col_t(2), q.col_t(3), q.col_i(4), q.col_i(5), q.col_i(6), q.col_i(7), q.col_i(8)};
+                return true;
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool load_task_by_kind(SqliteConnection& conn, std::int64_t project_id, const char* kind, TaskRow& out, std::string* e)
+        {
+            std::int64_t id = 0;
+            Sql q(conn, "SELECT id FROM production_task WHERE project_id=? AND kind=?;");
+            q.i(project_id).t(kind);
+            if (q.next()) id = q.col_i(0);
+            if (!q.ok()) return q.fail_into(e);
+            out = TaskRow{};
+            return id == 0 ? true : load_task(conn, id, out, e);
+        }
+
+        OpResult require_studio(StudioContext& ctx, std::int64_t actor, CompanyInfo& c)
+        {
+            std::string e;
+            if (!load_company(ctx.conn(), actor, c, &e)) return from_error(e);
+            if (c.id == 0) return OpResult::error("not_found", "Company not found.");
+            if (!c.is_studio || !c.active) return OpResult::error("not_owner", "Only an active studio can do this.");
+            return OpResult::success(actor);
+        }
+
+        OpResult load_owned(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, CompanyInfo& c, ProjectInfo& p)
+        {
+            OpResult r = require_studio(ctx, actor, c);
+            if (!r.ok) return r;
+            std::string e;
+            if (!load_project(ctx.conn(), project_id, p, &e)) return from_error(e);
+            if (p.id == 0) return OpResult::error("not_found", "Project not found.");
+            if (p.company_id != actor) return OpResult::error("not_owner", "This project belongs to another studio.");
+            return OpResult::success(project_id);
+        }
+
+        bool latest_audience(SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, std::int64_t& awareness,
+                             std::int64_t& anticipation, std::string* e)
+        {
+            awareness = 0;
+            anticipation = 0;
+            Sql q(conn, "SELECT awareness,anticipation FROM audience_snapshot WHERE project_id=? AND market_id=? ORDER BY id DESC LIMIT 1;");
+            q.i(project_id).i(market_id);
+            if (q.next())
+            {
+                awareness = q.col_i(0);
+                anticipation = q.col_i(1);
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool insert_snapshot(SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, std::int64_t at,
+                             std::int64_t awareness, std::int64_t anticipation, std::optional<std::int64_t> campaign_id,
+                             const char* source, std::string* e)
+        {
+            Sql ins(conn,
+                "INSERT INTO audience_snapshot(project_id,market_id,at_minute,awareness,anticipation,campaign_id,source) VALUES(?,?,?,?,?,?,?);");
+            ins.i(project_id).i(market_id).i(at).i(clamp_i64(awareness, 0, 10000)).i(clamp_i64(anticipation, 0, 10000))
+                .opt(campaign_id).t(source);
+            return ins.exec(e);
+        }
+
+        /** Band [read - half, read + half] around a noisy reading of `truth`, clamped to the scale. */
+        void estimate_band(core::random::RandomEngine& rng, std::int64_t truth, std::int64_t read_noise, std::int64_t half,
+                           std::int64_t& low, std::int64_t& high)
+        {
+            const std::int64_t noise = uniform_i64(rng, -read_noise, read_noise);
+            const std::int64_t read = clamp_i64(truth + noise, 0, 10000);
+            low = clamp_i64(read - half, 0, 10000);
+            high = clamp_i64(read + half, 0, 10000);
+        }
+    }
+
+    // =====================================================================
+    // Context
+    // =====================================================================
+
+    StudioContext StudioContext::for_event(EventContext& ectx)
+    {
+        EventContext* ev = &ectx;
+        return StudioContext(
+            ectx.conn(), ectx.state(), ectx.rng(), ectx.event().due_minute,
+            [ev](std::int64_t due, std::int32_t priority, const std::string& kind, std::optional<std::int64_t> subject,
+                 const std::string& payload, std::string* e) { return ev->schedule(due, priority, kind, subject, payload, e); },
+            [ev](std::int64_t company, const std::string& kind, const std::string& title, const std::string& body,
+                 const std::string& payload, std::string* e) { return ev->notify(company, kind, title, body, payload, {}, false, e); });
+    }
+
+    // =====================================================================
+    // Shared helpers
+    // =====================================================================
+
+    namespace studio_detail
+    {
+        bool load_company(SqliteConnection& conn, std::int64_t id, CompanyInfo& out, std::string* e)
+        {
+            out = CompanyInfo{};
+            Sql q(conn,
+                "SELECT c.name,c.operating_currency,c.home_market_id,c.reputation,c.is_player,c.status,"
+                "EXISTS(SELECT 1 FROM company_role r WHERE r.company_id=c.id AND r.role='studio') FROM company c WHERE c.id=?;");
+            q.i(id);
+            if (q.next())
+            {
+                out.id = id;
+                out.name = q.col_t(0);
+                out.currency = q.col_t(1);
+                out.home_market_id = q.col_i(2);
+                out.reputation = q.col_i(3);
+                out.is_player = q.col_i(4) != 0;
+                out.active = q.col_t(5) == "active";
+                out.is_studio = q.col_i(6) != 0;
+                return true;
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool load_project(SqliteConnection& conn, std::int64_t id, ProjectInfo& out, std::string* e)
+        {
+            out = ProjectInfo{};
+            Sql q(conn,
+                "SELECT p.lead_company_id,p.working_title,p.genre_code,p.language_code,p.stage,p.currency_code,p.created_at,"
+                "l.budget_tier,l.production_budget_minor,l.planned_preproduction_at,l.preproduction_days,l.shooting_days,"
+                "l.postproduction_days,l.greenlit_at,l.suspended_task_id,l.revisions_requested,l.draft_due,l.incidents,"
+                "l.contingency_minor,l.announced_at,l.trailer_at "
+                "FROM project p JOIN project_plan l ON l.project_id=p.id WHERE p.id=?;");
+            q.i(id);
+            if (q.next())
+            {
+                out.id = id;
+                out.company_id = q.col_i(0);
+                out.title = q.col_t(1);
+                out.genre = q.col_t(2);
+                out.language = q.col_t(3);
+                out.stage = q.col_t(4);
+                out.currency = q.col_t(5);
+                out.created_at = q.col_i(6);
+                out.budget_tier = q.col_t(7);
+                out.production_budget = q.col_i(8);
+                out.planned_pre = q.col_i(9);
+                out.pre_days = q.col_i(10);
+                out.shoot_days = q.col_i(11);
+                out.post_days = q.col_i(12);
+                out.greenlit_at = q.col_opt(13);
+                out.suspended_task = q.col_opt(14);
+                out.revisions = q.col_i(15);
+                out.draft_due = q.col_i(16) != 0;
+                out.incidents = q.col_i(17);
+                out.contingency = q.col_i(18);
+                out.announced_at = q.col_opt(19);
+                out.trailer_at = q.col_opt(20);
+                return true;
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool person_popularity(SqliteConnection& conn, std::int64_t person_id, std::int64_t market_id, std::int64_t& out)
+        {
+            out = 0;
+            Sql q(conn, "SELECT rating FROM person_popularity WHERE person_id=? AND market_id=? ORDER BY at_minute DESC LIMIT 1;");
+            q.i(person_id).i(market_id);
+            if (q.next()) out = q.col_i(0);
+            return q.ok();
+        }
+
+        bool exclusive_conflict(SqliteConnection& conn, std::int64_t person_id, std::int64_t start, std::int64_t end,
+                                std::optional<std::int64_t> ignore_project, bool& out_conflict, std::string* e)
+        {
+            Sql q(conn,
+                "SELECT 1 FROM resource_reservation WHERE person_id=? AND state='active' AND exclusive=1 "
+                "AND starts_at<? AND ends_at>? AND project_id<>? LIMIT 1;");
+            q.i(person_id).i(end).i(start).i(ignore_project.value_or(-1));
+            out_conflict = q.next();
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        std::int64_t plan_anchor(const ProjectInfo& p, std::int64_t now)
+        {
+            if (p.greenlit_at.has_value()) return p.planned_pre;
+            return std::max(p.planned_pre, now + days(7));
+        }
+
+        void role_window(const ProjectInfo& p, const std::string& role_kind, std::int64_t anchor, std::int64_t now,
+                         std::int64_t& start, std::int64_t& end)
+        {
+            const std::int64_t pre = days(p.pre_days);
+            const std::int64_t shoot = days(p.shoot_days);
+            const std::int64_t post = days(p.post_days);
+            if (role_kind == "director")
+            {
+                start = anchor;
+                end = anchor + pre + shoot + post;
+            }
+            else if (role_kind == "writer")
+            {
+                start = now;
+                end = std::max(anchor, now + days(60));
+            }
+            else
+            {
+                start = anchor + pre - days(kCastLeadInDays);
+                end = anchor + pre + shoot + days(kCastBufferDays);
+            }
+        }
+
+        bool role_is_exclusive(const std::string& role_kind) { return role_kind != "writer"; }
+
+        std::int64_t track_from(std::int64_t credits, std::int64_t audience_score_sum)
+        {
+            // Released credits' audience scores (0-100), shrunk toward an unknown-newcomer prior of 40.
+            return clamp_i64((audience_score_sum * 100 + 4000 * 2) / (credits + 2), 0, 10000);
+        }
+
+        std::int64_t asking_tickets(const std::string& role_kind, std::int64_t popularity, std::int64_t track_record)
+        {
+            if (role_kind == "director") return kDirectorFeeBase + kDirectorFeePerPopularity * popularity;
+            if (role_kind == "writer") return kWriterFeeBase + kWriterFeePerPopularity10 * popularity / 10;
+            const std::int64_t lead = kLeadFeeBase + kLeadFeePerPopularity * popularity + track_record;
+            return role_kind == "supporting_actor" ? lead * kSupportingFeePct / 100 : lead;
+        }
+
+        std::string role_profession(const std::string& role_kind)
+        {
+            if (role_kind == "director") return "director";
+            if (role_kind == "writer") return "writer";
+            return "actor";
+        }
+
+        std::string make_logline(core::random::RandomEngine& rng, const std::string& genre_name)
+        {
+            static const char* kWho[] = {"A retired stunt pilot", "Two estranged sisters", "A small-town reporter", "An exiled chef",
+                                         "A rookie detective", "A travelling band", "A widowed inventor", "A reluctant heir",
+                                         "A night-shift nurse", "A disgraced coach"};
+            static const char* kWhat[] = {"uncovers a secret that", "takes on a rival who", "chases a dream that",
+                                          "inherits a house that", "joins a race that", "makes a promise that"};
+            static const char* kEnd[] = {"could change everything.", "nobody else believes in.", "tests every loyalty.",
+                                         "turns their quiet life upside down.", "comes with a price.", "leads all the way home."};
+            const std::string who = kWho[uniform_index(rng, std::size(kWho))];
+            const std::string what = kWhat[uniform_index(rng, std::size(kWhat))];
+            const std::string end = kEnd[uniform_index(rng, std::size(kEnd))];
+            return genre_name + ": " + who + " " + what + " " + end;
+        }
+
+        bool count_active_projects(SqliteConnection& conn, std::int64_t company_id, std::int64_t& out, std::string* e)
+        {
+            Sql q(conn,
+                "SELECT count(*) FROM project WHERE lead_company_id=? AND origin='career' "
+                "AND stage IN('development','preproduction','shooting','postproduction','suspended');");
+            q.i(company_id);
+            return q.one(out, e);
+        }
+
+        bool latest_script_estimate(SqliteConnection& conn, std::int64_t project_id,
+                                    std::optional<std::pair<std::int64_t, std::int64_t>>& out, std::string* e)
+        {
+            out.reset();
+            Sql q(conn, "SELECT estimate_low,estimate_high FROM script_revision WHERE project_id=? ORDER BY revision_no DESC LIMIT 1;");
+            q.i(project_id);
+            if (q.next()) out = std::make_pair(q.col_i(0), q.col_i(1));
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool role_is_filled(SqliteConnection& conn, std::int64_t role_id, bool& out, std::string* e)
+        {
+            Sql q(conn, "SELECT 1 FROM talent_contract WHERE project_role_id=? AND status<>'terminated' LIMIT 1;");
+            q.i(role_id);
+            out = q.next();
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool role_has_pending_offer(SqliteConnection& conn, std::int64_t role_id, bool& out, std::string* e)
+        {
+            Sql q(conn, "SELECT 1 FROM talent_offer WHERE project_role_id=? AND status='pending' LIMIT 1;");
+            q.i(role_id);
+            out = q.next();
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool person_on_project(SqliteConnection& conn, std::int64_t person_id, std::int64_t project_id, bool& out, std::string* e)
+        {
+            Sql q(conn,
+                "SELECT 1 FROM talent_contract WHERE person_id=? AND project_id=? AND status<>'terminated' "
+                "UNION ALL SELECT 1 FROM talent_offer o JOIN project_role r ON r.id=o.project_role_id "
+                "WHERE o.person_id=? AND r.project_id=? AND o.status='pending' LIMIT 1;");
+            q.i(person_id).i(project_id).i(person_id).i(project_id);
+            out = q.next();
+            return q.ok() ? true : q.fail_into(e);
+        }
+    }
+
+    bool tickets_worth(SqliteConnection& conn, std::int64_t company_id, std::int64_t tickets, std::int64_t& out_minor, std::string* e)
+    {
+        Sql q(conn,
+            "SELECT s.avg_ticket_price_minor FROM company c JOIN market_snapshot s ON s.market_id=c.home_market_id "
+            "WHERE c.id=? ORDER BY s.at_minute DESC LIMIT 1;");
+        q.i(company_id);
+        std::int64_t price = 0;
+        if (!q.one(price, e)) return false;
+        out_minor = tickets * price;
+        return true;
+    }
+
+    bool public_track_record(SqliteConnection& conn, std::int64_t person_id, std::int64_t& out, std::string* e)
+    {
+        // Public: released credits and their audience scores, shrunk toward an unknown-newcomer prior.
+        Sql q(conn,
+            "SELECT count(*),COALESCE(sum(h.audience_score),0) FROM movie_credit mc "
+            "JOIN historical_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=?;");
+        q.i(person_id);
+        if (!q.next()) return q.ok() ? fail(e, "Track record query returned no row.") : q.fail_into(e);
+        out = track_from(q.col_i(0), q.col_i(1));
+        return true;
+    }
+
+    bool talent_quote(SqliteConnection& conn, std::int64_t person_id, std::int64_t company_id, const std::string& role_kind,
+                      std::int64_t& out_fee_minor, std::string* e)
+    {
+        CompanyInfo c;
+        if (!load_company(conn, company_id, c, e)) return false;
+        if (c.id == 0) return fail(e, "Company not found.");
+        std::int64_t pop = 0;
+        if (!person_popularity(conn, person_id, c.home_market_id, pop)) return fail(e, conn.last_error());
+        std::int64_t record = 0;
+        if (role_kind == "lead_actor" || role_kind == "supporting_actor")
+        {
+            if (!public_track_record(conn, person_id, record, e)) return false;
+        }
+        return tickets_worth(conn, company_id, asking_tickets(role_kind, pop, record), out_fee_minor, e);
+    }
+
+    // =====================================================================
+    // Development
+    // =====================================================================
+
+    namespace
+    {
+        OpResult create_project_impl(StudioContext& ctx, std::int64_t actor, const std::string& raw_title, const std::string& genre_code,
+                                     const std::string& tier_name, const std::string& raw_logline, const char* origin_kind)
+        {
+            SqliteConnection& conn = ctx.conn();
+            CompanyInfo c;
+            OpResult r = require_studio(ctx, actor, c);
+            if (!r.ok) return r;
+            std::string e;
+
+            const std::string title = trim(raw_title);
+            if (title.empty() || title.size() > 80U || has_control_chars(title))
+            {
+                return OpResult::error("invalid_command", "A title needs 1-80 characters.");
+            }
+            std::string genre_name;
+            {
+                Sql q(conn, "SELECT name FROM genre WHERE code=?;");
+                q.t(genre_code);
+                if (q.next()) genre_name = q.col_t(0);
+                if (!q.ok()) return from_error(q.error());
+            }
+            if (genre_name.empty()) return OpResult::error("invalid_command", "Unknown genre.");
+            BudgetTier tier = BudgetTier::Mid;
+            if (!parse_budget_tier(tier_name, tier)) return OpResult::error("invalid_command", "Unknown budget tier.");
+            std::string logline = trim(raw_logline);
+            if (logline.size() > 240U || has_control_chars(logline))
+            {
+                return OpResult::error("invalid_command", "A logline is at most 240 characters.");
+            }
+
+            std::int64_t active = 0;
+            if (!count_active_projects(conn, actor, active, &e)) return from_error(e);
+            if (active >= kMaxActiveProjects)
+            {
+                return OpResult::error("invalid_command", "A studio can run at most " + num(kMaxActiveProjects) + " active projects.");
+            }
+
+            if (logline.empty()) logline = make_logline(ctx.rng(), genre_name);
+            std::int64_t budget = 0;
+            if (!tickets_worth(conn, actor, tier_tickets(tier), budget, &e)) return from_error(e);
+            std::string language;
+            {
+                Sql q(conn, "SELECT language_code FROM market WHERE id=?;");
+                q.i(c.home_market_id);
+                if (q.next()) language = q.col_t(0);
+                if (!q.ok() || language.empty()) return from_error(q.ok() ? "Home market not found." : q.error());
+            }
+
+            const std::int64_t ti = tier_index(tier);
+            std::int64_t pre = kPreDaysLo + (kPreDaysHi - kPreDaysLo) * ti / 4;
+            const std::int64_t j1 = uniform_i64(ctx.rng(), -kStageJitterDays, kStageJitterDays);
+            pre = std::max<std::int64_t>(7, pre + j1);
+            std::int64_t shoot = kShootDaysLo + (kShootDaysHi - kShootDaysLo) * ti / 4;
+            const std::int64_t j2 = uniform_i64(ctx.rng(), -kStageJitterDays, kStageJitterDays);
+            shoot = std::max<std::int64_t>(7, shoot + j2);
+            std::int64_t post = kPostDaysLo + (kPostDaysHi - kPostDaysLo) * ti / 4;
+            const std::int64_t j3 = uniform_i64(ctx.rng(), -kStageJitterDays, kStageJitterDays);
+            post = std::max<std::int64_t>(7, post + j3);
+
+            Sql ins(conn,
+                "INSERT INTO project(lead_company_id,working_title,genre_code,language_code,created_at,stage,budget_minor,currency_code,origin) "
+                "VALUES(?,?,?,?,?,'development',?,?,'career');");
+            ins.i(actor).t(title).t(genre_code).t(language).i(ctx.now()).i(budget).t(c.currency);
+            if (!ins.exec(&e)) return from_error(e);
+            const std::int64_t project_id = pc::last_insert_id(conn);
+
+            Sql plan(conn,
+                "INSERT INTO project_plan(project_id,origin_kind,logline,budget_tier,production_budget_minor,planned_preproduction_at,"
+                "preproduction_days,shooting_days,postproduction_days) VALUES(?,?,?,?,?,?,?,?,?);");
+            plan.i(project_id).t(origin_kind).t(logline).t(budget_tier_name(tier)).i(budget)
+                .i(ctx.now() + days(kPlannedDevelopmentDays)).i(pre).i(shoot).i(post);
+            if (!plan.exec(&e)) return from_error(e);
+
+            struct RoleSpec
+            {
+                const char* kind;
+                std::int64_t billing;
+                std::int64_t required;
+            };
+            constexpr RoleSpec roles[] = {{"director", 1, 1}, {"writer", 1, 1}, {"lead_actor", 1, 1},
+                                          {"lead_actor", 2, 0}, {"supporting_actor", 1, 0}, {"supporting_actor", 2, 0}};
+            for (const RoleSpec& rs : roles)
+            {
+                Sql role(conn, "INSERT INTO project_role(project_id,role_kind,billing_order,required) VALUES(?,?,?,?);");
+                role.i(project_id).t(rs.kind).i(rs.billing).i(rs.required);
+                if (!role.exec(&e)) return from_error(e);
+            }
+            return OpResult::success(project_id, "{\"project_id\":" + num(project_id) + ",\"budget_minor\":" + num(budget) + "}");
+        }
+    }
+
+    OpResult op_create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
+                               const std::string& budget_tier, const std::string& logline)
+    {
+        return create_project_impl(ctx, actor, title, genre_code, budget_tier, logline, "studio_concept");
+    }
+
+    OpResult op_make_offer(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id, std::int64_t fee_minor)
+    {
+        SqliteConnection& conn = ctx.conn();
+        std::string e;
+        std::int64_t project_id = 0;
+        std::string role_kind;
+        {
+            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=?;");
+            q.i(role_id);
+            if (q.next())
+            {
+                project_id = q.col_i(0);
+                role_kind = q.col_t(1);
+            }
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (project_id == 0) return OpResult::error("not_found", "Role not found.");
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage != "development") return OpResult::error("invalid_stage", "Casting happens during development.");
+
+        bool flag = false;
+        if (!role_is_filled(conn, role_id, flag, &e)) return from_error(e);
+        if (flag) return OpResult::error("invalid_stage", "This role is already filled.");
+        if (!role_has_pending_offer(conn, role_id, flag, &e)) return from_error(e);
+        if (flag) return OpResult::error("invalid_command", "An offer for this role is already waiting for an answer.");
+
+        std::string name;
+        {
+            Sql q(conn,
+                "SELECT p.name FROM person p WHERE p.id=? AND p.status='active' "
+                "AND EXISTS(SELECT 1 FROM person_profession f WHERE f.person_id=p.id AND f.profession=?);");
+            q.i(person_id).t(role_profession(role_kind));
+            if (q.next()) name = q.col_t(0);
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (name.empty()) return OpResult::error("invalid_command", "This person is not an active " + role_profession(role_kind) + ".");
+        if (!person_on_project(conn, person_id, project_id, flag, &e)) return from_error(e);
+        if (flag) return OpResult::error("invalid_command", name + " is already attached to this project.");
+        if (fee_minor < kMinFeeMinor || fee_minor > 10'000'000'000'000LL)
+        {
+            return OpResult::error("invalid_command", "The fee is outside the allowed range.");
+        }
+
+        std::int64_t start = 0;
+        std::int64_t end = 0;
+        role_window(p, role_kind, plan_anchor(p, ctx.now()), ctx.now(), start, end);
+        if (role_is_exclusive(role_kind))
+        {
+            bool conflict = false;
+            if (!exclusive_conflict(conn, person_id, start, end, p.id, conflict, &e)) return from_error(e);
+            if (conflict) return OpResult::error("schedule_conflict", name + " is committed to another production for those dates.");
+        }
+        std::int64_t available = 0;
+        if (!pc::available_cash(conn, actor, c.currency, available, &e)) return from_error(e);
+        if (fee_minor > available) return OpResult::error("insufficient_funds", "The studio cannot cover this fee.");
+
+        Sql ins(conn,
+            "INSERT INTO talent_offer(project_role_id,person_id,company_id,fee_minor,currency_code,window_start,window_end,status,created_at) "
+            "VALUES(?,?,?,?,?,?,?,'pending',?);");
+        ins.i(role_id).i(person_id).i(actor).i(fee_minor).t(c.currency).i(start).i(end).i(ctx.now());
+        if (!ins.exec(&e)) return from_error(e);
+        const std::int64_t offer_id = pc::last_insert_id(conn);
+        const std::int64_t wait = uniform_i64(ctx.rng(), kOfferResponseDaysLo, kOfferResponseDaysHi);
+        if (!ctx.schedule(ctx.now() + days(wait), kPriorityOfferResponse, kEventOfferResponse, offer_id, "{}", &e)) return from_error(e);
+        return OpResult::success(offer_id, "{\"offer_id\":" + num(offer_id) + ",\"answer_in_days\":" + num(wait) + "}");
+    }
+
+    OpResult op_withdraw_offer(StudioContext& ctx, std::int64_t actor, std::int64_t offer_id)
+    {
+        CompanyInfo c;
+        OpResult r = require_studio(ctx, actor, c);
+        if (!r.ok) return r;
+        std::int64_t owner = 0;
+        std::string status;
+        {
+            Sql q(ctx.conn(), "SELECT company_id,status FROM talent_offer WHERE id=?;");
+            q.i(offer_id);
+            if (q.next())
+            {
+                owner = q.col_i(0);
+                status = q.col_t(1);
+            }
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (owner == 0) return OpResult::error("not_found", "Offer not found.");
+        if (owner != actor) return OpResult::error("not_owner", "This offer belongs to another studio.");
+        if (status != "pending") return OpResult::error("invalid_stage", "This offer was already answered.");
+        Sql upd(ctx.conn(), "UPDATE talent_offer SET status='withdrawn',responded_at=?,response_reason='withdrawn' WHERE id=?;");
+        upd.i(ctx.now()).i(offer_id);
+        std::string e;
+        if (!upd.exec(&e)) return from_error(e);
+        return OpResult::success(offer_id);
+    }
+
+    namespace
+    {
+        bool sign_contract(StudioContext& ctx, std::int64_t offer_id, std::int64_t role_id, const std::string& role_kind,
+                           std::int64_t person_id, const CompanyInfo& c, const ProjectInfo& p, std::int64_t fee,
+                           std::int64_t start, std::int64_t end, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            Sql ins(conn,
+                "INSERT INTO talent_contract(offer_id,project_id,project_role_id,person_id,company_id,fee_minor,currency_code,signed_at,status,terms_version) "
+                "VALUES(?,?,?,?,?,?,?,?,'active',?);");
+            ins.i(offer_id).i(p.id).i(role_id).i(person_id).i(c.id).i(fee).t(c.currency).i(ctx.now()).t(kTalentMarketVersion);
+            if (!ins.exec(e)) return false;
+            const std::int64_t contract_id = pc::last_insert_id(conn);
+            std::int64_t commitment = 0;
+            if (!pc::create_commitment(conn, c.id, p.id, contract_commitment_key(contract_id), c.currency, fee, ctx.now(), commitment, e))
+            {
+                return false;
+            }
+            Sql res(conn,
+                "INSERT INTO resource_reservation(person_id,project_id,contract_id,starts_at,ends_at,exclusive,state) VALUES(?,?,?,?,?,?,'active');");
+            res.i(person_id).i(p.id).i(contract_id).i(start).i(end).i(role_is_exclusive(role_kind) ? 1 : 0);
+            if (!res.exec(e)) return false;
+
+            const std::int64_t signing = fee * kInstalmentSigningPct / 100;
+            const std::int64_t shooting = fee * kInstalmentShootingPct / 100;
+            const std::int64_t completion = fee - signing - shooting;
+            const std::pair<const char*, std::int64_t> parts[] = {{"signing", signing}, {"shooting_start", shooting}, {"completion", completion}};
+            std::int64_t signing_obligation = 0;
+            for (const auto& part : parts)
+            {
+                Sql ob(conn,
+                    "INSERT INTO payment_obligation(company_id,project_id,contract_id,milestone,amount_minor,currency_code,status) "
+                    "VALUES(?,?,?,?,?,?,'due');");
+                ob.i(c.id).i(p.id).i(contract_id).t(part.first).i(part.second).t(c.currency);
+                if (!ob.exec(e)) return false;
+                if (signing_obligation == 0) signing_obligation = pc::last_insert_id(conn);
+            }
+            if (!pay_obligation(ctx, signing_obligation, p.title, e)) return false;
+
+            // A writer's signing starts the first draft.
+            if (role_kind == "writer" && !p.draft_due)
+            {
+                std::int64_t drafts = 0;
+                Sql q(conn, "SELECT count(*) FROM script_revision WHERE project_id=?;");
+                q.i(p.id);
+                if (!q.one(drafts, e)) return false;
+                if (drafts == 0)
+                {
+                    const std::int64_t wait = uniform_i64(ctx.rng(), kDraftDaysLo, kDraftDaysHi);
+                    Sql upd(conn, "UPDATE project_plan SET draft_due=1 WHERE project_id=?;");
+                    upd.i(p.id);
+                    if (!upd.exec(e)) return false;
+                    if (!ctx.schedule(ctx.now() + days(wait), kPriorityScriptDraft, kEventScriptDraft, p.id, "{}", e)) return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    bool handle_offer_response(EventContext& ectx, std::string* error_message)
+    {
+        StudioContext ctx = StudioContext::for_event(ectx);
+        SqliteConnection& conn = ctx.conn();
+        if (!ectx.event().subject_id.has_value()) return true;
+        const std::int64_t offer_id = *ectx.event().subject_id;
+
+        std::int64_t role_id = 0, person_id = 0, company_id = 0, fee = 0;
+        std::string status;
+        {
+            Sql q(conn, "SELECT project_role_id,person_id,company_id,fee_minor,status FROM talent_offer WHERE id=?;");
+            q.i(offer_id);
+            if (q.next())
+            {
+                role_id = q.col_i(0);
+                person_id = q.col_i(1);
+                company_id = q.col_i(2);
+                fee = q.col_i(3);
+                status = q.col_t(4);
+            }
+            if (!q.ok()) return q.fail_into(error_message);
+        }
+        if (status != "pending") return true; // withdrawn or already answered
+
+        std::int64_t project_id = 0;
+        std::string role_kind;
+        {
+            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=?;");
+            q.i(role_id);
+            if (q.next())
+            {
+                project_id = q.col_i(0);
+                role_kind = q.col_t(1);
+            }
+            if (!q.ok()) return q.fail_into(error_message);
+        }
+        CompanyInfo c;
+        ProjectInfo p;
+        if (!load_company(conn, company_id, c, error_message) || !load_project(conn, project_id, p, error_message)) return false;
+        std::string name;
+        if (!person_name(conn, person_id, name, error_message)) return false;
+
+        std::string reason;
+        bool filled = false;
+        if (!role_is_filled(conn, role_id, filled, error_message)) return false;
+        if (p.stage != "development" || filled || !c.active) reason = "project_unavailable";
+
+        std::int64_t start = 0, end = 0;
+        role_window(p, role_kind, plan_anchor(p, ctx.now()), ctx.now(), start, end);
+        if (reason.empty() && role_is_exclusive(role_kind))
+        {
+            bool conflict = false;
+            if (!exclusive_conflict(conn, person_id, start, end, p.id, conflict, error_message)) return false;
+            if (conflict) reason = "schedule_conflict";
+        }
+        if (reason.empty())
+        {
+            std::int64_t asking = 0, ambition = 0;
+            if (!talent_quote(conn, person_id, company_id, role_kind, asking, error_message)) return false;
+            if (!person_attr(conn, person_id, "ambition", ambition, error_message)) return false;
+            const std::int64_t ratio_bp = std::min(kOfferRatioCapBp, fee * 10000 / std::max<std::int64_t>(1, asking));
+            const std::int64_t noise = uniform_i64(ctx.rng(), -kOfferNoise, kOfferNoise);
+            const std::int64_t score = (ratio_bp - 10000) + (c.reputation - 5000) / 5 + kOfferWillingness - (ambition - 5000) / 10 + noise;
+            if (score < 0) reason = "terms";
+        }
+        if (reason.empty())
+        {
+            std::int64_t available = 0;
+            if (!pc::available_cash(conn, company_id, c.currency, available, error_message)) return false;
+            if (fee > available) reason = "insufficient_funds";
+        }
+
+        const bool accepted = reason.empty();
+        Sql upd(conn, "UPDATE talent_offer SET status=?,responded_at=?,response_reason=? WHERE id=?;");
+        upd.t(accepted ? "accepted" : "declined").i(ctx.now());
+        if (accepted) upd.n(); else upd.t(reason);
+        upd.i(offer_id);
+        if (!upd.exec(error_message)) return false;
+        if (accepted && !sign_contract(ctx, offer_id, role_id, role_kind, person_id, c, p, fee, start, end, error_message)) return false;
+
+        const char* why = reason == "schedule_conflict" ? "is committed to another production for those dates"
+                        : reason == "terms" ? "turned down the terms"
+                        : reason == "insufficient_funds" ? "could not be paid: the studio lacks uncommitted cash"
+                        : "is no longer needed";
+        const std::string title = accepted ? name + " signed for " + p.title : name + " declined " + p.title;
+        const std::string body = accepted ? name + " accepted the offer and signed the contract. The first instalment was paid."
+                                          : name + " " + why + ".";
+        return ctx.notify_player(company_id, accepted ? "offer_accepted" : "offer_declined", title, body,
+                                 "{\"offer_id\":" + num(offer_id) + ",\"project_id\":" + num(p.id) + "}", error_message);
+    }
+
+    bool handle_script_draft(EventContext& ectx, std::string* error_message)
+    {
+        StudioContext ctx = StudioContext::for_event(ectx);
+        SqliteConnection& conn = ctx.conn();
+        if (!ectx.event().subject_id.has_value()) return true;
+        ProjectInfo p;
+        if (!load_project(conn, *ectx.event().subject_id, p, error_message)) return false;
+        if (p.id == 0 || !p.draft_due) return true;
+        Sql clear(conn, "UPDATE project_plan SET draft_due=0 WHERE project_id=?;");
+        clear.i(p.id);
+        if (!clear.exec(error_message)) return false;
+        if (p.stage == "cancelled") return true;
+
+        std::int64_t writer = 0;
+        {
+            Sql q(conn,
+                "SELECT c.person_id FROM talent_contract c JOIN project_role r ON r.id=c.project_role_id "
+                "WHERE c.project_id=? AND r.role_kind='writer' AND c.status<>'terminated' LIMIT 1;");
+            q.i(p.id);
+            if (q.next()) writer = q.col_i(0);
+            if (!q.ok()) return q.fail_into(error_message);
+        }
+        if (writer == 0) return true;
+        std::int64_t craft = 0;
+        if (!person_attr(conn, writer, "craft", craft, error_message)) return false;
+
+        std::int64_t revision_no = 1;
+        std::optional<std::int64_t> previous;
+        {
+            Sql q(conn, "SELECT revision_no,hidden_quality FROM script_revision WHERE project_id=? ORDER BY revision_no DESC LIMIT 1;");
+            q.i(p.id);
+            if (q.next())
+            {
+                revision_no = q.col_i(0) + 1;
+                previous = q.col_i(1);
+            }
+            if (!q.ok()) return q.fail_into(error_message);
+        }
+        std::int64_t quality = 0;
+        if (!previous.has_value())
+        {
+            const std::int64_t noise = uniform_i64(ctx.rng(), -kDraftNoise, kDraftNoise);
+            quality = clamp_i64(craft + noise, 0, 10000);
+        }
+        else
+        {
+            const std::int64_t noise = uniform_i64(ctx.rng(), kRevisionNoiseLo, kRevisionNoiseHi);
+            quality = clamp_i64(*previous + (craft - *previous) / 3 + noise, 0, 10000);
+        }
+        std::int64_t low = 0, high = 0;
+        estimate_band(ctx.rng(), quality, kEstimateReadNoise, kEstimateHalfWidth, low, high);
+        Sql ins(conn,
+            "INSERT INTO script_revision(project_id,revision_no,writer_person_id,delivered_at,hidden_quality,estimate_low,estimate_high) "
+            "VALUES(?,?,?,?,?,?,?);");
+        ins.i(p.id).i(revision_no).i(writer).i(ctx.now()).i(quality).i(low).i(high);
+        if (!ins.exec(error_message)) return false;
+        return ctx.notify_player(p.company_id, "script_delivered",
+            (revision_no == 1 ? "First draft of " : "Revised draft of ") + p.title,
+            "Draft " + num(revision_no) + " is in. Script readers estimate it at " + num(low / 100) + "-" + num(high / 100) + " out of 100.",
+            "{\"project_id\":" + num(p.id) + ",\"revision\":" + num(revision_no) + "}", error_message);
+    }
+
+    OpResult op_request_revision(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
+    {
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage != "development") return OpResult::error("invalid_stage", "Scripts are revised during development.");
+        if (p.draft_due) return OpResult::error("invalid_stage", "A draft is already being written.");
+        if (p.revisions >= kMaxRevisions) return OpResult::error("invalid_command", "This script has had its maximum revisions.");
+        std::string e;
+        std::optional<std::pair<std::int64_t, std::int64_t>> estimate;
+        if (!latest_script_estimate(ctx.conn(), p.id, estimate, &e)) return from_error(e);
+        if (!estimate.has_value()) return OpResult::error("invalid_stage", "There is no draft to revise yet.");
+        std::int64_t writer_fee = 0;
+        {
+            Sql q(ctx.conn(),
+                "SELECT c.fee_minor FROM talent_contract c JOIN project_role r ON r.id=c.project_role_id "
+                "WHERE c.project_id=? AND r.role_kind='writer' AND c.status='active' LIMIT 1;");
+            q.i(p.id);
+            if (q.next()) writer_fee = q.col_i(0);
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (writer_fee == 0) return OpResult::error("invalid_stage", "The project has no writer under contract.");
+        const std::int64_t cost = std::max<std::int64_t>(1, writer_fee * kRevisionFeePct / 100);
+        const std::int64_t n = p.revisions + 1;
+        if (!pc::pay_expense(ctx.conn(), actor, c.currency, pc::kAccountDevelopment, cost, "revision:" + num(p.id) + ":" + num(n),
+                             group_of(p.id), "Script revision " + num(n) + ": " + p.title, ctx.now(), std::nullopt, nullptr, &e))
+        {
+            return from_error(e);
+        }
+        Sql upd(ctx.conn(), "UPDATE project_plan SET revisions_requested=revisions_requested+1,draft_due=1 WHERE project_id=?;");
+        upd.i(p.id);
+        if (!upd.exec(&e)) return from_error(e);
+        const std::int64_t wait = uniform_i64(ctx.rng(), kRevisionDaysLo, kRevisionDaysHi);
+        if (!ctx.schedule(ctx.now() + days(wait), kPriorityScriptDraft, kEventScriptDraft, p.id, "{}", &e)) return from_error(e);
+        return OpResult::success(p.id, "{\"cost_minor\":" + num(cost) + ",\"due_in_days\":" + num(wait) + "}");
+    }
+
+    OpResult op_audition(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id)
+    {
+        SqliteConnection& conn = ctx.conn();
+        std::int64_t project_id = 0;
+        std::string role_kind;
+        {
+            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=?;");
+            q.i(role_id);
+            if (q.next())
+            {
+                project_id = q.col_i(0);
+                role_kind = q.col_t(1);
+            }
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (project_id == 0) return OpResult::error("not_found", "Role not found.");
+        if (role_kind != "lead_actor" && role_kind != "supporting_actor") return OpResult::error("invalid_command", "Only acting roles hold auditions.");
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage != "development") return OpResult::error("invalid_stage", "Auditions happen during development.");
+        std::string name;
+        {
+            Sql q(conn,
+                "SELECT p.name FROM person p WHERE p.id=? AND p.status='active' "
+                "AND EXISTS(SELECT 1 FROM person_profession f WHERE f.person_id=p.id AND f.profession='actor');");
+            q.i(person_id);
+            if (q.next()) name = q.col_t(0);
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (name.empty()) return OpResult::error("invalid_command", "This person is not an active actor.");
+        {
+            Sql q(conn, "SELECT 1 FROM audition WHERE project_role_id=? AND person_id=?;");
+            q.i(role_id).i(person_id);
+            if (q.next()) return OpResult::error("invalid_command", name + " already auditioned for this role.");
+            if (!q.ok()) return from_error(q.error());
+        }
+        std::string e;
+        std::int64_t cost = 0;
+        if (!tickets_worth(conn, actor, kAuditionTickets, cost, &e)) return from_error(e);
+        std::int64_t entry = 0;
+        if (!pc::pay_expense(conn, actor, c.currency, pc::kAccountDevelopment, cost, "audition:" + num(role_id) + ":" + num(person_id),
+                             group_of(p.id), "Audition: " + name + " - " + p.title, ctx.now(), std::nullopt, &entry, &e))
+        {
+            return from_error(e);
+        }
+        std::int64_t craft = 0, presence = 0;
+        if (!person_attr(conn, person_id, "craft", craft, &e) || !person_attr(conn, person_id, "screen_presence", presence, &e))
+        {
+            return from_error(e);
+        }
+        const std::int64_t suitability = (craft * 60 + presence * 40) / 100;
+        std::int64_t low = 0, high = 0;
+        estimate_band(ctx.rng(), suitability, kAuditionReadNoise, kAuditionHalfWidth, low, high);
+        Sql ins(conn,
+            "INSERT INTO audition(project_role_id,person_id,company_id,held_at,estimate_low,estimate_high,cost_minor,journal_entry_id) "
+            "VALUES(?,?,?,?,?,?,?,?);");
+        ins.i(role_id).i(person_id).i(actor).i(ctx.now()).i(low).i(high).i(cost).i(entry);
+        if (!ins.exec(&e)) return from_error(e);
+        const std::int64_t id = pc::last_insert_id(conn);
+        return OpResult::success(id, "{\"estimate_low\":" + num(low) + ",\"estimate_high\":" + num(high) + ",\"cost_minor\":" + num(cost) + "}");
+    }
+
+    // =====================================================================
+    // Greenlight and production
+    // =====================================================================
+
+    OpResult op_greenlight(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
+    {
+        SqliteConnection& conn = ctx.conn();
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage != "development") return OpResult::error("invalid_stage", "Only a project in development can be greenlit.");
+        if (p.draft_due) return OpResult::error("invalid_stage", "Wait for the script draft that is being written.");
+        std::string e;
+        std::optional<std::pair<std::int64_t, std::int64_t>> estimate;
+        if (!latest_script_estimate(conn, p.id, estimate, &e)) return from_error(e);
+        if (!estimate.has_value()) return OpResult::error("invalid_stage", "A greenlight needs a delivered script.");
+
+        std::vector<ContractRow> contracts;
+        if (!active_contracts(conn, p.id, contracts, &e)) return from_error(e);
+        bool has_director = false, has_writer = false, has_lead = false;
+        for (const ContractRow& k : contracts)
+        {
+            has_director = has_director || k.role_kind == "director";
+            has_writer = has_writer || k.role_kind == "writer";
+            has_lead = has_lead || (k.role_kind == "lead_actor" && k.billing == 1);
+        }
+        if (!has_director || !has_writer || !has_lead)
+        {
+            return OpResult::error("invalid_stage", "A greenlight needs a signed director, writer and lead actor.");
+        }
+
+        // Re-plan the signed team around one production start ("anchor"): today if everyone is free, otherwise
+        // the earliest date within kGreenlightMaxWaitDays when no exclusive reservation clashes. Pre-production
+        // begins today either way; a later anchor only lengthens it.
+        const std::int64_t now = ctx.now();
+        struct Move
+        {
+            std::int64_t contract;
+            std::int64_t start;
+            std::int64_t end;
+            bool release;
+        };
+        auto plan_at = [&](std::int64_t anchor, std::vector<Move>& out, std::int64_t& blocker) -> bool
+        {
+            ProjectInfo planned = p;
+            planned.planned_pre = anchor;
+            planned.greenlit_at = now;
+            out.clear();
+            blocker = 0;
+            for (const ContractRow& k : contracts)
+            {
+                if (!role_is_exclusive(k.role_kind))
+                {
+                    out.push_back({k.id, 0, 0, true});
+                    continue;
+                }
+                std::int64_t start = 0, end = 0;
+                role_window(planned, k.role_kind, anchor, now, start, end);
+                bool conflict = false;
+                if (!exclusive_conflict(conn, k.person_id, start, end, p.id, conflict, &e)) return false;
+                if (conflict && blocker == 0) blocker = k.person_id;
+                out.push_back({k.id, start, end, false});
+            }
+            return true;
+        };
+        std::vector<std::int64_t> anchors{now};
+        for (const ContractRow& k : contracts)
+        {
+            if (!role_is_exclusive(k.role_kind)) continue;
+            std::int64_t start0 = 0, end0 = 0;
+            role_window(p, k.role_kind, 0, 0, start0, end0); // window offset relative to the anchor
+            Sql busy(conn,
+                "SELECT ends_at FROM resource_reservation WHERE person_id=? AND state='active' AND exclusive=1 "
+                "AND project_id<>? AND ends_at>? ORDER BY ends_at;");
+            busy.i(k.person_id).i(p.id).i(now);
+            while (busy.next()) anchors.push_back(std::max(now, busy.col_i(0) - start0));
+            if (!busy.ok()) return from_error(busy.error());
+        }
+        std::sort(anchors.begin(), anchors.end());
+        anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
+
+        std::vector<Move> moves;
+        std::int64_t anchor = -1;
+        std::int64_t first_blocker = 0;
+        for (std::int64_t candidate : anchors)
+        {
+            if (candidate > now + days(kGreenlightMaxWaitDays)) break;
+            std::int64_t blocker = 0;
+            if (!plan_at(candidate, moves, blocker)) return from_error(e);
+            if (blocker == 0)
+            {
+                anchor = candidate;
+                break;
+            }
+            if (first_blocker == 0) first_blocker = blocker;
+        }
+        if (anchor < 0)
+        {
+            std::string name;
+            person_name(conn, first_blocker, name, nullptr);
+            return OpResult::error("schedule_conflict",
+                                   name + " is committed to another production for longer than a greenlight can wait (" +
+                                       num(kGreenlightMaxWaitDays) + " days).");
+        }
+
+        std::int64_t budget_commitment = 0;
+        if (!pc::create_commitment(conn, actor, p.id, budget_commitment_key(p.id), c.currency, p.production_budget, now,
+                                   budget_commitment, &e))
+        {
+            return from_error(e);
+        }
+        for (const Move& m : moves)
+        {
+            Sql upd(conn, m.release ? "UPDATE resource_reservation SET state='released' WHERE contract_id=?;"
+                                    : "UPDATE resource_reservation SET starts_at=?,ends_at=? WHERE contract_id=?;");
+            if (!m.release) upd.i(m.start).i(m.end);
+            upd.i(m.contract);
+            if (!upd.exec(&e)) return from_error(e);
+        }
+        {
+            Sql upd(conn,
+                "UPDATE talent_offer SET status='withdrawn',responded_at=?,response_reason='project_greenlit' "
+                "WHERE status='pending' AND project_role_id IN(SELECT id FROM project_role WHERE project_id=?);");
+            upd.i(now).i(p.id);
+            if (!upd.exec(&e)) return from_error(e);
+        }
+
+        const std::int64_t b = p.production_budget;
+        const std::int64_t pre_budget = b * kSplitPreproductionPct / 100;
+        const std::int64_t shoot_budget = b * kSplitShootingPct / 100;
+        const std::int64_t post_budget = b * kSplitPostproductionPct / 100;
+        const std::int64_t contingency = b - pre_budget - shoot_budget - post_budget;
+        const std::int64_t t1 = anchor + days(p.pre_days);
+        const std::int64_t t2 = t1 + days(p.shoot_days);
+        const std::int64_t t3 = t2 + days(p.post_days);
+        const std::tuple<const char*, std::int64_t, std::int64_t, std::int64_t> stages[] = {
+            {"preproduction", now, t1, pre_budget}, {"shooting", t1, t2, shoot_budget}, {"postproduction", t2, t3, post_budget}};
+        std::int64_t task_ids[3] = {0, 0, 0};
+        for (int i = 0; i < 3; ++i)
+        {
+            Sql ins(conn,
+                "INSERT INTO production_task(project_id,kind,state,planned_start,planned_end,budget_minor) VALUES(?,?,'planned',?,?,?);");
+            ins.i(p.id).t(std::get<0>(stages[i])).i(std::get<1>(stages[i])).i(std::get<2>(stages[i])).i(std::get<3>(stages[i]));
+            if (!ins.exec(&e)) return from_error(e);
+            task_ids[i] = pc::last_insert_id(conn);
+            if (i > 0)
+            {
+                Sql dep(conn, "INSERT INTO task_dependency(task_id,prerequisite_id) VALUES(?,?);");
+                dep.i(task_ids[i]).i(task_ids[i - 1]);
+                if (!dep.exec(&e)) return from_error(e);
+            }
+        }
+        {
+            Sql upd(conn,
+                "UPDATE project_plan SET greenlit_at=?,planned_preproduction_at=?,contingency_minor=? WHERE project_id=?;");
+            upd.i(now).i(anchor).i(contingency).i(p.id);
+            if (!upd.exec(&e)) return from_error(e);
+            Sql st(conn, "UPDATE project SET stage='preproduction' WHERE id=?;");
+            st.i(p.id);
+            if (!st.exec(&e)) return from_error(e);
+            Sql task(conn, "UPDATE production_task SET state='active',actual_start=?,spent_minor=budget_minor WHERE id=?;");
+            task.i(now).i(task_ids[0]);
+            if (!task.exec(&e)) return from_error(e);
+        }
+        if (pre_budget > 0 &&
+            !pc::pay_expense(conn, actor, c.currency, pc::kAccountProduction, pre_budget, "task:" + num(task_ids[0]) + ":start",
+                             group_of(p.id), "Pre-production budget: " + p.title, now, budget_commitment, nullptr, &e))
+        {
+            return from_error(e);
+        }
+        if (!ctx.schedule(t1, kPriorityStageEnd, kEventStageEnd, task_ids[0], "{}", &e)) return from_error(e);
+        return OpResult::success(p.id, "{\"preproduction_task_id\":" + num(task_ids[0]) + ",\"production_start\":" + num(anchor) +
+                                           ",\"completes_at\":" + num(t3) + "}");
+    }
+
+    namespace
+    {
+        /** Movie, credits, hidden quality, screening estimate, final fees, releases. */
+        bool complete_project(StudioContext& ctx, const ProjectInfo& p, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            const std::int64_t now = ctx.now();
+            const std::int64_t runtime = uniform_i64(ctx.rng(), 88, 150);
+            Sql mv(conn, "INSERT INTO movie(project_id,title,genre_code,language_code,runtime_minutes,created_at) VALUES(?,?,?,?,?,?);");
+            mv.i(p.id).t(p.title).t(p.genre).t(p.language).i(runtime).i(now);
+            if (!mv.exec(e)) return false;
+            const std::int64_t movie_id = pc::last_insert_id(conn);
+            Sql ver(conn, "INSERT INTO movie_version(movie_id,language_code,runtime_minutes,format,state,approved_at) VALUES(?,?,?,'2d','approved',?);");
+            ver.i(movie_id).t(p.language).i(runtime).i(now);
+            if (!ver.exec(e)) return false;
+
+            std::vector<ContractRow> contracts;
+            if (!active_contracts(conn, p.id, contracts, e)) return false;
+            QualityInputs in;
+            for (const ContractRow& k : contracts)
+            {
+                Sql cr(conn, "INSERT INTO movie_credit(movie_id,person_id,role_kind,billing_order) VALUES(?,?,?,?);");
+                cr.i(movie_id).i(k.person_id).t(k.role_kind).i(k.billing);
+                if (!cr.exec(e)) return false;
+                std::int64_t craft = 0;
+                if (!person_attr(conn, k.person_id, "craft", craft, e)) return false;
+                if (k.role_kind == "director")
+                {
+                    in.director_craft = craft;
+                    if (!person_attr(conn, k.person_id, "reliability", in.director_reliability, e)) return false;
+                }
+                else if (k.role_kind == "lead_actor")
+                {
+                    std::int64_t presence = 0;
+                    if (!person_attr(conn, k.person_id, "screen_presence", presence, e)) return false;
+                    const std::int64_t w = k.billing == 1 ? 2 : 1;
+                    in.lead_weighted_sum += w * ((craft * 60 + presence * 40) / 100);
+                    in.lead_weight += w;
+                }
+                else if (k.role_kind == "supporting_actor")
+                {
+                    in.supporting_craft_sum += craft;
+                    ++in.supporting_count;
+                }
+            }
+            {
+                Sql q(conn, "SELECT hidden_quality FROM script_revision WHERE project_id=? ORDER BY revision_no DESC LIMIT 1;");
+                q.i(p.id);
+                if (q.next()) in.screenplay = q.col_i(0);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (!tickets_worth(conn, p.company_id, kGenreNormTickets, in.genre_norm_minor, e)) return false;
+            if (genre_is_effects_heavy(p.genre)) in.genre_norm_minor = in.genre_norm_minor * 3 / 2;
+            in.budget_minor = p.production_budget;
+            in.incidents = p.incidents;
+            in.noise = uniform_i64(ctx.rng(), -kQualityNoise, kQualityNoise);
+            const QualityResult q = compute_quality(in);
+            const std::int64_t overall = q.overall;
+            const std::int64_t screenplay = q.screenplay;
+            const std::int64_t direction = q.direction;
+            const std::int64_t acting = q.acting;
+            const std::int64_t technical = q.technical;
+
+            Sql qa(conn, "INSERT INTO quality_assessment(movie_id,rule_version_id,assessed_at,overall_score,visibility) VALUES(?,?,?,?,'hidden');");
+            qa.i(movie_id).i(kRuleQuality).i(now).i(overall);
+            if (!qa.exec(e)) return false;
+            const std::int64_t assessment = pc::last_insert_id(conn);
+            const std::tuple<const char*, std::int64_t, std::int64_t> parts[] = {
+                {"screenplay", screenplay, kWeightScreenplayPct}, {"direction", direction, kWeightDirectionPct},
+                {"acting", acting, kWeightActingPct}, {"technical", technical, kWeightTechnicalPct}};
+            for (const auto& part : parts)
+            {
+                Sql qc(conn, "INSERT INTO quality_component(assessment_id,component,score,weight_pct) VALUES(?,?,?,?);");
+                qc.i(assessment).t(std::get<0>(part)).i(clamp_i64(std::get<1>(part), 0, 10000)).i(std::get<2>(part));
+                if (!qc.exec(e)) return false;
+            }
+            std::int64_t low = 0, high = 0;
+            estimate_band(ctx.rng(), overall, kScreeningReadNoise, kScreeningHalfWidth, low, high);
+            Sql sr(conn, "INSERT INTO screening_report(movie_id,company_id,reported_at,estimate_low,estimate_high) VALUES(?,?,?,?,?);");
+            sr.i(movie_id).i(p.company_id).i(now).i(low).i(high);
+            if (!sr.exec(e)) return false;
+
+            if (!pay_project_obligations(ctx, p.id, nullptr, p.title, e)) return false;
+            for (const ContractRow& k : contracts)
+            {
+                Sql done(conn, "UPDATE talent_contract SET status='completed',ended_at=? WHERE id=?;");
+                done.i(now).i(k.id);
+                if (!done.exec(e)) return false;
+                if (!close_commitment_by_key(conn, contract_commitment_key(k.id), now, e)) return false;
+            }
+            Sql rel(conn, "UPDATE resource_reservation SET state='released' WHERE project_id=? AND state='active';");
+            rel.i(p.id);
+            if (!rel.exec(e)) return false;
+            if (!close_commitment_by_key(conn, budget_commitment_key(p.id), now, e)) return false;
+            Sql plan(conn, "UPDATE project_plan SET completed_at=?,contingency_minor=0 WHERE project_id=?;");
+            plan.i(now).i(p.id);
+            if (!plan.exec(e)) return false;
+            Sql st(conn, "UPDATE project SET stage='release_ready' WHERE id=?;");
+            st.i(p.id);
+            if (!st.exec(e)) return false;
+            return ctx.notify_player(p.company_id, "movie_completed", p.title + " is finished",
+                "The final cut is locked. The internal screening suggests a quality of " + num(low / 100) + "-" + num(high / 100) +
+                " out of 100. The film is ready for release planning.",
+                "{\"project_id\":" + num(p.id) + ",\"movie_id\":" + num(movie_id) + "}", e);
+        }
+
+        /** Closes the active stage and starts the next one (or completes the film). */
+        bool advance_stage(StudioContext& ctx, const ProjectInfo& p, const TaskRow& task, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            const std::int64_t now = ctx.now();
+            Sql done(conn, "UPDATE production_task SET state='done',actual_end=? WHERE id=?;");
+            done.i(now).i(task.id);
+            if (!done.exec(e)) return false;
+            const char* next_kind = task.kind == "preproduction" ? "shooting" : task.kind == "shooting" ? "postproduction" : nullptr;
+            if (next_kind == nullptr) return complete_project(ctx, p, e);
+
+            TaskRow next;
+            if (!load_task_by_kind(conn, p.id, next_kind, next, e)) return false;
+            if (next.id == 0) return fail(e, "Production task missing for " + std::string(next_kind) + ".");
+            const std::int64_t length = next.planned_end - next.planned_start;
+            Sql start(conn,
+                "UPDATE production_task SET state='active',actual_start=?,planned_start=?,planned_end=?,spent_minor=spent_minor+budget_minor WHERE id=?;");
+            start.i(now).i(now).i(now + length).i(next.id);
+            if (!start.exec(e)) return false;
+            Sql st(conn, "UPDATE project SET stage=? WHERE id=?;");
+            st.t(stage_for_task(next_kind)).i(p.id);
+            if (!st.exec(e)) return false;
+            std::optional<std::int64_t> commitment;
+            if (!pc::find_commitment(conn, budget_commitment_key(p.id), commitment, nullptr, e)) return false;
+            if (next.budget > 0 &&
+                !pc::pay_expense(conn, p.company_id, p.currency, pc::kAccountProduction, next.budget, "task:" + num(next.id) + ":start",
+                                 group_of(p.id), std::string(stage_label(next_kind)) + " budget: " + p.title, now, commitment, nullptr, e))
+            {
+                return false;
+            }
+            if (std::string(next_kind) == "shooting" && !pay_project_obligations(ctx, p.id, "shooting_start", p.title, e)) return false;
+            if (!ctx.schedule(now + length, kPriorityStageEnd, kEventStageEnd, next.id, "{}", e)) return false;
+            return ctx.notify_player(p.company_id, "production_update", p.title + ": " + stage_label(next_kind) + " started",
+                std::string(stage_label(task.kind)) + " wrapped. " + stage_label(next_kind) + " is planned for " +
+                num(length / kMinutesPerDay) + " days.",
+                "{\"project_id\":" + num(p.id) + ",\"task_id\":" + num(next.id) + "}", e);
+        }
+
+        /** People whose reservations a delay in this stage stretches. */
+        bool delay_affected(SqliteConnection& conn, std::int64_t project_id, const std::string& stage_kind,
+                            std::vector<std::pair<std::int64_t, std::int64_t>>& out, std::string* e)
+        {
+            out.clear();
+            Sql q(conn,
+                "SELECT r.id,r.person_id,pr.role_kind FROM resource_reservation r JOIN talent_contract c ON c.id=r.contract_id "
+                "JOIN project_role pr ON pr.id=c.project_role_id WHERE r.project_id=? AND r.state='active' AND r.exclusive=1 ORDER BY r.id;");
+            q.i(project_id);
+            while (q.next())
+            {
+                const std::string role = q.col_t(2);
+                if (role == "director" || stage_kind != "postproduction") out.emplace_back(q.col_i(0), q.col_i(1));
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        /** Tries to stretch the affected reservations by `delay_days`; false (and nothing changed) on any clash. */
+        bool try_extend(SqliteConnection& conn, const ProjectInfo& p, const std::string& stage_kind, std::int64_t delay_days,
+                        bool& out_extended, std::string* e)
+        {
+            out_extended = false;
+            std::vector<std::pair<std::int64_t, std::int64_t>> affected;
+            if (!delay_affected(conn, p.id, stage_kind, affected, e)) return false;
+            std::vector<std::pair<std::int64_t, std::int64_t>> ends;
+            for (const auto& [reservation, person] : affected)
+            {
+                std::int64_t end = 0;
+                Sql q(conn, "SELECT ends_at FROM resource_reservation WHERE id=?;");
+                q.i(reservation);
+                if (!q.one(end, e)) return false;
+                bool conflict = false;
+                if (!exclusive_conflict(conn, person, end, end + days(delay_days), p.id, conflict, e)) return false;
+                if (conflict) return true;
+                ends.emplace_back(reservation, end + days(delay_days));
+            }
+            for (const auto& [reservation, end] : ends)
+            {
+                Sql upd(conn, "UPDATE resource_reservation SET ends_at=? WHERE id=?;");
+                upd.i(end).i(reservation);
+                if (!upd.exec(e)) return false;
+            }
+            out_extended = true;
+            return true;
+        }
+
+        /** Pays an incident cost: contingency (inside the budget commitment) first, then free cash. */
+        bool pay_incident(StudioContext& ctx, const ProjectInfo& p, std::int64_t incident_id, std::int64_t cost,
+                          std::int64_t contingency, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            const std::int64_t from_contingency = std::min(cost, contingency);
+            const std::int64_t overrun = cost - from_contingency;
+            if (from_contingency > 0)
+            {
+                std::optional<std::int64_t> commitment;
+                if (!pc::find_commitment(conn, budget_commitment_key(p.id), commitment, nullptr, e)) return false;
+                if (!pc::pay_expense(conn, p.company_id, p.currency, pc::kAccountProduction, from_contingency,
+                                     "incident:" + num(incident_id) + ":contingency", group_of(p.id),
+                                     "Production incident (contingency): " + p.title, ctx.now(), commitment, nullptr, e))
+                {
+                    return false;
+                }
+            }
+            if (overrun > 0 &&
+                !pc::pay_expense(conn, p.company_id, p.currency, pc::kAccountProduction, overrun, "incident:" + num(incident_id) + ":overrun",
+                                 group_of(p.id), "Production overrun: " + p.title, ctx.now(), std::nullopt, nullptr, e))
+            {
+                return false;
+            }
+            Sql upd(conn, "UPDATE project_plan SET contingency_minor=contingency_minor-? WHERE project_id=?;");
+            upd.i(from_contingency).i(p.id);
+            return upd.exec(e);
+        }
+    }
+
+    bool apply_production_incident(StudioContext& ctx, std::int64_t task_id, std::int64_t delay_days, std::int64_t cost_minor,
+                                   IncidentOutcome& outcome, std::string* error_message)
+    {
+        SqliteConnection& conn = ctx.conn();
+        outcome = IncidentOutcome::Continue;
+        TaskRow task;
+        if (!load_task(conn, task_id, task, error_message)) return false;
+        if (task.id == 0 || task.state != "active") return fail(error_message, "Incidents only hit an active production stage.");
+        ProjectInfo p;
+        if (!load_project(conn, task.project_id, p, error_message)) return false;
+        if (p.stage == "cancelled" || p.stage == "suspended") return fail(error_message, "The project is not in production.");
+        const std::int64_t cost = std::max<std::int64_t>(0, cost_minor);
+        const std::int64_t delay = std::max<std::int64_t>(0, delay_days);
+
+        bool extended = false;
+        if (delay > 0 && !try_extend(conn, p, task.kind, delay, extended, error_message)) return false;
+        const std::string kind = extended || delay == 0 ? "delay" : "overtime";
+        const std::string description = extended
+            ? std::string(stage_label(task.kind)) + " ran " + num(delay) + " days over schedule."
+            : delay == 0 ? std::string(stage_label(task.kind)) + " needed unplanned extra spending."
+                         : std::string(stage_label(task.kind)) + " hit trouble; cast commitments elsewhere forced paid overtime instead of a delay.";
+        Sql inc(conn,
+            "INSERT INTO production_incident(project_id,task_id,occurred_at,kind,delay_days,cost_minor,currency_code,description) "
+            "VALUES(?,?,?,?,?,?,?,?);");
+        inc.i(p.id).i(task.id).i(ctx.now()).t(kind).i(extended ? delay : 0).i(cost).t(p.currency).t(description);
+        if (!inc.exec(error_message)) return false;
+        const std::int64_t incident_id = pc::last_insert_id(conn);
+        Sql bump(conn, "UPDATE project_plan SET incidents=incidents+1 WHERE project_id=?;");
+        bump.i(p.id);
+        if (!bump.exec(error_message)) return false;
+        if (extended)
+        {
+            Sql t(conn, "UPDATE production_task SET planned_end=planned_end+?,delay_days=delay_days+? WHERE id=?;");
+            t.i(days(delay)).i(delay).i(task.id);
+            if (!t.exec(error_message)) return false;
+        }
+
+        std::int64_t available = 0;
+        if (!pc::available_cash(conn, p.company_id, p.currency, available, error_message)) return false;
+        const std::int64_t overrun = cost - std::min(cost, p.contingency);
+        if (overrun > available)
+        {
+            outcome = IncidentOutcome::Suspended;
+            Sql sus(conn,
+                "UPDATE project_plan SET suspended_task_id=?,suspended_reason='insufficient_funds',pending_cost_minor=?,"
+                "pending_delay_days=? WHERE project_id=?;");
+            sus.i(task.id).i(cost).i(extended ? delay : 0).i(p.id);
+            if (!sus.exec(error_message)) return false;
+            Sql st(conn, "UPDATE project SET stage='suspended' WHERE id=?;");
+            st.i(p.id);
+            if (!st.exec(error_message)) return false;
+            return ctx.notify_player(p.company_id, "production_suspended", p.title + " is suspended",
+                description + " The overrun exceeds the contingency and the studio's uncommitted cash, so production is on hold "
+                "until it is paid (resume) or the project is cancelled.",
+                "{\"project_id\":" + num(p.id) + ",\"incident_id\":" + num(incident_id) + "}", error_message);
+        }
+        if (cost > 0 && !pay_incident(ctx, p, incident_id, cost, p.contingency, error_message)) return false;
+        Sql spent(conn, "UPDATE production_task SET spent_minor=spent_minor+? WHERE id=?;");
+        spent.i(cost).i(task.id);
+        if (!spent.exec(error_message)) return false;
+        if (!ctx.notify_player(p.company_id, "production_incident", p.title + ": production incident", description,
+                               "{\"project_id\":" + num(p.id) + ",\"incident_id\":" + num(incident_id) + "}", error_message))
+        {
+            return false;
+        }
+        if (!extended) return true;
+        outcome = IncidentOutcome::Delayed;
+        return ctx.schedule(task.planned_end + days(delay), kPriorityStageEnd, kEventStageEnd, task.id, "{\"after_incident\":1}",
+                            error_message);
+    }
+
+    bool handle_stage_end(EventContext& ectx, std::string* error_message)
+    {
+        StudioContext ctx = StudioContext::for_event(ectx);
+        SqliteConnection& conn = ctx.conn();
+        if (!ectx.event().subject_id.has_value()) return true;
+        TaskRow task;
+        if (!load_task(conn, *ectx.event().subject_id, task, error_message)) return false;
+        if (task.id == 0 || task.state != "active") return true;
+        ProjectInfo p;
+        if (!load_project(conn, task.project_id, p, error_message)) return false;
+        if (p.stage == "cancelled" || p.stage == "suspended") return true;
+        // A rescheduled end (after a delay or a resume) was superseded if the stage moved on.
+        if (task.planned_end > ctx.now()) return true;
+
+        if (!payload_flag(ectx.event().payload_json, "after_incident"))
+        {
+            std::int64_t reliability = 5000;
+            {
+                Sql q(conn,
+                    "SELECT c.person_id FROM talent_contract c JOIN project_role r ON r.id=c.project_role_id "
+                    "WHERE c.project_id=? AND r.role_kind='director' AND c.status='active' LIMIT 1;");
+                q.i(p.id);
+                if (q.next() && !person_attr(conn, q.col_i(0), "reliability", reliability, error_message)) return false;
+                if (!q.ok()) return q.fail_into(error_message);
+            }
+            const std::int64_t chance = std::max(kIncidentFloorBp, kIncidentBaseBp - reliability / 5);
+            const std::int64_t roll = uniform_i64(ctx.rng(), 0, 9999);
+            if (roll < chance)
+            {
+                const std::int64_t delay = uniform_i64(ctx.rng(), kIncidentDelayLo, kIncidentDelayHi);
+                const std::int64_t planned_days = std::max<std::int64_t>(1, (task.planned_end - task.planned_start) / kMinutesPerDay);
+                IncidentOutcome outcome = IncidentOutcome::Continue;
+                if (!apply_production_incident(ctx, task.id, delay, task.budget * delay / planned_days, outcome, error_message)) return false;
+                if (outcome != IncidentOutcome::Continue) return true;
+            }
+        }
+        if (!load_project(conn, task.project_id, p, error_message)) return false;
+        return advance_stage(ctx, p, task, error_message);
+    }
+
+    OpResult op_resume_project(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
+    {
+        SqliteConnection& conn = ctx.conn();
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage != "suspended" || !p.suspended_task.has_value()) return OpResult::error("invalid_stage", "The project is not suspended.");
+        std::string e;
+        std::int64_t cost = 0, delay = 0, incident_id = 0;
+        {
+            Sql q(conn,
+                "SELECT l.pending_cost_minor,l.pending_delay_days,(SELECT max(id) FROM production_incident WHERE task_id=l.suspended_task_id) "
+                "FROM project_plan l WHERE l.project_id=?;");
+            q.i(p.id);
+            if (!q.next()) return from_error(q.ok() ? "Plan not found." : q.error());
+            cost = q.col_i(0);
+            delay = q.col_i(1);
+            incident_id = q.col_i(2);
+        }
+        std::int64_t available = 0;
+        if (!pc::available_cash(conn, actor, c.currency, available, &e)) return from_error(e);
+        if (cost - std::min(cost, p.contingency) > available)
+        {
+            return OpResult::error("insufficient_funds", "The studio still cannot cover the overrun.");
+        }
+        if (cost > 0 && !pay_incident(ctx, p, incident_id, cost, p.contingency, &e)) return from_error(e);
+        TaskRow task;
+        if (!load_task(conn, *p.suspended_task, task, &e)) return from_error(e);
+        Sql spent(conn, "UPDATE production_task SET spent_minor=spent_minor+? WHERE id=?;");
+        spent.i(cost).i(task.id);
+        if (!spent.exec(&e)) return from_error(e);
+        Sql clear(conn,
+            "UPDATE project_plan SET suspended_task_id=NULL,suspended_reason=NULL,pending_cost_minor=0,pending_delay_days=0 WHERE project_id=?;");
+        clear.i(p.id);
+        if (!clear.exec(&e)) return from_error(e);
+        Sql st(conn, "UPDATE project SET stage=? WHERE id=?;");
+        st.t(stage_for_task(task.kind)).i(p.id);
+        if (!st.exec(&e)) return from_error(e);
+        (void)delay; // already applied to the task's planned end when the incident happened
+        const std::int64_t due = std::max(ctx.now(), task.planned_end);
+        if (!ctx.schedule(due, kPriorityStageEnd, kEventStageEnd, task.id, "{\"after_incident\":1}", &e)) return from_error(e);
+        return OpResult::success(p.id, "{\"paid_minor\":" + num(cost) + "}");
+    }
+
+    OpResult op_cancel_project(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
+    {
+        SqliteConnection& conn = ctx.conn();
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage == "cancelled" || p.stage == "release_ready" || p.stage == "released" || p.stage == "catalogue")
+        {
+            return OpResult::error("invalid_stage", "This project can no longer be cancelled.");
+        }
+        std::string e;
+        const std::int64_t now = ctx.now();
+        bool shooting_started = false;
+        {
+            Sql q(conn, "SELECT 1 FROM production_task WHERE project_id=? AND kind='shooting' AND actual_start IS NOT NULL;");
+            q.i(p.id);
+            shooting_started = q.next();
+            if (!q.ok()) return from_error(q.error());
+        }
+        Sql wd(conn,
+            "UPDATE talent_offer SET status='withdrawn',responded_at=?,response_reason='project_cancelled' "
+            "WHERE status='pending' AND project_role_id IN(SELECT id FROM project_role WHERE project_id=?);");
+        wd.i(now).i(p.id);
+        if (!wd.exec(&e)) return from_error(e);
+
+        std::vector<ContractRow> contracts;
+        if (!active_contracts(conn, p.id, contracts, &e)) return from_error(e);
+        std::int64_t paid_out = 0;
+        if (shooting_started)
+        {
+            // Pay-or-play: once cameras roll, signed fees are owed in full.
+            Sql q(conn, "SELECT COALESCE(sum(amount_minor),0) FROM payment_obligation WHERE project_id=? AND status='due';");
+            q.i(p.id);
+            if (!q.one(paid_out, &e)) return from_error(e);
+            if (!pay_project_obligations(ctx, p.id, nullptr, p.title, &e)) return from_error(e);
+        }
+        else
+        {
+            Sql cancel(conn, "UPDATE payment_obligation SET status='cancelled',settled_at=? WHERE project_id=? AND status='due';");
+            cancel.i(now).i(p.id);
+            if (!cancel.exec(&e)) return from_error(e);
+        }
+        for (const ContractRow& k : contracts)
+        {
+            Sql end(conn, "UPDATE talent_contract SET status='terminated',ended_at=? WHERE id=?;");
+            end.i(now).i(k.id);
+            if (!end.exec(&e)) return from_error(e);
+            if (!close_commitment_by_key(conn, contract_commitment_key(k.id), now, &e)) return from_error(e);
+        }
+        Sql tasks(conn, "UPDATE production_task SET state='cancelled' WHERE project_id=? AND state IN('planned','active');");
+        tasks.i(p.id);
+        if (!tasks.exec(&e)) return from_error(e);
+        Sql rel(conn, "UPDATE resource_reservation SET state='released' WHERE project_id=? AND state='active';");
+        rel.i(p.id);
+        if (!rel.exec(&e)) return from_error(e);
+        if (!close_commitment_by_key(conn, budget_commitment_key(p.id), now, &e)) return from_error(e);
+        std::vector<std::int64_t> campaigns;
+        {
+            Sql q(conn, "SELECT id FROM campaign WHERE project_id=? AND status='active';");
+            q.i(p.id);
+            while (q.next()) campaigns.push_back(q.col_i(0));
+            if (!q.ok()) return from_error(q.error());
+        }
+        for (std::int64_t id : campaigns)
+        {
+            Sql cc(conn, "UPDATE campaign SET status='cancelled' WHERE id=?;");
+            cc.i(id);
+            if (!cc.exec(&e) || !close_commitment_by_key(conn, "campaign:" + num(id), now, &e)) return from_error(e);
+        }
+        Sql plan(conn,
+            "UPDATE project_plan SET cancelled_at=?,draft_due=0,suspended_task_id=NULL,suspended_reason=NULL,pending_cost_minor=0,"
+            "pending_delay_days=0 WHERE project_id=?;");
+        plan.i(now).i(p.id);
+        if (!plan.exec(&e)) return from_error(e);
+        Sql st(conn, "UPDATE project SET stage='cancelled' WHERE id=?;");
+        st.i(p.id);
+        if (!st.exec(&e)) return from_error(e);
+        return OpResult::success(p.id, "{\"pay_or_play_minor\":" + num(paid_out) + "}");
+    }
+
+    // =====================================================================
+    // Marketing
+    // =====================================================================
+
+    OpResult op_announce(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
+    {
+        SqliteConnection& conn = ctx.conn();
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage == "cancelled" || p.stage == "suspended") return OpResult::error("invalid_stage", "This project cannot be announced now.");
+        if (p.announced_at.has_value()) return OpResult::error("invalid_command", "This project was already announced.");
+        std::string e;
+        std::vector<ContractRow> contracts;
+        if (!active_contracts(conn, p.id, contracts, &e)) return from_error(e);
+        std::int64_t pop_sum = 0, pop_n = 0;
+        for (const ContractRow& k : contracts)
+        {
+            if (k.role_kind != "director" && k.role_kind != "lead_actor") continue;
+            std::int64_t pop = 0;
+            if (!person_popularity(conn, k.person_id, c.home_market_id, pop)) return from_error(conn.last_error());
+            pop_sum += pop;
+            ++pop_n;
+        }
+        const std::int64_t buzz = pop_n > 0 ? pop_sum / pop_n / 20 : 0;
+        const std::int64_t now = ctx.now();
+        Sql camp(conn,
+            "INSERT INTO campaign(project_id,company_id,market_id,kind,budget_minor,currency_code,weeks,started_at,ends_at,status) "
+            "VALUES(?,?,?,'announcement',0,?,0,?,?,'completed');");
+        camp.i(p.id).i(actor).i(c.home_market_id).t(c.currency).i(now).i(now);
+        if (!camp.exec(&e)) return from_error(e);
+        const std::int64_t campaign_id = pc::last_insert_id(conn);
+        std::int64_t aw = 0, an = 0;
+        if (!latest_audience(conn, p.id, c.home_market_id, aw, an, &e)) return from_error(e);
+        if (!insert_snapshot(conn, p.id, c.home_market_id, now, std::max(aw, 300 + buzz), std::max(an, 1000 + buzz), campaign_id,
+                             "announcement", &e))
+        {
+            return from_error(e);
+        }
+        Sql upd(conn, "UPDATE project_plan SET announced_at=? WHERE project_id=?;");
+        upd.i(now).i(p.id);
+        if (!upd.exec(&e)) return from_error(e);
+        return OpResult::success(p.id);
+    }
+
+    OpResult op_release_trailer(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
+    {
+        SqliteConnection& conn = ctx.conn();
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage != "release_ready") return OpResult::error("invalid_stage", "A trailer is cut from the finished film.");
+        if (!p.announced_at.has_value()) return OpResult::error("invalid_stage", "Announce the project before releasing a trailer.");
+        if (p.trailer_at.has_value()) return OpResult::error("invalid_command", "The trailer is already out.");
+        std::string e;
+        std::int64_t floor = 0;
+        if (!tickets_worth(conn, actor, kTrailerMinTickets, floor, &e)) return from_error(e);
+        const std::int64_t cost = std::max(floor, p.production_budget * kTrailerPctOfBudget / 100);
+        if (!pc::pay_expense(conn, actor, c.currency, pc::kAccountMarketing, cost, "trailer:" + num(p.id), group_of(p.id),
+                             "Trailer: " + p.title, ctx.now(), std::nullopt, nullptr, &e))
+        {
+            return from_error(e);
+        }
+        std::int64_t quality = 5000;
+        {
+            Sql q(conn,
+                "SELECT a.overall_score FROM quality_assessment a JOIN movie m ON m.id=a.movie_id WHERE m.project_id=? "
+                "ORDER BY a.assessed_at DESC,a.id DESC LIMIT 1;");
+            q.i(p.id);
+            if (q.next()) quality = q.col_i(0);
+            if (!q.ok()) return from_error(q.error());
+        }
+        const std::int64_t now = ctx.now();
+        Sql camp(conn,
+            "INSERT INTO campaign(project_id,company_id,market_id,kind,budget_minor,spent_minor,currency_code,weeks,started_at,ends_at,status) "
+            "VALUES(?,?,?,'trailer',?,?,?,0,?,?,'completed');");
+        camp.i(p.id).i(actor).i(c.home_market_id).i(cost).i(cost).t(c.currency).i(now).i(now);
+        if (!camp.exec(&e)) return from_error(e);
+        const std::int64_t campaign_id = pc::last_insert_id(conn);
+        std::int64_t aw = 0, an = 0;
+        if (!latest_audience(conn, p.id, c.home_market_id, aw, an, &e)) return from_error(e);
+        const std::int64_t noise = uniform_i64(ctx.rng(), -kTrailerNoise, kTrailerNoise);
+        const std::int64_t delta = (quality - 5000) / 5 + noise;
+        if (!insert_snapshot(conn, p.id, c.home_market_id, now, aw + 500, an + delta, campaign_id, "trailer", &e)) return from_error(e);
+        Sql upd(conn, "UPDATE project_plan SET trailer_at=? WHERE project_id=?;");
+        upd.i(now).i(p.id);
+        if (!upd.exec(&e)) return from_error(e);
+        return OpResult::success(p.id, "{\"cost_minor\":" + num(cost) + ",\"anticipation_change\":" + num(delta) + "}");
+    }
+
+    OpResult op_start_campaign(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, std::int64_t market_id,
+                               std::int64_t budget_minor, std::int64_t weeks)
+    {
+        SqliteConnection& conn = ctx.conn();
+        CompanyInfo c;
+        ProjectInfo p;
+        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        if (!r.ok) return r;
+        if (p.stage == "cancelled" || p.stage == "suspended") return OpResult::error("invalid_stage", "This project cannot be marketed now.");
+        if (!p.announced_at.has_value()) return OpResult::error("invalid_stage", "Announce the project before a campaign.");
+        if (weeks < 1 || weeks > kCampaignMaxWeeks) return OpResult::error("invalid_command", "A campaign runs 1-12 weeks.");
+        if (budget_minor < weeks || budget_minor > 10'000'000'000'000LL) return OpResult::error("invalid_command", "The campaign budget is out of range.");
+        std::string currency;
+        {
+            Sql q(conn, "SELECT currency_code FROM market WHERE id=?;");
+            q.i(market_id);
+            if (q.next()) currency = q.col_t(0);
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (currency.empty()) return OpResult::error("not_found", "Market not found.");
+        if (currency != c.currency)
+        {
+            return OpResult::error("invalid_command", "Campaigns in T3 are limited to markets that use the studio's currency.");
+        }
+        {
+            Sql q(conn, "SELECT 1 FROM campaign WHERE project_id=? AND market_id=? AND status='active' AND kind='campaign';");
+            q.i(p.id).i(market_id);
+            if (q.next()) return OpResult::error("invalid_command", "A campaign is already running in this market.");
+            if (!q.ok()) return from_error(q.error());
+        }
+        std::string e;
+        const std::int64_t now = ctx.now();
+        Sql camp(conn,
+            "INSERT INTO campaign(project_id,company_id,market_id,kind,budget_minor,currency_code,weeks,started_at,ends_at,status) "
+            "VALUES(?,?,?,'campaign',?,?,?,?,?,'active');");
+        camp.i(p.id).i(actor).i(market_id).i(budget_minor).t(c.currency).i(weeks).i(now).i(now + days(7 * weeks));
+        if (!camp.exec(&e)) return from_error(e);
+        const std::int64_t campaign_id = pc::last_insert_id(conn);
+        std::int64_t commitment = 0;
+        if (!pc::create_commitment(conn, actor, p.id, "campaign:" + num(campaign_id), c.currency, budget_minor, now, commitment, &e))
+        {
+            return from_error(e);
+        }
+        if (!ctx.schedule(now + days(7), kPriorityCampaignWeek, kEventCampaignWeek, campaign_id, "{}", &e)) return from_error(e);
+        return OpResult::success(campaign_id, "{\"campaign_id\":" + num(campaign_id) + "}");
+    }
+
+    bool handle_campaign_week(EventContext& ectx, std::string* error_message)
+    {
+        StudioContext ctx = StudioContext::for_event(ectx);
+        SqliteConnection& conn = ctx.conn();
+        if (!ectx.event().subject_id.has_value()) return true;
+        const std::int64_t id = *ectx.event().subject_id;
+        std::int64_t project_id = 0, company_id = 0, market_id = 0, budget = 0, spent = 0, weeks = 0, run = 0;
+        std::string currency, status;
+        {
+            Sql q(conn,
+                "SELECT project_id,company_id,market_id,budget_minor,spent_minor,weeks,weeks_run,currency_code,status FROM campaign WHERE id=?;");
+            q.i(id);
+            if (q.next())
+            {
+                project_id = q.col_i(0);
+                company_id = q.col_i(1);
+                market_id = q.col_i(2);
+                budget = q.col_i(3);
+                spent = q.col_i(4);
+                weeks = q.col_i(5);
+                run = q.col_i(6);
+                currency = q.col_t(7);
+                status = q.col_t(8);
+            }
+            if (!q.ok()) return q.fail_into(error_message);
+        }
+        if (status != "active") return true;
+        ProjectInfo p;
+        if (!load_project(conn, project_id, p, error_message)) return false;
+        const std::string key = "campaign:" + num(id);
+        const std::int64_t week = run + 1;
+        const std::int64_t spend = week == weeks ? budget - spent : budget / weeks;
+        std::optional<std::int64_t> commitment;
+        if (!pc::find_commitment(conn, key, commitment, nullptr, error_message)) return false;
+        if (spend > 0 &&
+            !pc::pay_expense(conn, company_id, currency, pc::kAccountMarketing, spend, key + ":w" + num(week), group_of(project_id),
+                             "Campaign week " + num(week) + ": " + p.title, ctx.now(), commitment, nullptr, error_message))
+        {
+            return false;
+        }
+        std::int64_t half = 0;
+        if (!tickets_worth(conn, company_id, kCampaignHalfSaturationTickets, half, error_message)) return false;
+        std::int64_t aw = 0, an = 0;
+        if (!latest_audience(conn, project_id, market_id, aw, an, error_message)) return false;
+        const std::int64_t gain = (10000 - aw) * spend / std::max<std::int64_t>(1, spend + half) / 2;
+        if (!insert_snapshot(conn, project_id, market_id, ctx.now(), aw + gain, an + gain / 5, id, "campaign", error_message)) return false;
+        const bool finished = week >= weeks;
+        Sql upd(conn, "UPDATE campaign SET spent_minor=spent_minor+?,weeks_run=?,status=? WHERE id=?;");
+        upd.i(spend).i(week).t(finished ? "completed" : "active").i(id);
+        if (!upd.exec(error_message)) return false;
+        if (finished) return close_commitment_by_key(conn, key, ctx.now(), error_message);
+        return ctx.schedule(ctx.now() + days(7), kPriorityCampaignWeek, kEventCampaignWeek, id, "{}", error_message);
+    }
+
+    // =====================================================================
+    // Pitches
+    // =====================================================================
+
+    OpResult op_accept_pitch(StudioContext& ctx, std::int64_t actor, std::int64_t pitch_id)
+    {
+        SqliteConnection& conn = ctx.conn();
+        std::int64_t director = 0, to_company = 0;
+        std::optional<std::int64_t> writer;
+        std::string title, genre, logline, tier, status;
+        {
+            Sql q(conn,
+                "SELECT director_person_id,writer_person_id,title,genre_code,logline,budget_tier,to_company_id,status FROM project_pitch WHERE id=?;");
+            q.i(pitch_id);
+            if (q.next())
+            {
+                director = q.col_i(0);
+                writer = q.col_opt(1);
+                title = q.col_t(2);
+                genre = q.col_t(3);
+                logline = q.col_t(4);
+                tier = q.col_t(5);
+                to_company = q.col_i(6);
+                status = q.col_t(7);
+            }
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (director == 0) return OpResult::error("not_found", "Pitch not found.");
+        if (to_company != actor) return OpResult::error("not_owner", "This pitch was made to another studio.");
+        if (status != "pending") return OpResult::error("invalid_stage", "This pitch is no longer open.");
+
+        OpResult created = create_project_impl(ctx, actor, title, genre, tier, logline, "director_pitch");
+        if (!created.ok) return created;
+        const std::int64_t project_id = created.entity_id;
+        std::string e;
+        // The pitching director (and writer) are offered their asking fees.
+        auto offer = [&](const char* role_kind, std::int64_t person) -> OpResult
+        {
+            std::int64_t role_id = 0;
+            Sql q(conn, "SELECT id FROM project_role WHERE project_id=? AND role_kind=? AND billing_order=1;");
+            q.i(project_id).t(role_kind);
+            if (!q.one(role_id, &e)) return from_error(e);
+            std::int64_t fee = 0;
+            if (!talent_quote(conn, person, actor, role_kind, fee, &e)) return from_error(e);
+            return op_make_offer(ctx, actor, role_id, person, std::max(fee, kMinFeeMinor));
+        };
+        OpResult r = offer("director", director);
+        if (!r.ok) return r;
+        if (writer.has_value())
+        {
+            r = offer("writer", *writer);
+            if (!r.ok) return r;
+        }
+        Sql upd(conn, "UPDATE project_pitch SET status='accepted',responded_at=?,project_id=? WHERE id=?;");
+        upd.i(ctx.now()).i(project_id).i(pitch_id);
+        if (!upd.exec(&e)) return from_error(e);
+        return OpResult::success(project_id, "{\"project_id\":" + num(project_id) + "}");
+    }
+
+    OpResult op_decline_pitch(StudioContext& ctx, std::int64_t actor, std::int64_t pitch_id)
+    {
+        std::int64_t to_company = 0;
+        std::string status;
+        {
+            Sql q(ctx.conn(), "SELECT to_company_id,status FROM project_pitch WHERE id=?;");
+            q.i(pitch_id);
+            if (q.next())
+            {
+                to_company = q.col_i(0);
+                status = q.col_t(1);
+            }
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (to_company == 0) return OpResult::error("not_found", "Pitch not found.");
+        if (to_company != actor) return OpResult::error("not_owner", "This pitch was made to another studio.");
+        if (status != "pending") return OpResult::error("invalid_stage", "This pitch is no longer open.");
+        Sql upd(ctx.conn(), "UPDATE project_pitch SET status='declined',responded_at=? WHERE id=?;");
+        upd.i(ctx.now()).i(pitch_id);
+        std::string e;
+        if (!upd.exec(&e)) return from_error(e);
+        return OpResult::success(pitch_id);
+    }
+
+    // =====================================================================
+    // Dispatch
+    // =====================================================================
+
+    namespace
+    {
+        struct ActionName
+        {
+            StudioAction action;
+            const char* name;
+        };
+        constexpr ActionName kActionNames[] = {
+            {StudioAction::CreateProject, "create_project"}, {StudioAction::AcceptPitch, "accept_pitch"},
+            {StudioAction::DeclinePitch, "decline_pitch"}, {StudioAction::MakeOffer, "make_offer"},
+            {StudioAction::WithdrawOffer, "withdraw_offer"}, {StudioAction::Audition, "audition"},
+            {StudioAction::RequestRevision, "request_revision"}, {StudioAction::Greenlight, "greenlight"},
+            {StudioAction::CancelProject, "cancel_project"}, {StudioAction::ResumeProject, "resume_project"},
+            {StudioAction::Announce, "announce"}, {StudioAction::ReleaseTrailer, "release_trailer"},
+            {StudioAction::StartCampaign, "start_campaign"},
+        };
+    }
+
+    const char* studio_action_name(StudioAction action) noexcept
+    {
+        for (const ActionName& a : kActionNames)
+        {
+            if (a.action == action) return a.name;
+        }
+        return "unknown";
+    }
+
+    bool parse_studio_action(const std::string& name, StudioAction& out) noexcept
+    {
+        for (const ActionName& a : kActionNames)
+        {
+            if (name == a.name)
+            {
+                out = a.action;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::string studio_action_canonical(StudioAction action, const StudioArgs& a)
+    {
+        // Length-prefixed text keeps the canonical form unambiguous.
+        auto text = [](const std::string& s) { return num(static_cast<std::int64_t>(s.size())) + ":" + s; };
+        return std::string(studio_action_name(action)) + "|" + num(a.project_id) + "|" + num(a.role_id) + "|" + num(a.person_id) + "|" +
+               num(a.pitch_id) + "|" + num(a.offer_id) + "|" + num(a.market_id) + "|" + num(a.amount_minor) + "|" + num(a.weeks) + "|" +
+               text(a.title) + "|" + text(a.genre) + "|" + text(a.budget_tier) + "|" + text(a.logline);
+    }
+
+    OpResult apply_studio_action(StudioContext& ctx, std::int64_t actor, StudioAction action, const StudioArgs& a)
+    {
+        Savepoint sp(ctx.conn());
+        if (!sp.ok()) return OpResult::error("failed", ctx.conn().last_error());
+        OpResult r;
+        switch (action)
+        {
+        case StudioAction::CreateProject: r = op_create_project(ctx, actor, a.title, a.genre, a.budget_tier, a.logline); break;
+        case StudioAction::AcceptPitch: r = op_accept_pitch(ctx, actor, a.pitch_id); break;
+        case StudioAction::DeclinePitch: r = op_decline_pitch(ctx, actor, a.pitch_id); break;
+        case StudioAction::MakeOffer: r = op_make_offer(ctx, actor, a.role_id, a.person_id, a.amount_minor); break;
+        case StudioAction::WithdrawOffer: r = op_withdraw_offer(ctx, actor, a.offer_id); break;
+        case StudioAction::Audition: r = op_audition(ctx, actor, a.role_id, a.person_id); break;
+        case StudioAction::RequestRevision: r = op_request_revision(ctx, actor, a.project_id); break;
+        case StudioAction::Greenlight: r = op_greenlight(ctx, actor, a.project_id); break;
+        case StudioAction::CancelProject: r = op_cancel_project(ctx, actor, a.project_id); break;
+        case StudioAction::ResumeProject: r = op_resume_project(ctx, actor, a.project_id); break;
+        case StudioAction::Announce: r = op_announce(ctx, actor, a.project_id); break;
+        case StudioAction::ReleaseTrailer: r = op_release_trailer(ctx, actor, a.project_id); break;
+        case StudioAction::StartCampaign: r = op_start_campaign(ctx, actor, a.project_id, a.market_id, a.amount_minor, a.weeks); break;
+        default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
+        }
+        if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());
+        return r;
+    }
+
+    // =====================================================================
+    // Registration and upgrade
+    // =====================================================================
+
+    void register_studio_handlers(CareerCalendar& calendar)
+    {
+        calendar.register_handler(kEventIndustryReview, &handle_industry_review);
+        calendar.register_handler(kEventOfferResponse, &handle_offer_response);
+        calendar.register_handler(kEventScriptDraft, &handle_script_draft);
+        calendar.register_handler(kEventStageEnd, &handle_stage_end);
+        calendar.register_handler(kEventCampaignWeek, &handle_campaign_week);
+    }
+
+    bool ensure_studio_operations(SqliteConnection& conn, std::string* error_message)
+    {
+        if (!conn.execute("BEGIN IMMEDIATE;")) return fail(error_message, conn.last_error());
+        auto abort = [&](const std::string& why)
+        {
+            conn.execute("ROLLBACK;");
+            return fail(error_message, "Studio operations upgrade failed: " + why);
+        };
+        std::string e;
+        struct Rule
+        {
+            std::int64_t id;
+            const char* module;
+            const char* version;
+            std::string config;
+        };
+        const Rule rules[] = {
+            {kRuleStudioAi, "studio_ai", kStudioAiVersion,
+             "{\"inputs\":\"public_only\",\"profile\":{\"risk\":[2000,8000],\"quality_focus\":[3000,9000],\"slate\":[1,4]},"
+             "\"choice\":\"seeded_weighted_top3\",\"stale_development_days\":" + num(kNpcStaleDevelopmentDays) + "}"},
+            {kRuleDevelopment, "development", kDevelopmentVersion,
+             "{\"tiers_tickets\":{\"micro\":20000,\"low\":60000,\"mid\":150000,\"high\":400000,\"tentpole\":900000},"
+             "\"draft_days\":[30,60],\"revision_days\":[20,40],\"max_revisions\":3,\"revision_fee_pct\":20,"
+             "\"draft_noise\":1500,\"revision_noise\":[-600,900],\"estimate_band\":600,\"audition_tickets\":300,\"pitch_attempts\":3}"},
+            {kRuleTalentMarket, "talent_market", kTalentMarketVersion,
+             "{\"fee_tickets\":{\"lead\":\"2000+6*pop+track\",\"director\":\"3000+4*pop\",\"writer\":\"800+1.5*pop\",\"supporting_pct\":40},"
+             "\"response_days\":[2,7],\"instalments_pct\":[25,50,25],\"pay_or_play\":\"after_shooting_start\"}"},
+            {kRuleProduction, "production", kProductionVersion,
+             "{\"split_pct\":{\"pre\":15,\"shoot\":55,\"post\":20,\"contingency\":10},\"days\":{\"pre\":[21,45],\"shoot\":[28,70],"
+             "\"post\":[35,90]},\"incident_bp\":\"max(500,2500-reliability/5)\",\"incident_delay_days\":[3,15]}"},
+            {kRuleQuality, "production_quality", kQualityVersion,
+             "{\"weights_pct\":{\"screenplay\":30,\"direction\":30,\"acting\":25,\"technical\":15},\"noise\":500,"
+             "\"incident_penalty\":150,\"budget\":\"saturating_technical_only\"}"},
+            {kRuleMarketing, "marketing", kMarketingVersion,
+             "{\"trailer\":{\"pct_budget\":2,\"min_tickets\":2000},\"campaign\":{\"half_saturation_tickets\":25000,\"max_weeks\":12},"
+             "\"metrics\":[\"awareness\",\"anticipation\"]}"},
+            {kRuleFinance, "finance", kFinanceVersion,
+             "{\"commitments\":\"available=cash-open_commitments\",\"fx\":\"none_in_t3\",\"expensing\":\"on_payment\","
+             "\"accounts\":[\"5100\",\"5200\",\"5300\",\"5400\"]}"},
+        };
+        for (const Rule& rule : rules)
+        {
+            Sql ins(conn, "INSERT OR IGNORE INTO rule_version(id,module,version,status,config_hash,config_json) VALUES(?,?,?,'provisional',?,?);");
+            ins.i(rule.id).t(rule.module).t(rule.version).t(core::hash::to_hex64(core::hash::fnv1a64(rule.config))).t(rule.config);
+            if (!ins.exec(&e)) return abort(e);
+        }
+
+        pc::CareerState state;
+        if (!pc::read_career_state(conn, state, &e)) return abort(e);
+        std::vector<std::int64_t> studios;
+        {
+            Sql q(conn,
+                "SELECT c.id FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' "
+                "WHERE c.is_player=0 AND NOT EXISTS(SELECT 1 FROM studio_profile s WHERE s.company_id=c.id) ORDER BY c.id;");
+            while (q.next()) studios.push_back(q.col_i(0));
+            if (!q.ok()) return abort(q.error());
+        }
+        const auto& genres = genre_catalogue();
+        for (std::int64_t id : studios)
+        {
+            core::random::RandomEngine rng(core::hash::derive_seed32(state.seed, "studio_profile", static_cast<std::uint64_t>(id)));
+            const std::int64_t risk = uniform_i64(rng, 2000, 8000);
+            const std::int64_t focus = uniform_i64(rng, 3000, 9000);
+            const std::uint32_t g1 = uniform_index(rng, genres.size());
+            const std::uint32_t step = 1U + uniform_index(rng, genres.size() - 1U);
+            const std::uint32_t g2 = static_cast<std::uint32_t>((g1 + step) % genres.size());
+            const std::int64_t slate = uniform_i64(rng, 1, 4);
+            Sql ins(conn,
+                "INSERT INTO studio_profile(company_id,risk_appetite,quality_focus,genre_primary,genre_secondary,slate_target,rule_version_id) "
+                "VALUES(?,?,?,?,?,?,?);");
+            ins.i(id).i(risk).i(focus).t(genres[g1].code).t(genres[g2].code).i(slate).i(kRuleStudioAi);
+            if (!ins.exec(&e)) return abort(e);
+        }
+
+        std::int64_t pending = 0;
+        {
+            Sql q(conn, "SELECT count(*) FROM scheduled_event WHERE kind=? AND state='pending';");
+            q.t(kEventIndustryReview);
+            if (!q.one(pending, &e)) return abort(e);
+        }
+        if (pending == 0)
+        {
+            if (!pc::schedule_event(conn, state, state.current_minute, cal::start_of_next_month(state.current_minute),
+                                    kPriorityIndustryReview, kEventIndustryReview, std::nullopt, "{}", nullptr, &e) ||
+                !pc::write_career_progress(conn, state, &e))
+            {
+                return abort(e);
+            }
+        }
+        if (!conn.execute("COMMIT;")) return abort(conn.last_error());
+        return true;
+    }
+}
