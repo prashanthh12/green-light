@@ -56,6 +56,12 @@ var _campaign_dialog: ConfirmationDialog
 var _campaign_weeks: SpinBox
 var _campaign_budget: SpinBox
 
+var _release_dialog: ConfirmationDialog
+var _release_date: OptionButton
+var _release_rows: VBoxContainer
+var _release_lines: Array = []  # [{market_id, check, distributors, quote}]
+var _release_project: int = 0
+
 
 func setup(p_hq, selected_project: int) -> void:
 	hq = p_hq
@@ -250,7 +256,24 @@ func _render_actions(p: Dictionary) -> void:
 		_action(row, "Announce", "announce", p)
 	if stage == "release_ready" and p.get("trailer_at") == null:
 		_action(row, "Release Trailer", "release_trailer", p)
-	if p.get("announced_at") != null and stage not in ["cancelled", "suspended"]:
+	if stage == "release_ready":
+		var plan := Button.new()
+		plan.text = "Plan Release…"
+		plan.custom_minimum_size = Vector2(0, 38)
+		plan.tooltip_text = "Pick an opening Friday and a distributor in each market. Bookings open a week before release."
+		plan.pressed.connect(func() -> void: _open_release(p))
+		row.add_child(plan)
+	if stage in ["released", "catalogue"]:
+		var runs: Dictionary = client.query({"kind": "releases", "role": "mine", "entity_id": int(p.get("id", 0)), "limit": 1})
+		var run_rows: Array = runs.get("rows", [])
+		if not run_rows.is_empty():
+			var run_id := int(run_rows[0].get("id", 0))
+			var view := Button.new()
+			view.text = "Box Office"
+			view.custom_minimum_size = Vector2(0, 38)
+			view.pressed.connect(func() -> void: hq.open_release(run_id))
+			row.add_child(view)
+	if p.get("announced_at") != null and stage not in ["cancelled", "suspended", "released", "catalogue"]:
 		var camp := Button.new()
 		camp.text = "Run Campaign…"
 		camp.custom_minimum_size = Vector2(0, 38)
@@ -542,6 +565,42 @@ func _build_dialogs() -> void:
 	cform.add_child(_campaign_budget)
 	add_child(_campaign_dialog)
 
+	# Release planning
+	var rules: Dictionary = _catalogue.get("release", {})
+	_release_dialog = ConfirmationDialog.new()
+	_release_dialog.title = "Plan Release"
+	_release_dialog.ok_button_text = "Plan Release"
+	_release_dialog.min_size = Vector2i(860, 520)
+	var rbox := VBoxContainer.new()
+	rbox.add_theme_constant_override("separation", 8)
+	_release_dialog.add_child(rbox)
+	var date_row := HBoxContainer.new()
+	date_row.add_theme_constant_override("separation", 10)
+	rbox.add_child(date_row)
+	date_row.add_child(_label("Opening Friday"))
+	_release_date = OptionButton.new()
+	_release_date.custom_minimum_size = Vector2(220, 0)
+	date_row.add_child(_release_date)
+	rbox.add_child(CareerTheme.muted("Films open on Fridays, %d to %d days ahead. CineBook opens bookings %d days before; a run lasts up to %d weeks while audiences keep coming." % [
+		int(rules.get("min_lead_days", 14)), int(rules.get("max_lead_days", 365)), int(rules.get("booking_window_days", 7)), int(rules.get("max_run_weeks", 16))], 12))
+	rbox.add_child(CareerTheme.heading("Markets and distributors", 16, CareerTheme.ICE_PASS))
+	rbox.add_child(CareerTheme.muted("A distributor takes a film only if its forecast share of the market is worth the screens. Each market needs one.", 12))
+	var rscroll := ScrollContainer.new()
+	rscroll.custom_minimum_size = Vector2(0, 230)
+	rscroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rbox.add_child(rscroll)
+	_release_rows = VBoxContainer.new()
+	_release_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_release_rows.add_theme_constant_override("separation", 6)
+	rscroll.add_child(_release_rows)
+	var terms := CareerTheme.muted("%s (cinemas %d%%, distributor %d%% of net box office; the rest is yours)." % [
+		String(rules.get("settlement_label", "TEST-ONLY settlement terms")), int(rules.get("test_exhibitor_bp", 0)) / 100,
+		int(rules.get("test_distributor_bp", 0)) / 100], 12)
+	terms.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+	rbox.add_child(terms)
+	_release_dialog.confirmed.connect(_plan_release)
+	add_child(_release_dialog)
+
 
 func _label(text: String) -> Label:
 	var l := Label.new()
@@ -676,3 +735,101 @@ func _open_campaign(p: Dictionary) -> void:
 			"amount_minor": int(_campaign_budget.value) * unit}
 		_submit("start_campaign", args, "Campaign"))
 	_campaign_dialog.popup_centered()
+
+
+# ----------------------------------------------------------------- release
+
+func _open_release(p: Dictionary) -> void:
+	_release_project = int(p.get("id", 0))
+	_release_dialog.title = "Plan Release - %s" % p.get("title", "")
+	var rules: Dictionary = _catalogue.get("release", {})
+	var native = client.native
+	var now := int(client.summary().get("current_minute", 0))
+	var info: Dictionary = native.describe_minute(now)
+	var today := now - int(info.get("hour", 0)) * 60 - int(info.get("minute_of_hour", 0))
+	_release_date.clear()
+	var friday := int(rules.get("release_weekday", 5))
+	for d in range(int(rules.get("min_lead_days", 14)), mini(int(rules.get("max_lead_days", 365)), 190) + 1):
+		var t: int = native.add_days(today, d)
+		var di: Dictionary = native.describe_minute(t)
+		if int(di.get("weekday", -1)) == friday:
+			_release_date.add_item(String(di.get("long_date", "")))
+			_release_date.set_item_metadata(_release_date.item_count - 1, t)
+	_release_date.select(0)
+	for c in _release_rows.get_children():
+		c.queue_free()
+	_release_lines = []
+	var home := int(hq._home_market_id())
+	for m in hq._markets:
+		var market_id := int(m.get("id", 0))
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 10)
+		_release_rows.add_child(line)
+		var check := CheckBox.new()
+		check.text = String(m.get("name", ""))
+		check.custom_minimum_size = Vector2(170, 0)
+		check.button_pressed = market_id == home
+		line.add_child(check)
+		var dists := OptionButton.new()
+		dists.custom_minimum_size = Vector2(240, 0)
+		var page: Dictionary = client.query({"kind": "distributors", "market_id": market_id, "limit": 50})
+		for d in page.get("rows", []):
+			dists.add_item("%s (%.0f)" % [d.get("name", ""), float(d.get("reputation", 0)) / 100.0])
+			dists.set_item_metadata(dists.item_count - 1, int(d.get("id", 0)))
+		line.add_child(dists)
+		var quote := CareerTheme.muted("", 12)
+		quote.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		quote.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		line.add_child(quote)
+		var entry := {"market_id": market_id, "check": check, "distributors": dists, "quote": quote}
+		_release_lines.append(entry)
+		dists.item_selected.connect(func(_i: int) -> void: _update_quote(entry))
+		check.toggled.connect(func(_on: bool) -> void: _update_quote(entry))
+		# Start on the best-regarded distributor that would take the film.
+		for i in dists.item_count:
+			var q: Dictionary = native.get_distribution_quote(_release_project, market_id, int(dists.get_item_metadata(i)))
+			if bool(q.get("accepts", false)):
+				dists.select(i)
+				break
+		_update_quote(entry)
+	_release_dialog.popup_centered()
+
+
+func _update_quote(entry: Dictionary) -> void:
+	var dists: OptionButton = entry["distributors"]
+	var quote: Label = entry["quote"]
+	var check: CheckBox = entry["check"]
+	dists.disabled = not check.button_pressed or dists.item_count == 0
+	if dists.item_count == 0:
+		check.button_pressed = false
+		check.disabled = true
+		quote.text = "No distributor works in this market."
+		return
+	if not check.button_pressed:
+		quote.text = ""
+		return
+	var q: Dictionary = client.native.get_distribution_quote(_release_project, int(entry["market_id"]), int(dists.get_item_metadata(dists.selected)))
+	if not bool(q.get("ok", false)):
+		quote.text = String(q.get("error", "No quote."))
+		quote.add_theme_color_override("font_color", CareerTheme.CORAL_ERR)
+	elif bool(q.get("accepts", false)):
+		quote.text = "Will distribute: forecast %.1f%% of the market (needs %.1f%%)." % [float(q.get("forecast_share_bp", 0)) / 100.0,
+			float(q.get("required_share_bp", 0)) / 100.0]
+		quote.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
+	else:
+		quote.text = "Declines: %s" % q.get("reason", "")
+		quote.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+
+
+func _plan_release() -> void:
+	var assignments: Array = []
+	for entry in _release_lines:
+		var check: CheckBox = entry["check"]
+		var dists: OptionButton = entry["distributors"]
+		if check.button_pressed and dists.item_count > 0:
+			assignments.append({"market_id": int(entry["market_id"]), "distributor_id": int(dists.get_item_metadata(dists.selected))})
+	if assignments.is_empty():
+		app.toast("Choose at least one market.", CareerTheme.AMBER_WARN)
+		return
+	var args := {"project_id": _release_project, "release_at": int(_release_date.get_item_metadata(_release_date.selected)), "assignments": assignments}
+	_submit("plan_release", args, "Release plan")

@@ -1,5 +1,7 @@
 #include "career_service.h"
 
+#include "release_operations.h"
+
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
 #include "../../core/platform/utf8_path.h"
@@ -114,6 +116,7 @@ namespace greenlight::application::career
     CareerService::CareerService(fs::path careers_root) : root_(std::move(careers_root))
     {
         register_studio_handlers(calendar_);
+        register_release_handlers(calendar_);
     }
 
     CareerService::~CareerService() { close_career(); }
@@ -254,6 +257,7 @@ namespace greenlight::application::career
             if (!pc::migrate_career_database(conn, pc::career_migrations(), std::string(), nullptr, &e)) return e;
             if (!pc::write_new_world(conn, built.world, uuid, pc::utc_timestamp_now(), &e)) return e;
             if (!ensure_studio_operations(conn, &e)) return e;
+            if (!ensure_release_operations(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -311,6 +315,12 @@ namespace greenlight::application::career
         }
         // Careers that predate T3 gain rule versions, NPC studio profiles and the industry review once.
         if (!ensure_studio_operations(writer_, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        // Careers that predate T4 gain exhibition parameters and cinema circuits once.
+        if (!ensure_release_operations(writer_, &e))
         {
             close_career();
             return fail(error_message, e);

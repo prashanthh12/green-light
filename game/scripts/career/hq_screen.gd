@@ -8,8 +8,10 @@ extends Control
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const ProductionsPage = preload("res://scripts/career/productions_page.gd")
+const BoxOfficePage = preload("res://scripts/career/box_office_page.gd")
+const ProfileDialog = preload("res://scripts/career/profile_dialog.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Box Office", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 const EVENT_LABELS := {
 	"market.monthly_review": "Monthly market review",
 	"world.year_start": "New year - industry outlook",
@@ -18,6 +20,7 @@ const EVENT_LABELS := {
 	"development.script_draft": "Script draft due",
 	"production.stage_end": "Production milestone",
 	"marketing.campaign_week": "Campaign week",
+	"release.daily": "Box office day",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
 const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming"}
@@ -48,11 +51,13 @@ var _was_busy: bool = false
 
 var selected_project_id: int = 0
 var _productions = null
+var _box_office = null
+var selected_run_id: int = 0
 
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
 var _history_table = null
-var _filmography: AcceptDialog
+var _profile = null
 
 
 func setup(p_app) -> void:
@@ -85,20 +90,31 @@ func _build_layout() -> void:
 	var top := CareerTheme.panel()
 	root.add_child(top)
 	var top_row := HBoxContainer.new()
-	top_row.add_theme_constant_override("separation", 24)
+	top_row.add_theme_constant_override("separation", 16)
 	top.add_child(top_row)
 	var who := VBoxContainer.new()
 	who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_studio_lbl = CareerTheme.heading("", 22)
+	_studio_lbl.clip_text = true
+	_studio_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_founder_lbl = CareerTheme.muted("", 13)
 	_founder_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_founder_lbl.clip_text = true
+	_founder_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	who.custom_minimum_size = Vector2(120, 0)
 	who.add_child(_studio_lbl)
 	who.add_child(_founder_lbl)
 	top_row.add_child(who)
 	var when := VBoxContainer.new()
+	when.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	when.size_flags_stretch_ratio = 0.9
 	_date_lbl = CareerTheme.heading("", 20, CareerTheme.ICE_PASS)
+	_date_lbl.clip_text = true
+	_date_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_time_lbl = CareerTheme.muted("", 13)
 	_time_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_time_lbl.clip_text = true
+	_time_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	when.add_child(_date_lbl)
 	when.add_child(_time_lbl)
 	top_row.add_child(when)
@@ -108,12 +124,12 @@ func _build_layout() -> void:
 	money.add_child(_cash_lbl)
 	top_row.add_child(money)
 	_mail_btn = Button.new()
-	_mail_btn.custom_minimum_size = Vector2(120, 44)
+	_mail_btn.custom_minimum_size = Vector2(110, 44)
 	_mail_btn.pressed.connect(func() -> void: show_page(1))
 	top_row.add_child(_mail_btn)
 	_menu_btn = Button.new()
 	_menu_btn.text = "Main Menu"
-	_menu_btn.custom_minimum_size = Vector2(120, 44)
+	_menu_btn.custom_minimum_size = Vector2(110, 44)
 	_menu_btn.pressed.connect(_on_menu)
 	top_row.add_child(_menu_btn)
 
@@ -122,10 +138,15 @@ func _build_layout() -> void:
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 10)
 	root.add_child(body)
+	# The navigation scrolls when a large interface size leaves too little height.
+	var nav_scroll := ScrollContainer.new()
+	nav_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	nav_scroll.custom_minimum_size = Vector2(176, 0)
+	body.add_child(nav_scroll)
 	var nav := VBoxContainer.new()
-	nav.custom_minimum_size = Vector2(170, 0)
+	nav.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nav.add_theme_constant_override("separation", 6)
-	body.add_child(nav)
+	nav_scroll.add_child(nav)
 	var group := ButtonGroup.new()
 	for i in PAGES.size():
 		var b := Button.new()
@@ -133,7 +154,7 @@ func _build_layout() -> void:
 		b.toggle_mode = true
 		b.button_group = group
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.custom_minimum_size = Vector2(0, 40)
+		b.custom_minimum_size = Vector2(0, 42)
 		var idx := i
 		b.pressed.connect(func() -> void: show_page(idx))
 		nav.add_child(b)
@@ -152,23 +173,24 @@ func _build_layout() -> void:
 	var advance_lbl := CareerTheme.muted("Advance", 14)
 	advance_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
 	bar.add_child(advance_lbl)
-	for spec in [["+1 Day", "day"], ["+1 Week", "week"], ["+1 Month", "month"], ["Next Event", "event"]]:
+	for spec in [["+1 Hour", "hour"], ["+1 Day", "day"], ["+1 Week", "week"], ["+1 Month", "month"], ["Next Event", "event"]]:
 		var b := Button.new()
 		b.text = spec[0]
-		b.custom_minimum_size = Vector2(110, 42)
+		b.custom_minimum_size = Vector2(92, 44)
 		var kind: String = spec[1]
 		b.pressed.connect(func() -> void: _advance(kind))
 		bar.add_child(b)
 		_advance_buttons.append(b)
 	_pause_mail = CheckBox.new()
-	_pause_mail.text = "Pause on new mail"
+	_pause_mail.text = "Pause on mail"
+	_pause_mail.tooltip_text = "Stop advancing time when new mail arrives"
 	_pause_mail.button_pressed = true
 	bar.add_child(_pause_mail)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar.add_child(spacer)
 	_progress_lbl = CareerTheme.muted("", 13)
 	_progress_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_progress_lbl.clip_text = true
+	_progress_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_progress_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.add_child(_progress_lbl)
 	_stop_btn = Button.new()
 	_stop_btn.text = "Stop"
@@ -178,14 +200,13 @@ func _build_layout() -> void:
 	bar.add_child(_stop_btn)
 	_export_btn = Button.new()
 	_export_btn.text = "Export Save"
-	_export_btn.custom_minimum_size = Vector2(130, 42)
+	_export_btn.custom_minimum_size = Vector2(120, 44)
 	_export_btn.pressed.connect(_on_export)
 	bar.add_child(_export_btn)
 
-	_filmography = AcceptDialog.new()
-	_filmography.title = "Filmography"
-	_filmography.min_size = Vector2i(860, 460)
-	add_child(_filmography)
+	_profile = ProfileDialog.new()
+	add_child(_profile)
+	_profile.setup(self)
 
 
 func _load_reference_data() -> void:
@@ -256,20 +277,47 @@ func show_page(idx: int) -> void:
 	_tables = []
 	_history_table = null
 	_productions = null
+	_box_office = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
 	match _page_idx:
-		0: _page_home(page)
+		0: _page_home(_scrolled(page))
 		1: _page_inbox(page)
 		2: _page_calendar(page)
 		3: _page_productions(page)
-		4: _page_industry(page)
-		5: _page_world(page)
-		6: _page_companies(page)
-		7: _page_talent(page)
-		8: _page_films(page)
-		9: _page_finances(page)
+		4: _page_box_office(page)
+		5: _page_industry(page)
+		6: _page_world(page)
+		7: _page_companies(page)
+		8: _page_talent(page)
+		9: _page_films(page)
+		10: _page_finances(page)
+
+
+# Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
+func _scrolled(page: VBoxContainer) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_child(scroll)
+	var inner := VBoxContainer.new()
+	inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inner.add_theme_constant_override("separation", 10)
+	scroll.add_child(inner)
+	return inner
+
+
+# True when the whole headquarters fits the visible window at the current
+# interface size (nothing pushed off-screen by minimum widths).
+func layout_fits() -> bool:
+	var need: Vector2 = get_child(0).get_combined_minimum_size()
+	var have: Vector2 = get_viewport_rect().size
+	return need.x <= have.x + 0.5 and need.y <= have.y + 0.5
+
+
+func layout_need() -> Vector2:
+	return get_child(0).get_combined_minimum_size()
 
 
 func current_page_name() -> String:
@@ -288,10 +336,14 @@ func _refresh_page() -> void:
 	if _page_idx == 0 or _page_idx == 2:
 		show_page(_page_idx)
 		return
+	# Detail panes rebuild their tables; drop any that have been freed since.
+	_tables = _tables.filter(func(t) -> bool: return is_instance_valid(t) and not t.is_queued_for_deletion())
 	for t in _tables:
 		t.refresh()
 	if _productions != null:
 		_productions.refresh()
+	if _box_office != null:
+		_box_office.refresh()
 
 
 func _table(parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, page_size: int = 50):
@@ -349,27 +401,130 @@ func _page_home(page: VBoxContainer) -> void:
 	grid.add_theme_constant_override("v_separation", 12)
 	page.add_child(grid)
 	_card(grid, "Today", String(cur.get("long_date", "")), "Next: %s" % _next_event_text(sm))
-	_card(grid, "Treasury", String(sm.get("cash_text", "")), "Opening capital in %s" % sm.get("currency_code", ""))
-	_card(grid, "Inbox", "%d unread" % int(sm.get("unread_inbox", 0)),
-		"%d decision(s) pending" % int(sm.get("pending_decisions", 0)))
-	_card(grid, "The industry", "%d studios & companies" % int(sm.get("companies", 0)),
-		"%d markets · %d people in the business" % [int(sm.get("markets", 0)), int(sm.get("people", 0))])
-	_card(grid, "Film history", "%d released films" % int(sm.get("movies", 0)), "Browse them in the Film Library")
-	_card(grid, "World", "Seed %d" % int(sm.get("seed", 0)), "%s world · %s" % [String(sm.get("world_preset", "")).capitalize(), sm.get("home_market_name", "")])
+	_card(grid, "Treasury", String(sm.get("cash_text", "")), "Available %s after reserved budgets" % sm.get("available_text", ""))
+	var rep_note := "Rises and falls with every release (provisional rules)"
+	var rep_hist: Array = client.query({"kind": "reputation_history", "limit": 1}).get("rows", [])
+	if not rep_hist.is_empty():
+		var h: Dictionary = rep_hist[0]
+		rep_note = "%+.1f after %s (%s)" % [float(h.get("change", 0)) / 100.0, h.get("title", ""), String(h.get("verdict", "")).capitalize()]
+	_card(grid, "Reputation", "%.1f" % (float(sm.get("reputation", 0)) / 100.0), rep_note)
+	var slate: Dictionary = client.query({"kind": "projects", "role": "active", "limit": 1})
+	_card(grid, "Your films", "%d released" % int(sm.get("films_released", 0)), "%d in the works" % int(slate.get("total", 0)))
+	_card(grid, "Inbox", "%d unread" % int(sm.get("unread_inbox", 0)), "%d decision(s) pending" % int(sm.get("pending_decisions", 0)))
+	_card(grid, "The industry", "%d companies" % int(sm.get("companies", 0)),
+		"%d markets · %d people · %d films" % [int(sm.get("markets", 0)), int(sm.get("people", 0)), int(sm.get("movies", 0))])
+
+	page.add_child(CareerTheme.heading("Next steps", 18, CareerTheme.ICE_PASS))
+	var steps := next_steps()
+	for st in steps:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		page.add_child(row)
+		var l := Label.new()
+		l.text = String(st.get("text", ""))
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		if bool(st.get("warn", false)):
+			l.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+		row.add_child(l)
+		if String(st.get("page", "")) != "":
+			var b := Button.new()
+			b.text = String(st.get("button", "Open"))
+			b.custom_minimum_size = Vector2(150, 36)
+			var target: Dictionary = st
+			b.pressed.connect(func() -> void: _follow_step(target))
+			row.add_child(b)
 
 	page.add_child(CareerTheme.heading("Latest mail", 18, CareerTheme.ICE_PASS))
 	var mail: Dictionary = client.query({"kind": "inbox", "limit": 5})
 	for r in mail.get("rows", []):
 		var l := Label.new()
 		l.text = "%s   %s" % [String(r.get("created_at_date", "")), String(r.get("title", ""))]
+		l.clip_text = true
 		if r.get("read_at") == null:
 			l.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 		page.add_child(l)
-	var slate: Dictionary = client.query({"kind": "projects", "role": "active", "limit": 1})
-	var pitches: Dictionary = client.query({"kind": "pitches", "role": "pending", "limit": 1})
-	page.add_child(CareerTheme.heading("Your slate", 18, CareerTheme.ICE_PASS))
-	page.add_child(CareerTheme.muted("%d film(s) in the works · %d director pitch(es) waiting. Develop, cast and shoot films under Productions; rival studios work through the same rules (Industry). Releases and box office arrive in the next milestone." % [
-		int(slate.get("total", 0)), int(pitches.get("total", 0))], 13))
+
+
+# What the studio can do next, read from the player's own read models.
+# Each step: {text, page?, button?, project_id?, run_id?, warn?}
+func next_steps() -> Array:
+	var steps: Array = []
+	var pitches := int(client.query({"kind": "pitches", "role": "pending", "limit": 1}).get("total", 0))
+	if pitches > 0:
+		steps.append({"text": "%d director pitch(es) are waiting for an answer." % pitches, "page": "Productions", "button": "See Pitches"})
+	var runs: Array = client.query({"kind": "releases", "role": "mine_active", "limit": 20}).get("rows", [])
+	var releasing := {}
+	for r in runs:
+		releasing[int(r.get("project_id", 0))] = true
+		var status := String(r.get("status", ""))
+		var text := ""
+		match status:
+			"planned": text = "%s opens on %s; CineBook starts selling a week before." % [r.get("title", ""), String(r.get("release_at_date", ""))]
+			"booking": text = "CineBook is selling tickets for %s, opening %s." % [r.get("title", ""), String(r.get("release_at_date", ""))]
+			_: text = "%s is in cinemas: %s admissions so far." % [r.get("title", ""), PagedTable._group(int(r.get("admissions", 0)))]
+		steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
+	var projects: Array = client.query({"kind": "projects", "role": "", "limit": 100}).get("rows", [])
+	var in_works := 0
+	for p in projects:
+		var stage := String(p.get("stage", ""))
+		var pid := int(p.get("id", 0))
+		var title := String(p.get("title", ""))
+		match stage:
+			"development":
+				in_works += 1
+				if int(p.get("required_open", 0)) > 0:
+					var waiting := int(p.get("offers_pending", 0))
+					steps.append({"text": "%s needs its director, writer and lead signed%s." % [title, " (%d offer(s) awaiting replies)" % waiting if waiting > 0 else ""],
+						"page": "Productions", "button": "Cast", "project_id": pid})
+				elif int(p.get("drafts", 0)) == 0 or int(p.get("draft_due", 0)) == 1:
+					steps.append({"text": "The writer is drafting %s." % title, "page": "Productions", "button": "Open", "project_id": pid})
+				else:
+					steps.append({"text": "%s has a script and a team: it can be greenlit." % title, "page": "Productions", "button": "Greenlight", "project_id": pid})
+			"preproduction", "shooting", "postproduction":
+				in_works += 1
+				steps.append({"text": "%s is in %s until %s." % [title, ProductionsPage.STAGE_LABELS.get(stage, stage).to_lower(), String(p.get("stage_ends_at_date", "-"))],
+					"page": "Productions", "button": "Open", "project_id": pid})
+			"suspended":
+				in_works += 1
+				steps.append({"text": "%s is suspended: it needs funds to resume." % title, "page": "Productions", "button": "Open", "project_id": pid, "warn": true})
+			"release_ready":
+				if not releasing.has(pid):
+					steps.append({"text": "%s is finished: plan its release%s." % [title, "" if p.get("trailer_at") != null else " (a trailer first builds interest)"],
+						"page": "Productions", "button": "Plan Release", "project_id": pid})
+	if in_works == 0 and runs.is_empty():
+		steps.append({"text": "Nothing is in production. Start a new project or develop a director's pitch.", "page": "Productions", "button": "New Project"})
+	var micro := _cheapest_budget_minor()
+	if micro > 0 and int(_summary().get("available_minor", 0)) < micro and in_works == 0:
+		steps.append({"text": "Available cash no longer covers even a micro-budget film (about %s). Receipts from films in cinemas arrive each Thursday." % _home_money(micro), "warn": true})
+	return steps
+
+
+func _follow_step(st: Dictionary) -> void:
+	if int(st.get("project_id", 0)) > 0:
+		selected_project_id = int(st.get("project_id", 0))
+	if int(st.get("run_id", 0)) > 0:
+		selected_run_id = int(st.get("run_id", 0))
+	show_page_named(String(st.get("page", "Home")))
+
+
+func _cheapest_budget_minor() -> int:
+	var tiers: Array = client.native.get_studio_catalogue().get("budget_tiers", [])
+	var price := 0
+	for m in _markets:
+		if int(m.get("id", 0)) == _home_market_id():
+			price = int(m.get("avg_ticket_price_minor", 0))
+	var cheapest := 0
+	for t in tiers:
+		var v := int(t.get("tickets_worth", 0)) * price
+		if v > 0 and (cheapest == 0 or v < cheapest):
+			cheapest = v
+	return cheapest
+
+
+func _home_money(minor: int) -> String:
+	var sm := _summary()
+	return client.native.format_money(minor, int(sm.get("minor_scale", 2)), String(sm.get("currency_symbol", "")))
 
 
 func _card(grid: GridContainer, title: String, value: String, note: String) -> void:
@@ -451,7 +606,7 @@ func _decide(decision_id: int, option_key: String) -> void:
 func _page_calendar(page: VBoxContainer) -> void:
 	var cur: Dictionary = _summary().get("current", {})
 	page.add_child(CareerTheme.heading("Calendar", 24))
-	page.add_child(CareerTheme.muted("Today is %s. Time only moves when you advance it, and it stops for any decision that needs you - and for new mail when 'Pause on new mail' is on." % cur.get("long_date", ""), 13))
+	page.add_child(CareerTheme.muted("Today is %s. Time only moves when you advance it, and it stops for any decision that needs you - and for new mail when 'Pause on mail' is on." % cur.get("long_date", ""), 13))
 	_table(page, {"kind": "events"}, [
 		{"key": "due_minute", "title": "When", "fmt": "datetime", "sort": "due", "width": 150, "expand": false},
 		{"key": "kind", "title": "Event", "labels": EVENT_LABELS, "width": 300},
@@ -462,6 +617,23 @@ func _page_productions(page: VBoxContainer) -> void:
 	_productions = ProductionsPage.new()
 	page.add_child(_productions)
 	_productions.setup(self, selected_project_id)
+
+
+func _page_box_office(page: VBoxContainer) -> void:
+	_box_office = BoxOfficePage.new()
+	page.add_child(_box_office)
+	_box_office.setup(self)
+	if selected_run_id > 0:
+		_box_office.select_run(selected_run_id)
+
+
+func open_release(run_id: int) -> void:
+	selected_run_id = run_id
+	show_page_named("Box Office")
+
+
+func box_office():
+	return _box_office
 
 
 func _page_industry(page: VBoxContainer) -> void:
@@ -478,7 +650,7 @@ func _page_industry(page: VBoxContainer) -> void:
 		{"key": "greenlit_at", "title": "Greenlit", "fmt": "date", "sort": "greenlit", "width": 105, "expand": false},
 	], "greenlit", false)
 	_option(filters, [["All stages", ""], ["Development", "development"], ["Pre-production", "preproduction"], ["Shooting", "shooting"],
-		["Post-production", "postproduction"], ["Ready for release", "release_ready"]], func(v) -> void: table.set_filter("role", v))
+		["Post-production", "postproduction"], ["Ready for release", "release_ready"], ["In cinemas", "released"]], func(v) -> void: table.set_filter("role", v))
 	_search(filters, table)
 
 
@@ -544,27 +716,20 @@ func _page_talent(page: VBoxContainer) -> void:
 		func(v) -> void: table.set_filter("role", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_search(filters, table)
-	page.add_child(CareerTheme.muted("Popularity is shown for your home market unless you pick another. Double-click a person for their filmography.", 12))
-	table.row_activated.connect(_show_filmography)
+	page.add_child(CareerTheme.muted("Popularity is shown for your home market unless you pick another. Double-click a person for their profile.", 12))
+	table.row_activated.connect(func(r: Dictionary) -> void: show_person(int(r.get("id", 0))))
 
 
-func _show_filmography(r: Dictionary) -> void:
-	for c in _filmography.get_children():
-		if c is PagedTable:
-			c.queue_free()
-	_filmography.title = "Filmography - %s" % r.get("name", "")
-	var t = PagedTable.new()
-	t.money_lookup = _money_lookup
-	_filmography.add_child(t)
-	t.configure(client, {"kind": "filmography", "entity_id": int(r.get("id", 0))}, [
-		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 110, "expand": false},
-		{"key": "title", "title": "Title", "sort": "title", "width": 220},
-		{"key": "role_kind", "title": "Role", "width": 110, "labels": {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}},
-		{"key": "studio_name", "title": "Studio", "width": 180},
-		{"key": "gross_minor", "title": "Gross", "fmt": "money", "width": 140},
-		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
-	], "released", false, 50)
-	_filmography.popup_centered()
+func show_person(person_id: int) -> void:
+	_profile.show_person(person_id)
+
+
+func show_movie(movie_id: int) -> void:
+	_profile.show_movie(movie_id)
+
+
+func profile():
+	return _profile
 
 
 func _page_films(page: VBoxContainer) -> void:
@@ -581,14 +746,18 @@ func _page_films(page: VBoxContainer) -> void:
 		{"key": "audience_score", "title": "Score", "fmt": "int", "sort": "score", "width": 60},
 		{"key": "director", "title": "Director", "width": 150},
 	], "released", false)
+	_option(filters, [["All studios", 0], ["Your films", int(_summary().get("player_company_id", 0))]],
+		func(v) -> void: table.set_filter("entity_id", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_search(filters, table)
+	table.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
+	page.add_child(CareerTheme.muted("Figures are each film's headline market: the producer's home market where it played. Simulated releases join the record when their run ends. Double-click a film for its profile.", 12))
 
 
 func _page_finances(page: VBoxContainer) -> void:
 	var sm := _summary()
 	page.add_child(CareerTheme.heading("Finances", 24))
-	page.add_child(CareerTheme.muted("Double-entry books in %s. Opening capital is owner's equity; talent fees, production, marketing and development costs post here as they are paid. Box-office income arrives with releases (next milestone)." % sm.get("currency_code", ""), 13))
+	page.add_child(CareerTheme.muted("Double-entry books in %s. Opening capital is owner's equity; talent fees, production, marketing and development costs post here as they are paid. Theatrical receipts arrive weekly when distributors settle (TEST-ONLY settlement terms for now)." % sm.get("currency_code", ""), 13))
 	_table(page, {"kind": "accounts"}, [
 		{"key": "code", "title": "Account", "sort": "code", "width": 80, "expand": false},
 		{"key": "name", "title": "Name", "width": 200},
@@ -607,6 +776,7 @@ func _advance(kind: String) -> void:
 	var cur := int(sm.get("current_minute", 0))
 	var target := cur
 	match kind:
+		"hour": target = cur + 60
 		"day": target = native.add_days(cur, 1)
 		"week": target = native.add_days(cur, 7)
 		"month": target = native.add_months(cur, 1)

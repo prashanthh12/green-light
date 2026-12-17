@@ -1,5 +1,7 @@
 #include "studio_operations.h"
 
+#include "release_operations.h"
+
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
 #include "../../persistence/career/career_ledger.h"
@@ -543,7 +545,7 @@ namespace greenlight::application::career
         // Public: released credits and their audience scores, shrunk toward an unknown-newcomer prior.
         Sql q(conn,
             "SELECT count(*),COALESCE(sum(h.audience_score),0) FROM movie_credit mc "
-            "JOIN historical_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=?;");
+            "JOIN public_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=?;");
         q.i(person_id);
         if (!q.next()) return q.ok() ? fail(e, "Track record query returned no row.") : q.fail_into(e);
         out = track_from(q.col_i(0), q.col_i(1));
@@ -2007,7 +2009,8 @@ namespace greenlight::application::career
             {StudioAction::RequestRevision, "request_revision"}, {StudioAction::Greenlight, "greenlight"},
             {StudioAction::CancelProject, "cancel_project"}, {StudioAction::ResumeProject, "resume_project"},
             {StudioAction::Announce, "announce"}, {StudioAction::ReleaseTrailer, "release_trailer"},
-            {StudioAction::StartCampaign, "start_campaign"},
+            {StudioAction::StartCampaign, "start_campaign"}, {StudioAction::PlanRelease, "plan_release"},
+            {StudioAction::CancelRelease, "cancel_release"},
         };
     }
 
@@ -2033,13 +2036,25 @@ namespace greenlight::application::career
         return false;
     }
 
+    namespace
+    {
+        /** Release fields join the canonical form only when set, so T3 command hashes are unchanged. */
+        std::string release_suffix(const StudioArgs& a)
+        {
+            if (a.release_at == 0 && a.assignments.empty()) return {};
+            std::string s = "|r" + num(a.release_at);
+            for (const auto& [market, distributor] : a.assignments) s += "|" + num(market) + ":" + num(distributor);
+            return s;
+        }
+    }
+
     std::string studio_action_canonical(StudioAction action, const StudioArgs& a)
     {
         // Length-prefixed text keeps the canonical form unambiguous.
         auto text = [](const std::string& s) { return num(static_cast<std::int64_t>(s.size())) + ":" + s; };
         return std::string(studio_action_name(action)) + "|" + num(a.project_id) + "|" + num(a.role_id) + "|" + num(a.person_id) + "|" +
                num(a.pitch_id) + "|" + num(a.offer_id) + "|" + num(a.market_id) + "|" + num(a.amount_minor) + "|" + num(a.weeks) + "|" +
-               text(a.title) + "|" + text(a.genre) + "|" + text(a.budget_tier) + "|" + text(a.logline);
+               text(a.title) + "|" + text(a.genre) + "|" + text(a.budget_tier) + "|" + text(a.logline) + release_suffix(a);
     }
 
     OpResult apply_studio_action(StudioContext& ctx, std::int64_t actor, StudioAction action, const StudioArgs& a)
@@ -2062,6 +2077,14 @@ namespace greenlight::application::career
         case StudioAction::Announce: r = op_announce(ctx, actor, a.project_id); break;
         case StudioAction::ReleaseTrailer: r = op_release_trailer(ctx, actor, a.project_id); break;
         case StudioAction::StartCampaign: r = op_start_campaign(ctx, actor, a.project_id, a.market_id, a.amount_minor, a.weeks); break;
+        case StudioAction::PlanRelease:
+        {
+            std::vector<DistributionAssignment> plan;
+            for (const auto& [market, distributor] : a.assignments) plan.push_back(DistributionAssignment{market, distributor});
+            r = op_plan_release(ctx, actor, a.project_id, a.release_at, plan);
+            break;
+        }
+        case StudioAction::CancelRelease: r = op_cancel_release(ctx, actor, a.project_id); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());

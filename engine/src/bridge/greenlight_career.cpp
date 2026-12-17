@@ -1,5 +1,7 @@
 #include "greenlight_career.h"
 
+#include "../application/career/release_operations.h"
+
 #include "../application/career/career_world_builder.h"
 #include "../application/career/studio_rules.h"
 #include "../application/career/world_data_pack.h"
@@ -171,6 +173,11 @@ namespace
         d["companies"] = s.companies;
         d["people"] = s.people;
         d["movies"] = s.movies;
+        d["reputation"] = s.reputation;
+        d["committed_minor"] = s.committed_minor;
+        d["available_minor"] = s.cash_minor - s.committed_minor;
+        d["available_text"] = to_godot(money_text(s.cash_minor - s.committed_minor, static_cast<int32_t>(s.minor_scale), s.currency_symbol));
+        d["films_released"] = s.films_released;
         d["world_preset"] = to_godot(s.world_preset);
         d["seed"] = s.seed;
         return d;
@@ -222,6 +229,8 @@ void GreenlightCareer::_bind_methods()
         &GreenlightCareer::submit_studio_command, DEFVAL(int64_t(-1)));
     ClassDB::bind_method(D_METHOD("get_talent_quote", "person_id", "role_kind"), &GreenlightCareer::get_talent_quote);
     ClassDB::bind_method(D_METHOD("get_studio_catalogue"), &GreenlightCareer::get_studio_catalogue);
+    ClassDB::bind_method(D_METHOD("get_distribution_quote", "project_id", "market_id", "distributor_id"),
+                         &GreenlightCareer::get_distribution_quote);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -450,6 +459,14 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     a.genre = to_std(String(args.get("genre", "")));
     a.budget_tier = to_std(String(args.get("budget_tier", "")));
     a.logline = to_std(String(args.get("logline", "")));
+    // T4 release planning: release_at (sim minute) and assignments [{market_id, distributor_id}, ...].
+    a.release_at = int64_t(args.get("release_at", int64_t(0)));
+    const Array assignments = args.get("assignments", Array());
+    for (int64_t i = 0; i < assignments.size(); ++i)
+    {
+        const Dictionary entry = assignments[i];
+        a.assignments.emplace_back(int64_t(entry.get("market_id", int64_t(0))), int64_t(entry.get("distributor_id", int64_t(0))));
+    }
     return submit(std::move(job));
 }
 
@@ -467,6 +484,29 @@ Dictionary GreenlightCareer::get_talent_quote(int64_t person_id, const String &r
     const bool ok = runtime_->talent_quote_for_player(person_id, to_std(role_kind), fee, error);
     d["ok"] = ok;
     d["fee_minor"] = fee;
+    d["error"] = to_godot(error);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_distribution_quote(int64_t project_id, int64_t market_id, int64_t distributor_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::DistributionQuote q;
+    std::string error;
+    const bool ok = runtime_->distribution_quote_for_player(project_id, market_id, distributor_id, q, error);
+    d["ok"] = ok;
+    d["eligible"] = q.eligible;
+    d["accepts"] = q.accepts;
+    d["forecast_share_bp"] = q.forecast_share_bp;
+    d["required_share_bp"] = q.required_share_bp;
+    d["push_awareness"] = q.push_awareness;
+    d["reason"] = to_godot(q.reason);
     d["error"] = to_godot(error);
     return d;
 }
@@ -493,6 +533,19 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     }
     d["budget_tiers"] = tiers;
     d["max_campaign_weeks"] = ac::kCampaignMaxWeeks;
+    // T4 release rules (ADR 0008). Settlement terms are a TEST-ONLY fixture, never a commercial rate.
+    Dictionary release;
+    release["min_lead_days"] = ac::kMinReleaseLeadDays;
+    release["max_lead_days"] = ac::kMaxReleaseLeadDays;
+    release["booking_window_days"] = ac::kBookingWindowDays;
+    release["max_run_weeks"] = ac::kMaxRunWeeks;
+    release["release_weekday"] = int64_t(ac::kWeekdayFriday);
+    release["settlement_policy"] = String(ac::kSettlementPolicyCode);
+    release["settlement_test_only"] = true;
+    release["test_exhibitor_bp"] = ac::kTestExhibitorBp;
+    release["test_distributor_bp"] = ac::kTestDistributorBp;
+    release["settlement_label"] = String("TEST-ONLY settlement terms: placeholder split until the real policy is approved");
+    d["release"] = release;
     // Budgets, fees, schedules and quality weights are provisional (ADR 0006).
     d["provisional"] = true;
     return d;

@@ -59,6 +59,8 @@ namespace godot
                                       int64_t expected_revision);
         Dictionary get_talent_quote(int64_t person_id, const String &role_kind);
         Dictionary get_studio_catalogue() const;
+        /** T4: would this distributor take the film in this market (public forecast only)? */
+        Dictionary get_distribution_quote(int64_t project_id, int64_t market_id, int64_t distributor_id);
         int64_t submit_export(const String &destination_path);
         int64_t submit_import(const String &source_path, bool replace_existing = false);
         void request_cancel();

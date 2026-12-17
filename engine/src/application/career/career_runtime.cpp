@@ -155,6 +155,35 @@ namespace greenlight::application::career
         return ok;
     }
 
+    bool CareerRuntime::distribution_quote_for_player(std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,
+                                                      DistributionQuote& out, std::string& error)
+    {
+        std::int64_t player = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        // Audience interest in a rival's film is private: quotes are for the player's own films only.
+        std::int64_t owner = 0;
+        const std::string sql = "SELECT COALESCE((SELECT lead_company_id FROM project WHERE id=" + std::to_string(project_id) + "),0);";
+        if (!reader_.query_int64(sql.c_str(), owner) || player <= 0 || owner != player)
+        {
+            reader_.execute("COMMIT;");
+            error = "Quotes are only available for your own films.";
+            return false;
+        }
+        const bool ok = quote_distribution(reader_, project_id, market_id, distributor_id, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
     bool CareerRuntime::run_on_worker(const std::function<void(CareerService&)>& fn)
     {
         auto done = std::make_shared<std::promise<void>>();

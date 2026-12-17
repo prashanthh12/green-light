@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace greenlight::application::career
 {
@@ -111,7 +112,9 @@ namespace greenlight::application::career
         ResumeProject = 9,
         Announce = 10,
         ReleaseTrailer = 11,
-        StartCampaign = 12
+        StartCampaign = 12,
+        PlanRelease = 13,   // T4 (release_operations.h)
+        CancelRelease = 14
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -132,6 +135,9 @@ namespace greenlight::application::career
         std::string genre;
         std::string budget_tier;
         std::string logline;
+        // T4 release planning
+        std::int64_t release_at = 0;
+        std::vector<std::pair<std::int64_t, std::int64_t>> assignments; // (market_id, distributor_id)
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */

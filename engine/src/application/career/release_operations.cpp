@@ -1,0 +1,1946 @@
+#include "release_operations.h"
+#include "career_outcomes.h"
+
+#include "../../core/calendar/civil_calendar.h"
+#include "../../core/hash/fnv1a.h"
+#include "../../core/math/wide_arithmetic.h"
+#include "../../persistence/career/career_ledger.h"
+#include "../../persistence/career/sql_query.h"
+#include "world_data_pack.h"
+
+#include <algorithm>
+#include <map>
+#include <optional>
+#include <set>
+#include <vector>
+
+namespace greenlight::application::career
+{
+    namespace pc = persistence::career;
+    using persistence::sqlite::SqliteConnection;
+    using pc::Sql;
+
+    namespace
+    {
+        namespace cal = core::calendar;
+        constexpr std::int64_t kDay = cal::kCalMinutesPerDay;
+        constexpr std::size_t kFundsPrefix = sizeof("insufficient_funds: ") - 1U;
+
+        bool fail(std::string* error_message, std::string msg)
+        {
+            if (error_message != nullptr) *error_message = std::move(msg);
+            return false;
+        }
+
+        OpResult from_error(const std::string& why)
+        {
+            if (pc::is_insufficient_funds(why)) return OpResult::error("insufficient_funds", why.substr(kFundsPrefix));
+            return OpResult::error("failed", why);
+        }
+
+        std::string num(std::int64_t v) { return std::to_string(v); }
+        std::string js(const std::string& s) { return "\"" + pc::json_escape(s) + "\""; }
+        std::string release_group(std::int64_t run_id) { return "release:" + num(run_id); }
+        /** 0..10000 rating as the UI shows it: 52.4 */
+        std::string points(std::int64_t v) { return num(v / 100) + "." + num((v % 100) / 10); }
+        /** Amount in a currency for inbox text: "QND 1,186,379.35". */
+        std::string money(SqliteConnection& conn, std::int64_t minor, const std::string& currency)
+        {
+            std::int64_t scale = 2;
+            {
+                Sql q(conn, "SELECT minor_scale FROM currency WHERE code=?;");
+                q.t(currency);
+                if (q.next()) scale = q.col_i(0);
+            }
+            std::int64_t unit = 1;
+            for (std::int64_t i = 0; i < scale; ++i) unit *= 10;
+            const bool neg = minor < 0;
+            const std::uint64_t mag = neg ? static_cast<std::uint64_t>(-(minor + 1)) + 1U : static_cast<std::uint64_t>(minor);
+            std::string whole = std::to_string(mag / static_cast<std::uint64_t>(unit));
+            for (int pos = static_cast<int>(whole.size()) - 3; pos > 0; pos -= 3) whole.insert(static_cast<std::size_t>(pos), ",");
+            std::string frac;
+            if (scale > 0)
+            {
+                frac = std::to_string(mag % static_cast<std::uint64_t>(unit));
+                frac = "." + std::string(static_cast<std::size_t>(scale) - frac.size(), '0') + frac;
+            }
+            return currency + " " + (neg ? "-" : "") + whole + frac;
+        }
+
+        std::int64_t clampv(std::int64_t v, std::int64_t lo, std::int64_t hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+        std::int64_t isqrt(std::int64_t v)
+        {
+            if (v <= 0) return 0;
+            std::int64_t x = v, y = (x + 1) / 2;
+            while (y < x)
+            {
+                x = y;
+                y = (x + v / x) / 2;
+            }
+            return x;
+        }
+
+        /** floor(a * b / c), exact over a 128-bit intermediate (identical on every platform). */
+        bool mul_div(std::int64_t a, std::int64_t b, std::int64_t c, std::int64_t& out) { return core::math::mul_div_floor(a, b, c, out); }
+
+        /** Largest-remainder split of `total` in proportion to `weights` (sums exactly to total). */
+        std::vector<std::int64_t> apportion(std::int64_t total, const std::vector<std::int64_t>& weights)
+        {
+            std::vector<std::int64_t> out(weights.size(), 0);
+            std::int64_t sum = 0;
+            for (std::int64_t w : weights) sum += std::max<std::int64_t>(0, w);
+            if (total <= 0 || sum <= 0 || weights.empty()) return out;
+            std::vector<std::pair<std::int64_t, std::size_t>> rem;
+            std::int64_t given = 0;
+            for (std::size_t i = 0; i < weights.size(); ++i)
+            {
+                const std::int64_t w = std::max<std::int64_t>(0, weights[i]);
+                std::int64_t share = 0;
+                if (!mul_div(total, w, sum, share)) share = 0; // cannot happen: w <= sum, so share <= total
+                out[i] = share;
+                given += share;
+                rem.emplace_back(core::math::mul_mod(total, w, sum), i);
+            }
+            std::stable_sort(rem.begin(), rem.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            for (std::size_t k = 0; given < total && k < rem.size(); ++k)
+            {
+                if (weights[rem[k].second] <= 0) continue;
+                ++out[rem[k].second];
+                ++given;
+            }
+            for (std::size_t k = 0; given < total && k < out.size(); ++k)
+            {
+                if (weights[k] > 0)
+                {
+                    out[k] += total - given;
+                    given = total;
+                }
+            }
+            return out;
+        }
+
+        // ------------------------------------------------------------ markets and circuits
+        struct MarketParams
+        {
+            std::int64_t id = 0;
+            std::string code;
+            std::string name;
+            std::string currency;
+            std::string language;
+            std::int64_t population = 0;
+            std::int64_t adm_milli = 0;
+            std::int64_t price = 1;
+            std::int64_t demand_index = 0;
+            std::int64_t tax_bp = 0;
+            std::int64_t background = 1;
+        };
+
+        bool load_markets(SqliteConnection& conn, std::map<std::int64_t, MarketParams>& out, std::string* e)
+        {
+            out.clear();
+            Sql q(conn,
+                "SELECT m.id,m.code,m.name,m.currency_code,m.language_code,s.population,s.admissions_per_capita_milli,"
+                "s.avg_ticket_price_minor,s.demand_index,x.ticket_tax_bp,x.background_attraction "
+                "FROM market m JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id) "
+                "JOIN market_exhibition x ON x.market_id=m.id ORDER BY m.id;");
+            while (q.next())
+            {
+                MarketParams m;
+                m.id = q.col_i(0);
+                m.code = q.col_t(1);
+                m.name = q.col_t(2);
+                m.currency = q.col_t(3);
+                m.language = q.col_t(4);
+                m.population = q.col_i(5);
+                m.adm_milli = q.col_i(6);
+                m.price = std::max<std::int64_t>(1, q.col_i(7));
+                m.demand_index = q.col_i(8);
+                m.tax_bp = q.col_i(9);
+                m.background = std::max<std::int64_t>(1, q.col_i(10));
+                out[m.id] = m;
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        std::int64_t annual_admissions(const MarketParams& m) { return m.population / 1000 * m.adm_milli; }
+
+        /** Cinema admissions available in a market on one day (all films, simulated or not). */
+        std::int64_t pool_day(const MarketParams& m, std::int64_t day)
+        {
+            const std::int64_t yearly = annual_admissions(m) / 10000 * m.demand_index;
+            return yearly / 365 * kWeekdayBp[cal::weekday_from_minute(day)] / 10000;
+        }
+
+        struct Circuit
+        {
+            std::int64_t id = 0;
+            std::int64_t exhibitor_id = 0;
+            std::int64_t market_id = 0;
+            std::int64_t screens = 0;
+            std::int64_t avg_seats = 0;
+        };
+
+        bool load_circuits(SqliteConnection& conn, std::map<std::int64_t, std::vector<Circuit>>& by_market, std::string* e)
+        {
+            by_market.clear();
+            Sql q(conn,
+                "SELECT ci.id,ci.exhibitor_id,ci.market_id,ci.screens,ci.avg_seats FROM cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id "
+                "WHERE co.status='active' ORDER BY ci.market_id,ci.id;");
+            while (q.next()) by_market[q.col_i(2)].push_back(Circuit{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4)});
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        // ------------------------------------------------------------ run-market state
+        struct RunMarket
+        {
+            std::int64_t run_id = 0;
+            std::int64_t market_id = 0;
+            std::int64_t contract_id = 0;
+            std::int64_t project_id = 0;
+            std::int64_t producer_id = 0;
+            std::int64_t distributor_id = 0;
+            std::int64_t movie_id = 0;
+            std::string run_status;
+            std::string status;
+            std::int64_t release_at = 0;
+            std::int64_t booking_opens_at = 0;
+            std::int64_t awareness = 0;
+            std::int64_t anticipation = 0;
+            std::int64_t star = 0;
+            std::int64_t genre_fit = 0;
+            std::int64_t language_bp = 10000;
+            std::optional<std::int64_t> wom;
+            std::int64_t wom_weight = 0;
+            std::int64_t admissions_total = 0;
+            std::int64_t gross_total = 0;
+            std::int64_t last_week_demand = 0;
+            std::optional<std::int64_t> ended_at;
+            std::int64_t runtime = 120;
+            std::int64_t quality = 5000; // hidden; used only inside the simulation
+            std::string title;
+            bool dirty = false;
+        };
+
+        bool load_active_run_markets(SqliteConnection& conn, std::vector<RunMarket>& out, std::string* e)
+        {
+            out.clear();
+            Sql q(conn,
+                "SELECT rm.run_id,rm.market_id,rm.contract_id,r.project_id,r.producer_id,c.distributor_id,r.movie_id,r.status,rm.status,"
+                "r.release_at,r.booking_opens_at,rm.awareness,rm.anticipation,rm.star_power,rm.genre_fit,rm.language_bp,rm.wom,rm.wom_weight,"
+                "rm.admissions_total,rm.gross_total_minor,rm.last_week_demand,rm.ended_at,v.runtime_minutes,"
+                "COALESCE((SELECT qa.overall_score FROM quality_assessment qa WHERE qa.movie_id=r.movie_id ORDER BY qa.assessed_at DESC LIMIT 1),5000),"
+                "mv.title "
+                "FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN distribution_contract c ON c.id=rm.contract_id "
+                "JOIN movie_version v ON v.id=r.version_id JOIN movie mv ON mv.id=r.movie_id "
+                "WHERE r.status IN('planned','booking','playing') ORDER BY rm.run_id,rm.market_id;");
+            while (q.next())
+            {
+                RunMarket r;
+                r.run_id = q.col_i(0);
+                r.market_id = q.col_i(1);
+                r.contract_id = q.col_i(2);
+                r.project_id = q.col_i(3);
+                r.producer_id = q.col_i(4);
+                r.distributor_id = q.col_i(5);
+                r.movie_id = q.col_i(6);
+                r.run_status = q.col_t(7);
+                r.status = q.col_t(8);
+                r.release_at = q.col_i(9);
+                r.booking_opens_at = q.col_i(10);
+                r.awareness = q.col_i(11);
+                r.anticipation = q.col_i(12);
+                r.star = q.col_i(13);
+                r.genre_fit = q.col_i(14);
+                r.language_bp = q.col_i(15);
+                r.wom = q.col_opt(16);
+                r.wom_weight = q.col_i(17);
+                r.admissions_total = q.col_i(18);
+                r.gross_total = q.col_i(19);
+                r.last_week_demand = q.col_i(20);
+                r.ended_at = q.col_opt(21);
+                r.runtime = q.col_i(22);
+                r.quality = q.col_i(23);
+                r.title = q.col_t(24);
+                out.push_back(std::move(r));
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool save_run_market(SqliteConnection& conn, const RunMarket& r, std::string* e)
+        {
+            Sql u(conn,
+                "UPDATE release_market SET status=?,awareness=?,anticipation=?,wom=?,wom_weight=?,admissions_total=?,gross_total_minor=?,"
+                "last_week_demand=?,ended_at=? WHERE run_id=? AND market_id=?;");
+            u.t(r.status).i(clampv(r.awareness, 0, 10000)).i(clampv(r.anticipation, 0, 10000)).opt(r.wom).i(r.wom_weight)
+                .i(r.admissions_total).i(r.gross_total).i(r.last_week_demand).opt(r.ended_at).i(r.run_id).i(r.market_id);
+            return u.exec(e);
+        }
+
+        // ------------------------------------------------------------ demand model
+        std::int64_t appeal_of(std::int64_t anticipation, std::int64_t star, std::int64_t genre, const std::optional<std::int64_t>& wom,
+                               std::int64_t wom_weight)
+        {
+            if (!wom.has_value())
+            {
+                return (anticipation * kWeightAnticipationPct + star * kWeightStarPct + genre * kWeightGenrePct) / 100;
+            }
+            const std::int64_t eff = (anticipation * kWomPriorWeight + *wom * wom_weight) / (kWomPriorWeight + wom_weight);
+            return (eff * kPostWeightWomPct + star * kPostWeightStarPct + genre * kPostWeightGenrePct) / 100;
+        }
+
+        std::int64_t novelty_bp(std::int64_t release_at, const std::optional<std::int64_t>& wom, std::int64_t day)
+        {
+            if (day < release_at) return 10000;
+            const std::int64_t days = (day - release_at) / kDay;
+            const std::int64_t weeks = std::min<std::int64_t>(days / 7, 60);
+            const std::int64_t rem = days % 7;
+            const std::int64_t decay = novelty_decay_bp(wom.value_or(5000));
+            std::int64_t nk = 10000;
+            for (std::int64_t k = 0; k < weeks; ++k) nk = nk * (10000 - decay) / 10000;
+            const std::int64_t nk1 = nk * (10000 - decay) / 10000;
+            return nk - (nk - nk1) * rem / 7;
+        }
+
+        /** Attraction in 1e-8 units of "everyone aware and delighted" (0 .. ~1.2e8): awareness x appeal^2.5. */
+        std::int64_t attraction_raw(std::int64_t awareness, std::int64_t appeal, std::int64_t novelty, std::int64_t language_bp,
+                                    const std::optional<std::int64_t>& wom)
+        {
+            const std::int64_t p = clampv(appeal, 0, 10000);
+            const std::int64_t p25 = p * p / 10000 * isqrt(p * 10000) / 10000; // appeal^2.5 on the 0..10000 scale
+            std::int64_t a = clampv(awareness, 0, 10000) * p25;
+            a = a * novelty / 10000;
+            a = a * language_bp / 10000;
+            a = a * repeat_viewing_bp(wom.value_or(0)) / 10000;
+            return a;
+        }
+
+        std::int64_t attraction(const RunMarket& r, std::int64_t day)
+        {
+            if (day < r.release_at) return 0;
+            return attraction_raw(r.awareness, appeal_of(r.anticipation, r.star, r.genre_fit, r.wom, r.wom_weight),
+                                  novelty_bp(r.release_at, r.wom, day), r.language_bp, r.wom);
+        }
+
+        bool plays_on(const RunMarket& r, std::int64_t day)
+        {
+            if (r.status != "booking" && r.status != "playing") return false;
+            if (day < r.release_at) return false;
+            if (r.ended_at.has_value() && day >= *r.ended_at) return false;
+            return true;
+        }
+
+        /** Sum of attractions of everything playing in a market on a day. */
+        std::int64_t market_attraction(const std::vector<RunMarket>& rms, std::int64_t market_id, std::int64_t day)
+        {
+            std::int64_t s = 0;
+            for (const RunMarket& r : rms)
+            {
+                if (r.market_id == market_id && plays_on(r, day)) s += attraction(r, day);
+            }
+            return s;
+        }
+
+        std::int64_t demand_for(const RunMarket& r, const MarketParams& m, std::int64_t day, std::int64_t market_sum)
+        {
+            const std::int64_t a = attraction(r, day);
+            if (a <= 0) return 0;
+            std::int64_t d = 0;
+            if (!mul_div(pool_day(m, day), a, kTrackedCompetitionX * market_sum + m.background, d)) return 0;
+            return d;
+        }
+
+        // ------------------------------------------------------------ public inputs for a film in a market
+        struct FilmInputs
+        {
+            std::int64_t movie_id = 0;
+            std::int64_t version_id = 0;
+            std::int64_t runtime = 0;
+            std::string language;
+            std::string genre;
+            std::string title;
+        };
+
+        bool load_film(SqliteConnection& conn, std::int64_t project_id, std::optional<FilmInputs>& out, std::string* e)
+        {
+            out.reset();
+            Sql q(conn,
+                "SELECT mv.id,v.id,v.runtime_minutes,v.language_code,mv.genre_code,mv.title FROM movie mv JOIN movie_version v ON v.movie_id=mv.id "
+                "WHERE mv.project_id=? AND v.state='approved' ORDER BY v.id LIMIT 1;");
+            q.i(project_id);
+            if (q.next()) out = FilmInputs{q.col_i(0), q.col_i(1), q.col_i(2), q.col_t(3), q.col_t(4), q.col_t(5)};
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool star_power(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t& out, std::string* e)
+        {
+            out = 0;
+            std::vector<std::int64_t> people;
+            {
+                Sql q(conn,
+                    "SELECT person_id FROM movie_credit WHERE movie_id=? AND (role_kind='director' OR (role_kind='lead_actor' AND billing_order<=2)) "
+                    "ORDER BY role_kind,billing_order;");
+                q.i(movie_id);
+                while (q.next()) people.push_back(q.col_i(0));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (people.empty()) return true;
+            std::int64_t sum = 0;
+            for (std::int64_t p : people)
+            {
+                std::int64_t pop = 0;
+                if (!studio_detail::person_popularity(conn, p, market_id, pop)) return fail(e, conn.last_error());
+                sum += pop;
+            }
+            out = sum / static_cast<std::int64_t>(people.size());
+            return true;
+        }
+
+        bool genre_fit(SqliteConnection& conn, std::int64_t market_id, const std::string& genre, std::int64_t& out, std::string* e)
+        {
+            out = 5000;
+            Sql q(conn, "SELECT affinity FROM market_genre_affinity WHERE market_id=? AND genre_code=?;");
+            q.i(market_id).t(genre);
+            if (q.next()) out = q.col_i(0);
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool audience_now(SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, std::int64_t& awareness,
+                          std::int64_t& anticipation, bool& found, std::string* e)
+        {
+            awareness = 0;
+            anticipation = kDefaultAnticipation;
+            found = false;
+            Sql q(conn, "SELECT awareness,anticipation FROM audience_snapshot WHERE project_id=? AND market_id=? ORDER BY id DESC LIMIT 1;");
+            q.i(project_id).i(market_id);
+            if (q.next())
+            {
+                awareness = q.col_i(0);
+                anticipation = q.col_i(1);
+                found = true;
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        struct CompanyLite
+        {
+            std::int64_t id = 0;
+            std::string name;
+            std::int64_t home_market_id = 0;
+            std::string currency;
+            std::int64_t reputation = 0;
+            bool active = false;
+            bool distributor = false;
+            bool is_player = false;
+        };
+
+        bool load_company_lite(SqliteConnection& conn, std::int64_t id, CompanyLite& out, std::string* e)
+        {
+            out = CompanyLite{};
+            Sql q(conn,
+                "SELECT c.id,c.name,c.home_market_id,c.operating_currency,c.reputation,c.status='active',"
+                "EXISTS(SELECT 1 FROM company_role r WHERE r.company_id=c.id AND r.role='distributor'),c.is_player "
+                "FROM company c WHERE c.id=?;");
+            q.i(id);
+            if (q.next())
+            {
+                out.id = q.col_i(0);
+                out.name = q.col_t(1);
+                out.home_market_id = q.col_i(2);
+                out.currency = q.col_t(3);
+                out.reputation = q.col_i(4);
+                out.active = q.col_i(5) != 0;
+                out.distributor = q.col_i(6) != 0;
+                out.is_player = q.col_i(7) != 0;
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool event_pending(SqliteConnection& conn, const char* kind, bool& out, std::string* e)
+        {
+            std::int64_t n = 0;
+            Sql q(conn, "SELECT count(*) FROM scheduled_event WHERE kind=? AND state='pending';");
+            q.t(kind);
+            if (!q.one(n, e)) return false;
+            out = n > 0;
+            return true;
+        }
+    }
+
+    std::int64_t shows_per_screen_for_runtime(std::int64_t runtime_minutes) noexcept
+    {
+        if (runtime_minutes <= 0) return 0;
+        if (runtime_minutes + kTurnaroundMinutes <= kSlotMinutes) return kSlotsPerScreen;
+        if (runtime_minutes + kTurnaroundMinutes <= kLongSlotMinutes) return kLongSlotsPerScreen;
+        return 0;
+    }
+
+    // =====================================================================
+    // Distribution quotes and planning
+    // =====================================================================
+
+    bool quote_distribution(SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,
+                            DistributionQuote& out, std::string* e)
+    {
+        out = DistributionQuote{};
+        CompanyLite d;
+        if (!load_company_lite(conn, distributor_id, d, e)) return false;
+        if (d.id == 0 || !d.active || !d.distributor)
+        {
+            out.reason = "Not an active distributor.";
+            return true;
+        }
+        if (d.home_market_id != market_id)
+        {
+            out.reason = d.name + " does not distribute in that market.";
+            return true;
+        }
+        std::map<std::int64_t, MarketParams> markets;
+        if (!load_markets(conn, markets, e)) return false;
+        const auto mit = markets.find(market_id);
+        if (mit == markets.end())
+        {
+            out.reason = "Unknown market.";
+            return true;
+        }
+        std::optional<FilmInputs> film;
+        if (!load_film(conn, project_id, film, e)) return false;
+        if (!film.has_value())
+        {
+            out.reason = "The film is not finished.";
+            return true;
+        }
+        std::int64_t awareness = 0, anticipation = 0, star = 0, fit = 0;
+        bool found = false;
+        if (!audience_now(conn, project_id, market_id, awareness, anticipation, found, e)) return false;
+        if (!star_power(conn, film->movie_id, market_id, star, e)) return false;
+        if (!genre_fit(conn, market_id, film->genre, fit, e)) return false;
+        const std::int64_t language = film->language == mit->second.language ? 10000 : kForeignLanguageBp;
+        out.eligible = true;
+        out.push_awareness = release_push_awareness(d.reputation);
+        const std::int64_t a = attraction_raw(std::max(awareness, out.push_awareness), appeal_of(anticipation, star, fit, std::nullopt, 0),
+                                              10000, language, std::nullopt);
+        std::int64_t share = 0;
+        if (!mul_div(a, 10000, kTrackedCompetitionX * a + mit->second.background, share)) share = 0;
+        out.forecast_share_bp = share;
+        out.required_share_bp = distributor_min_share_bp(d.reputation);
+        out.accepts = share >= out.required_share_bp;
+        if (!out.accepts) out.reason = d.name + " expects too small an audience for this film.";
+        return true;
+    }
+
+    OpResult op_plan_release(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, std::int64_t release_at,
+                             const std::vector<DistributionAssignment>& assignments)
+    {
+        SqliteConnection& conn = ctx.conn();
+        std::string e;
+        studio_detail::ProjectInfo p;
+        if (!studio_detail::load_project(conn, project_id, p, &e)) return from_error(e);
+        if (p.id == 0) return OpResult::error("not_found", "Project not found.");
+        if (p.company_id != actor) return OpResult::error("not_owner", "This project belongs to another studio.");
+        if (p.stage != "release_ready") return OpResult::error("invalid_stage", "Only a finished film waiting for release can be released.");
+        {
+            std::int64_t active = 0;
+            Sql q(conn, "SELECT count(*) FROM release_run WHERE project_id=? AND status IN('planned','booking','playing');");
+            q.i(project_id);
+            if (!q.one(active, &e)) return from_error(e);
+            if (active > 0) return OpResult::error("invalid_stage", "This film already has a release planned.");
+        }
+        std::optional<FilmInputs> film;
+        if (!load_film(conn, project_id, film, &e)) return from_error(e);
+        if (!film.has_value()) return OpResult::error("invalid_stage", "The film has no approved version to release.");
+        if (shows_per_screen_for_runtime(film->runtime) == 0)
+        {
+            return OpResult::error("invalid_command", "The film is too long for any cinema show slot.");
+        }
+        const std::int64_t today = cal::start_of_day(ctx.now());
+        if (release_at != cal::start_of_day(release_at)) return OpResult::error("invalid_command", "A release starts at the beginning of a day.");
+        if (cal::weekday_from_minute(release_at) != kWeekdayFriday)
+        {
+            return OpResult::error("invalid_command", "Films open on a Friday (programme weeks run Friday to Thursday).");
+        }
+        if (release_at < today + kMinReleaseLeadDays * kDay)
+        {
+            return OpResult::error("invalid_command", "Releases must be planned at least " + num(kMinReleaseLeadDays) + " days ahead.");
+        }
+        if (release_at > today + kMaxReleaseLeadDays * kDay)
+        {
+            return OpResult::error("invalid_command", "Releases can be planned at most a year ahead.");
+        }
+        if (assignments.empty()) return OpResult::error("invalid_command", "Choose at least one market and distributor.");
+
+        std::map<std::int64_t, MarketParams> markets;
+        if (!load_markets(conn, markets, &e)) return from_error(e);
+        if (assignments.size() > markets.size()) return OpResult::error("invalid_command", "Too many markets.");
+        std::set<std::int64_t> seen;
+        std::vector<DistributionQuote> quotes;
+        for (const DistributionAssignment& a : assignments)
+        {
+            const auto mit = markets.find(a.market_id);
+            if (mit == markets.end()) return OpResult::error("invalid_command", "Unknown market.");
+            if (!seen.insert(a.market_id).second) return OpResult::error("invalid_command", "Each market can have only one distributor per release.");
+            if (a.distributor_id == actor) return OpResult::error("invalid_command", "A studio cannot distribute its own film in T4.");
+            std::int64_t circuits = 0;
+            {
+                Sql q(conn,
+                    "SELECT count(*) FROM cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id WHERE ci.market_id=? AND co.status='active';");
+                q.i(a.market_id);
+                if (!q.one(circuits, &e)) return from_error(e);
+            }
+            if (circuits == 0) return OpResult::error("invalid_command", mit->second.name + " has no cinemas to book.");
+            DistributionQuote quote;
+            if (!quote_distribution(conn, project_id, a.market_id, a.distributor_id, quote, &e)) return from_error(e);
+            if (!quote.eligible) return OpResult::error("invalid_command", quote.reason);
+            if (!quote.accepts) return OpResult::error("refused", quote.reason + " (" + mit->second.name + ")");
+            quotes.push_back(quote);
+        }
+
+        const std::int64_t now = ctx.now();
+        const std::int64_t booking_opens = release_at - kBookingWindowDays * kDay;
+        Sql run(conn,
+            "INSERT INTO release_run(project_id,movie_id,version_id,producer_id,kind,release_at,booking_opens_at,planned_at,status) "
+            "VALUES(?,?,?,?,'original',?,?,?,'planned');");
+        run.i(project_id).i(film->movie_id).i(film->version_id).i(actor).i(release_at).i(booking_opens).i(now);
+        if (!run.exec(&e)) return from_error(e);
+        const std::int64_t run_id = pc::last_insert_id(conn);
+
+        const std::string params =
+            "{\"basis\":\"net_receipts=gross-ticket_tax\",\"exhibitor_bp\":" + num(kTestExhibitorBp) + ",\"distributor_bp\":" +
+            num(kTestDistributorBp) + ",\"producer\":\"remainder\",\"rounding\":\"floor_shares_producer_takes_remainder\","
+            "\"settlement\":\"weekly_thursday\",\"label\":\"TEST-ONLY: not a commercial rate\"}";
+        for (std::size_t i = 0; i < assignments.size(); ++i)
+        {
+            const DistributionAssignment& a = assignments[i];
+            const MarketParams& m = markets.at(a.market_id);
+            Sql c(conn,
+                "INSERT INTO distribution_contract(run_id,market_id,distributor_id,producer_id,currency_code,status,signed_at) "
+                "VALUES(?,?,?,?,?,'signed',?);");
+            c.i(run_id).i(a.market_id).i(a.distributor_id).i(actor).t(m.currency).i(now);
+            if (!c.exec(&e)) return from_error(e);
+            const std::int64_t contract_id = pc::last_insert_id(conn);
+            Sql t(conn,
+                "INSERT INTO distribution_terms(contract_id,revision,effective_from,policy_code,test_only,exhibitor_bp,distributor_bp,params_json,"
+                "signed_at,rule_version_id) VALUES(?,1,?,?,1,?,?,?,?,?);");
+            t.i(contract_id).i(release_at).t(kSettlementPolicyCode).i(kTestExhibitorBp).i(kTestDistributorBp).t(params).i(now).i(kRuleSettlement);
+            if (!t.exec(&e)) return from_error(e);
+
+            std::int64_t awareness = 0, anticipation = 0, star = 0, fit = 0;
+            bool found = false;
+            if (!audience_now(conn, project_id, a.market_id, awareness, anticipation, found, &e)) return from_error(e);
+            if (!star_power(conn, film->movie_id, a.market_id, star, &e)) return from_error(e);
+            if (!genre_fit(conn, a.market_id, film->genre, fit, &e)) return from_error(e);
+            const std::int64_t language = film->language == m.language ? 10000 : kForeignLanguageBp;
+            Sql rm(conn,
+                "INSERT INTO release_market(run_id,market_id,contract_id,status,awareness,anticipation,star_power,genre_fit,language_bp) "
+                "VALUES(?,?,?,'planned',?,?,?,?,?);");
+            rm.i(run_id).i(a.market_id).i(contract_id).i(clampv(awareness, 0, 10000)).i(clampv(anticipation, 0, 10000)).i(clampv(star, 0, 10000))
+                .i(clampv(fit, 0, 10000)).i(language);
+            if (!rm.exec(&e)) return from_error(e);
+        }
+
+        bool pending = false;
+        if (!event_pending(conn, kEventReleaseDaily, pending, &e)) return from_error(e);
+        if (!pending && !ctx.schedule(today + kDay, kPriorityReleaseDaily, kEventReleaseDaily, std::nullopt, "{}", &e)) return from_error(e);
+
+        if (!ctx.notify_player(actor, "release.planned", "Release planned: " + p.title,
+                               p.title + " opens on " + cal::format_minute(release_at) + " in " + num(static_cast<std::int64_t>(assignments.size())) +
+                                   " market(s). CineBook bookings open on " + cal::format_minute(booking_opens) +
+                                   ". Settlement terms are TEST-ONLY until the real policy is approved.",
+                               "{\"project_id\":" + num(project_id) + ",\"run_id\":" + num(run_id) + "}", &e))
+        {
+            return from_error(e);
+        }
+        return OpResult::success(run_id, "{\"run_id\":" + num(run_id) + ",\"release_at\":" + num(release_at) + ",\"booking_opens_at\":" +
+                                             num(booking_opens) + ",\"markets\":" + num(static_cast<std::int64_t>(assignments.size())) +
+                                             ",\"settlement\":\"test_only\"}");
+    }
+
+    OpResult op_cancel_release(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
+    {
+        SqliteConnection& conn = ctx.conn();
+        std::string e;
+        studio_detail::ProjectInfo p;
+        if (!studio_detail::load_project(conn, project_id, p, &e)) return from_error(e);
+        if (p.id == 0) return OpResult::error("not_found", "Project not found.");
+        if (p.company_id != actor) return OpResult::error("not_owner", "This project belongs to another studio.");
+        std::int64_t run_id = 0;
+        std::string status;
+        {
+            Sql q(conn, "SELECT id,status FROM release_run WHERE project_id=? AND status IN('planned','booking','playing');");
+            q.i(project_id);
+            if (q.next())
+            {
+                run_id = q.col_i(0);
+                status = q.col_t(1);
+            }
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (run_id == 0) return OpResult::error("invalid_stage", "This film has no planned release.");
+        if (status != "planned") return OpResult::error("invalid_stage", "Bookings have opened; the release can no longer be withdrawn.");
+        const std::int64_t now = ctx.now();
+        Sql r(conn, "UPDATE release_run SET status='cancelled',ended_at=? WHERE id=?;");
+        r.i(now).i(run_id);
+        if (!r.exec(&e)) return from_error(e);
+        Sql c(conn, "UPDATE distribution_contract SET status='cancelled',ended_at=? WHERE run_id=?;");
+        c.i(now).i(run_id);
+        if (!c.exec(&e)) return from_error(e);
+        Sql m(conn, "UPDATE release_market SET status='cancelled',ended_at=? WHERE run_id=?;");
+        m.i(now).i(run_id);
+        if (!m.exec(&e)) return from_error(e);
+        return OpResult::success(run_id);
+    }
+
+    bool amend_distribution_terms(SqliteConnection& conn, std::int64_t contract_id, std::int64_t effective_from, const std::string& policy_code,
+                                  bool test_only, std::int64_t exhibitor_bp, std::int64_t distributor_bp, std::int64_t now,
+                                  std::int64_t& out_terms_id, std::string* e)
+    {
+        out_terms_id = 0;
+        std::string status;
+        {
+            Sql q(conn, "SELECT status FROM distribution_contract WHERE id=?;");
+            q.i(contract_id);
+            if (q.next()) status = q.col_t(0);
+            if (!q.ok()) return q.fail_into(e);
+        }
+        if (status != "signed" && status != "active") return fail(e, "Only a signed or active contract can be amended.");
+        if (effective_from != cal::start_of_day(effective_from) || effective_from < cal::start_of_day(now))
+        {
+            return fail(e, "Amendments apply from a future day only.");
+        }
+        if (exhibitor_bp < 0 || distributor_bp < 0 || exhibitor_bp + distributor_bp > 10000) return fail(e, "Shares exceed net receipts.");
+        std::int64_t last_settled = -1;
+        {
+            Sql q(conn, "SELECT COALESCE(max(day),-1) FROM show_day WHERE contract_id=? AND settlement_id IS NOT NULL;");
+            q.i(contract_id);
+            if (!q.one(last_settled, e)) return false;
+        }
+        if (effective_from <= last_settled) return fail(e, "Settled show days cannot be re-priced.");
+        std::int64_t revision = 0;
+        {
+            Sql q(conn, "SELECT COALESCE(max(revision),0)+1 FROM distribution_terms WHERE contract_id=?;");
+            q.i(contract_id);
+            if (!q.one(revision, e)) return false;
+        }
+        const std::string params = "{\"basis\":\"net_receipts=gross-ticket_tax\",\"exhibitor_bp\":" + num(exhibitor_bp) + ",\"distributor_bp\":" +
+                                   num(distributor_bp) + ",\"producer\":\"remainder\",\"amendment\":true" +
+                                   (test_only ? std::string(",\"label\":\"TEST-ONLY: not a commercial rate\"") : std::string()) + "}";
+        Sql t(conn,
+            "INSERT INTO distribution_terms(contract_id,revision,effective_from,policy_code,test_only,exhibitor_bp,distributor_bp,params_json,"
+            "signed_at,rule_version_id) VALUES(?,?,?,?,?,?,?,?,?,?);");
+        t.i(contract_id).i(revision).i(effective_from).t(policy_code).i(test_only ? 1 : 0).i(exhibitor_bp).i(distributor_bp).t(params).i(now)
+            .i(kRuleSettlement);
+        if (!t.exec(e)) return false;
+        out_terms_id = pc::last_insert_id(conn);
+        return true;
+    }
+
+    // =====================================================================
+    // The daily theatrical market
+    // =====================================================================
+
+    namespace
+    {
+        struct Tick
+        {
+            EventContext& ectx;
+            SqliteConnection& conn;
+            std::int64_t today = 0;
+            std::map<std::int64_t, MarketParams> markets;
+            std::map<std::int64_t, std::vector<Circuit>> circuits;
+            std::vector<RunMarket> rms;
+            struct Note
+            {
+                std::string title, body, payload;
+            };
+            std::map<std::pair<std::int64_t, std::string>, std::vector<Note>> notes;
+
+            /** Queues an inbox item for the player only; same-kind items of one day merge into one. */
+            void notify(std::int64_t company, const std::string& kind, std::string title, std::string body, std::string payload)
+            {
+                if (company != ectx.state().player_company_id) return;
+                notes[{company, kind}].push_back(Note{std::move(title), std::move(body), std::move(payload)});
+            }
+
+            bool flush(std::string* e)
+            {
+                for (const auto& [key, list] : notes)
+                {
+                    if (list.size() == 1U)
+                    {
+                        if (!ectx.notify(key.first, key.second, list[0].title, list[0].body, list[0].payload, {}, false, e)) return false;
+                        continue;
+                    }
+                    std::string body;
+                    for (const Note& n : list) body += (body.empty() ? "" : "\n") + n.body;
+                    if (!ectx.notify(key.first, key.second, num(static_cast<std::int64_t>(list.size())) + " releases: " + list[0].title + " and more",
+                                     body, list[0].payload, {}, false, e))
+                    {
+                        return false;
+                    }
+                }
+                notes.clear();
+                return true;
+            }
+        };
+
+        // ------------------------------------------------ 1. recognition
+        bool recognise(Tick& t, std::string* e)
+        {
+            for (RunMarket& r : t.rms)
+            {
+                if (r.status != "booking" && r.status != "playing" && r.status != "ended") continue;
+                const MarketParams& m = t.markets.at(r.market_id);
+                struct Day
+                {
+                    std::int64_t day, sold, gross;
+                };
+                std::vector<Day> days;
+                {
+                    Sql q(t.conn,
+                        "SELECT day,sold,gross_minor FROM show_day WHERE run_id=? AND market_id=? AND recognized_at IS NULL AND day<? ORDER BY day;");
+                    q.i(r.run_id).i(r.market_id).i(t.today);
+                    while (q.next()) days.push_back(Day{q.col_i(0), q.col_i(1), q.col_i(2)});
+                    if (!q.ok()) return q.fail_into(e);
+                }
+                for (const Day& d : days)
+                {
+                    const std::int64_t admissions = d.sold - d.sold * kNoShowBp / 10000;
+                    std::int64_t tax = 0;
+                    if (!mul_div(d.gross, m.tax_bp, 10000, tax)) return fail(e, "Ticket tax overflows.");
+                    const std::int64_t net = d.gross - tax;
+                    Sql u(t.conn,
+                        "UPDATE show_day SET recognized_at=?,admissions=?,tax_minor=?,net_minor=? WHERE run_id=? AND market_id=? AND day=? "
+                        "AND recognized_at IS NULL;");
+                    u.i(t.today).i(admissions).i(tax).i(net).i(r.run_id).i(r.market_id).i(d.day);
+                    if (!u.exec(e)) return false;
+                    r.admissions_total += admissions;
+                    r.gross_total += d.gross;
+                    if (admissions > 0)
+                    {
+                        const std::int64_t q = r.quality;
+                        std::int64_t sat = q + (q >= r.anticipation ? (q - r.anticipation) * 20 / 100 : -(r.anticipation - q) * 40 / 100);
+                        sat += uniform_i64(t.ectx.rng(), -kSatisfactionNoise, kSatisfactionNoise);
+                        sat = clampv(sat, 0, 10000);
+                        const std::int64_t w0 = r.wom.has_value() ? r.wom_weight : 0;
+                        const std::int64_t prev = r.wom.value_or(0);
+                        r.wom = (prev * w0 + sat * admissions) / (w0 + admissions);
+                        r.wom_weight = std::min(kWomWeightCap, w0 + admissions);
+                        std::int64_t reach = 0;
+                        if (m.population > 0 && mul_div(admissions, awareness_reach_per_admission(*r.wom) * 10000, m.population, reach))
+                        {
+                            r.awareness = std::min<std::int64_t>(10000, r.awareness + reach);
+                        }
+                    }
+                    r.dirty = true;
+                }
+            }
+            return true;
+        }
+
+        // ------------------------------------------------ audience refresh
+        bool refresh_audience(Tick& t, std::string* e)
+        {
+            for (RunMarket& r : t.rms)
+            {
+                if (r.status == "ended" || r.status == "cancelled") continue;
+                std::int64_t awareness = 0, anticipation = 0;
+                bool found = false;
+                if (!audience_now(t.conn, r.project_id, r.market_id, awareness, anticipation, found, e)) return false;
+                if (found)
+                {
+                    if (awareness > r.awareness) r.awareness = awareness;
+                    if (anticipation != r.anticipation && !r.wom.has_value()) r.anticipation = anticipation;
+                }
+                if (r.status == "playing" && t.today > r.release_at + 14 * kDay)
+                {
+                    r.awareness -= r.awareness * kAwarenessDecayBpPerDay / 10000;
+                }
+                r.dirty = true;
+            }
+            return true;
+        }
+
+        // ------------------------------------------------ programme
+        bool agreement_for(Tick& t, const RunMarket& r, std::int64_t circuit_id, bool create, std::int64_t& out, std::string* e)
+        {
+            out = 0;
+            {
+                Sql q(t.conn, "SELECT id FROM exhibition_agreement WHERE run_id=? AND circuit_id=?;");
+                q.i(r.run_id).i(circuit_id);
+                if (q.next()) out = q.col_i(0);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (out != 0 || !create) return true;
+            Sql ins(t.conn, "INSERT INTO exhibition_agreement(run_id,circuit_id,contract_id,signed_at,status) VALUES(?,?,?,?,'active');");
+            ins.i(r.run_id).i(circuit_id).i(r.contract_id).i(t.today);
+            if (!ins.exec(e)) return false;
+            out = pc::last_insert_id(t.conn);
+            return true;
+        }
+
+        /**
+         * Sets the programme for one Friday-to-Thursday week in one market. Each
+         * circuit splits screen-time among the eligible films in proportion to
+         * forecast demand, with headroom and caps. Screens already needed for
+         * tickets sold are a floor, and no circuit gives out more screens than
+         * it has, so shows never overlap and bookings never exceed seats.
+         */
+        bool programme_market(Tick& t, std::int64_t market_id, std::int64_t from, std::int64_t to, std::string* e)
+        {
+            const auto cit = t.circuits.find(market_id);
+            if (cit == t.circuits.end() || cit->second.empty()) return true;
+            const MarketParams& m = t.markets.at(market_id);
+            std::vector<RunMarket*> films;
+            for (RunMarket& r : t.rms)
+            {
+                if (r.market_id != market_id) continue;
+                if (r.status != "booking" && r.status != "playing") continue;
+                if (r.release_at > to) continue;
+                films.push_back(&r);
+            }
+            if (films.empty()) return true;
+
+            // Forecast demand per film over the week, and the most seats already sold on any day.
+            std::vector<std::int64_t> forecast(films.size(), 0), max_sold(films.size(), 0);
+            std::int64_t pool = 0;
+            for (std::int64_t day = from; day <= to; day += kDay)
+            {
+                pool += pool_day(m, day);
+                const std::int64_t sum = market_attraction(t.rms, market_id, day);
+                for (std::size_t i = 0; i < films.size(); ++i)
+                {
+                    const RunMarket& f = *films[i];
+                    if (day < f.release_at || f.release_at + kMaxRunWeeks * 7 * kDay <= day) continue;
+                    forecast[i] += demand_for(f, m, day, sum);
+                }
+            }
+            for (std::size_t i = 0; i < films.size(); ++i)
+            {
+                Sql q(t.conn, "SELECT COALESCE(sum(sold),0),COALESCE(max(sold),0) FROM show_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ?;");
+                q.i(films[i]->run_id).i(market_id).i(from).i(to);
+                if (!q.next()) return q.ok() ? fail(e, "show_day aggregate returned no row") : q.fail_into(e);
+                forecast[i] = std::max(forecast[i], q.col_i(0));
+                max_sold[i] = q.col_i(1);
+            }
+            std::int64_t market_screens = 0;
+            for (const Circuit& c : cit->second) market_screens += c.screens;
+            if (market_screens <= 0 || pool <= 0) return true;
+            const std::int64_t days_in_window = (to - from) / kDay + 1;
+
+            std::vector<std::int64_t> shows_total(films.size(), 0), seats_total(films.size(), 0);
+            for (const Circuit& c : cit->second)
+            {
+                std::vector<std::int64_t> want(films.size(), 0), floor(films.size(), 0);
+                for (std::size_t i = 0; i < films.size(); ++i)
+                {
+                    const RunMarket& f = *films[i];
+                    const std::int64_t slots = shows_per_screen_for_runtime(f.runtime);
+                    if (slots == 0) continue;
+                    const bool expired = f.release_at + kMaxRunWeeks * 7 * kDay <= from;
+                    if (max_sold[i] > 0)
+                    {
+                        // Seats this circuit must keep for tickets already sold (its share of the market).
+                        std::int64_t keep = 0;
+                        if (mul_div(max_sold[i], c.screens, market_screens, keep))
+                        {
+                            keep += 1; // round up so every circuit keeps at least its share
+                            const std::int64_t per_screen = c.avg_seats * slots;
+                            floor[i] = (keep + per_screen - 1) / per_screen;
+                        }
+                    }
+                    if (expired || forecast[i] <= 0) continue;
+                    std::int64_t need = 0;
+                    if (!mul_div(forecast[i], c.screens, market_screens, need)) continue;
+                    const std::int64_t one_screen = c.avg_seats * slots * days_in_window;
+                    if (need * 10000 < kMinOccupancyToBookBp * one_screen) continue;
+                    std::int64_t raw = 0;
+                    if (!mul_div(forecast[i], c.screens * kScreenHeadroomBp / 10000, pool, raw)) raw = c.screens;
+                    std::int64_t s = std::max<std::int64_t>(1, raw + 1);
+                    s = std::min(s, std::max<std::int64_t>(1, c.screens * kMaxScreensPerFilmBp / 10000));
+                    want[i] = s;
+                }
+                // Wanted screens fit the tracked share of the circuit; floors are kept whatever happens.
+                const std::int64_t cap = std::max<std::int64_t>(1, c.screens * kMaxTrackedScreensBp / 10000);
+                std::int64_t used = 0;
+                for (std::int64_t s : want) used += s;
+                if (used > cap) want = apportion(cap, want);
+                std::vector<std::int64_t> screens(films.size(), 0);
+                std::int64_t floors = 0, extra = 0;
+                for (std::size_t i = 0; i < films.size(); ++i)
+                {
+                    floors += floor[i];
+                    extra += std::max<std::int64_t>(0, want[i] - floor[i]);
+                }
+                const std::int64_t room = std::max<std::int64_t>(0, c.screens - floors);
+                std::vector<std::int64_t> above(films.size(), 0);
+                for (std::size_t i = 0; i < films.size(); ++i) above[i] = std::max<std::int64_t>(0, want[i] - floor[i]);
+                if (extra > room) above = apportion(room, above);
+                for (std::size_t i = 0; i < films.size(); ++i) screens[i] = floor[i] + above[i];
+
+                for (std::size_t i = 0; i < films.size(); ++i)
+                {
+                    RunMarket& f = *films[i];
+                    std::int64_t agreement = 0;
+                    if (!agreement_for(t, f, c.id, screens[i] > 0, agreement, e)) return false;
+                    if (agreement == 0) continue; // never showed it and does not now
+                    const std::int64_t shows = screens[i] * shows_per_screen_for_runtime(f.runtime);
+                    const std::int64_t seats = shows * c.avg_seats;
+                    Sql up(t.conn,
+                        "INSERT INTO programme_week(agreement_id,week_start,screens,shows_per_day,seats_per_day,set_at) VALUES(?,?,?,?,?,?) "
+                        "ON CONFLICT(agreement_id,week_start) DO UPDATE SET screens=excluded.screens,shows_per_day=excluded.shows_per_day,"
+                        "seats_per_day=excluded.seats_per_day,set_at=excluded.set_at;");
+                    up.i(agreement).i(from).i(screens[i]).i(shows).i(seats).i(t.today);
+                    if (!up.exec(e)) return false;
+                    shows_total[i] += shows;
+                    seats_total[i] += seats;
+                }
+            }
+
+            for (std::size_t i = 0; i < films.size(); ++i)
+            {
+                RunMarket& f = *films[i];
+                const std::int64_t first = std::max(from, f.release_at);
+                const std::int64_t last_day = std::min(to, f.release_at + kMaxRunWeeks * 7 * kDay - kDay);
+                for (std::int64_t day = first; day <= last_day; day += kDay)
+                {
+                    if (shows_total[i] <= 0)
+                    {
+                        // Unsold show days that lost their screens disappear; sold ones keep capacity.
+                        Sql del(t.conn, "DELETE FROM show_day WHERE run_id=? AND market_id=? AND day=? AND sold=0 AND recognized_at IS NULL;");
+                        del.i(f.run_id).i(market_id).i(day);
+                        if (!del.exec(e)) return false;
+                        continue;
+                    }
+                    Sql sd(t.conn,
+                        "INSERT INTO show_day(run_id,market_id,day,contract_id,shows,capacity,price_minor) VALUES(?,?,?,?,?,?,?) "
+                        "ON CONFLICT(run_id,market_id,day) DO UPDATE SET shows=max(excluded.shows,CASE WHEN sold>0 THEN 1 ELSE 0 END),"
+                        "capacity=max(excluded.capacity,sold);");
+                    sd.i(f.run_id).i(market_id).i(day).i(f.contract_id).i(shows_total[i]).i(seats_total[i]).i(m.price);
+                    if (!sd.exec(e)) return false;
+                }
+            }
+            return true;
+        }
+
+        // ------------------------------------------------ 2. openings and releases
+        bool open_and_release(Tick& t, std::string* e)
+        {
+            // Bookings open: distributor release push, then opening-week commitments.
+            std::set<std::int64_t> opening;
+            for (RunMarket& r : t.rms)
+            {
+                if (r.status == "planned" && r.booking_opens_at <= t.today)
+                {
+                    CompanyLite d;
+                    if (!load_company_lite(t.conn, r.distributor_id, d, e)) return false;
+                    r.awareness = std::max(r.awareness, release_push_awareness(d.reputation));
+                    r.status = "booking";
+                    r.dirty = true;
+                    opening.insert(r.run_id);
+                }
+            }
+            for (std::int64_t run_id : opening)
+            {
+                std::int64_t release_at = 0, producer = 0, project = 0;
+                std::string title;
+                for (const RunMarket& r : t.rms)
+                {
+                    if (r.run_id != run_id) continue;
+                    release_at = r.release_at;
+                    producer = r.producer_id;
+                    project = r.project_id;
+                    title = r.title;
+                }
+                Sql u(t.conn, "UPDATE release_run SET status='booking' WHERE id=? AND status='planned';");
+                u.i(run_id);
+                if (!u.exec(e)) return false;
+                Sql c(t.conn, "UPDATE distribution_contract SET status='active' WHERE run_id=? AND status='signed';");
+                c.i(run_id);
+                if (!c.exec(e)) return false;
+                for (RunMarket& r : t.rms)
+                {
+                    if (r.run_id == run_id) r.run_status = "booking";
+                }
+                t.notify(producer, "release.bookings_open", "CineBook bookings open: " + title,
+                                   "Tickets for " + title + " are on sale ahead of its " + cal::format_minute(release_at) +
+                                       " release. Follow the hourly bookings on the Box Office page.",
+                                   "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + "}");
+            }
+
+            // Release day: the film is in cinemas.
+            std::set<std::int64_t> released;
+            for (RunMarket& r : t.rms)
+            {
+                if (r.status == "booking" && r.release_at <= t.today)
+                {
+                    std::int64_t shows = 0;
+                    Sql q(t.conn, "SELECT COALESCE(sum(shows),0) FROM show_day WHERE run_id=? AND market_id=? AND day=?;");
+                    q.i(r.run_id).i(r.market_id).i(t.today);
+                    if (!q.one(shows, e)) return false;
+                    if (shows > 0)
+                    {
+                        r.status = "playing";
+                    }
+                    else
+                    {
+                        r.status = "ended"; // no cinema programmed it
+                        r.ended_at = t.today;
+                    }
+                    r.dirty = true;
+                    released.insert(r.run_id);
+                }
+            }
+            for (std::int64_t run_id : released)
+            {
+                std::int64_t project = 0, producer = 0;
+                std::string title;
+                for (RunMarket& r : t.rms)
+                {
+                    if (r.run_id != run_id) continue;
+                    r.run_status = "playing";
+                    project = r.project_id;
+                    producer = r.producer_id;
+                    title = r.title;
+                }
+                Sql u(t.conn, "UPDATE release_run SET status='playing' WHERE id=? AND status='booking';");
+                u.i(run_id);
+                if (!u.exec(e)) return false;
+                Sql p(t.conn, "UPDATE project SET stage='released' WHERE id=? AND stage='release_ready';");
+                p.i(project);
+                if (!p.exec(e)) return false;
+                t.notify(producer, "release.opened", title + " is in cinemas",
+                                   title + " opened today. Opening-weekend figures arrive on Monday; settlements post every Thursday.",
+                                   "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + "}");
+            }
+            return true;
+        }
+
+        // ------------------------------------------------ 3a. settlement
+        struct Terms
+        {
+            std::int64_t id = 0;
+            std::int64_t effective_from = 0;
+            std::int64_t exhibitor_bp = 0;
+            std::int64_t distributor_bp = 0;
+        };
+
+        bool post(SqliteConnection& conn, std::int64_t company, const std::string& currency, const std::string& key,
+                  const std::string& group, const std::string& memo, std::int64_t at, std::vector<pc::LedgerLine> lines, std::string* e)
+        {
+            std::vector<pc::LedgerLine> kept;
+            for (const pc::LedgerLine& l : lines)
+            {
+                if (l.debit_minor < 0 || l.credit_minor < 0)
+                {
+                    return fail(e, "Negative theatrical journal line on " + key + " (" + l.account_code + ": " + num(l.debit_minor) + "/" +
+                                       num(l.credit_minor) + ")");
+                }
+                if (l.debit_minor != 0 || l.credit_minor != 0) kept.push_back(l);
+            }
+            if (kept.size() < 2U) return true;
+            pc::LedgerPosting posting;
+            posting.company_id = company;
+            posting.currency_code = currency;
+            posting.source_key = key;
+            posting.business_group = group;
+            posting.memo = memo;
+            posting.at_minute = at;
+            posting.lines = std::move(kept);
+            return pc::post_entry(conn, posting, nullptr, e);
+        }
+
+        bool settle_contract(Tick& t, std::int64_t contract_id, std::map<std::int64_t, std::int64_t>& receipts_by_run, std::string* e)
+        {
+            std::int64_t run_id = 0, market_id = 0, distributor = 0, producer = 0, project_id = 0;
+            std::string currency;
+            {
+                Sql q(t.conn,
+                    "SELECT c.run_id,c.market_id,c.distributor_id,c.producer_id,c.currency_code,r.project_id FROM distribution_contract c "
+                    "JOIN release_run r ON r.id=c.run_id WHERE c.id=?;");
+                q.i(contract_id);
+                if (q.next())
+                {
+                    run_id = q.col_i(0);
+                    market_id = q.col_i(1);
+                    distributor = q.col_i(2);
+                    producer = q.col_i(3);
+                    currency = q.col_t(4);
+                    project_id = q.col_i(5);
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (run_id == 0) return true;
+            std::vector<Terms> terms;
+            {
+                Sql q(t.conn,
+                    "SELECT id,effective_from,exhibitor_bp,distributor_bp FROM distribution_terms WHERE contract_id=? ORDER BY effective_from;");
+                q.i(contract_id);
+                while (q.next()) terms.push_back(Terms{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3)});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (terms.empty()) return fail(e, "Contract " + num(contract_id) + " has no signed terms.");
+            struct Day
+            {
+                std::int64_t day, admissions, gross, tax, net;
+            };
+            std::vector<Day> days;
+            {
+                Sql q(t.conn,
+                    "SELECT day,admissions,gross_minor,tax_minor,net_minor FROM show_day WHERE contract_id=? AND settlement_id IS NULL "
+                    "AND recognized_at IS NOT NULL AND day<? ORDER BY day;");
+                q.i(contract_id).i(t.today);
+                while (q.next()) days.push_back(Day{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4)});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (days.empty()) return true;
+
+            CompanyLite prod;
+            if (!load_company_lite(t.conn, producer, prod, e)) return false;
+            const MarketParams& m = t.markets.at(market_id);
+            std::int64_t fx_num = 1, fx_den = 1;
+            if (prod.currency != currency)
+            {
+                const auto home = t.markets.find(prod.home_market_id);
+                if (home == t.markets.end()) return fail(e, "Producer home market missing.");
+                fx_num = home->second.price;
+                fx_den = m.price;
+            }
+
+            // Group consecutive days by the terms revision in force.
+            std::size_t i = 0;
+            while (i < days.size())
+            {
+                auto terms_for = [&](std::int64_t day) -> const Terms& {
+                    const Terms* best = &terms.front();
+                    for (const Terms& tm : terms)
+                    {
+                        if (tm.effective_from <= day) best = &tm;
+                    }
+                    return *best;
+                };
+                const Terms& tm = terms_for(days[i].day);
+                std::size_t j = i;
+                std::int64_t admissions = 0, gross = 0, tax = 0, net = 0;
+                std::map<std::int64_t, std::int64_t> weight; // circuit -> seats offered over the period
+                while (j < days.size() && &terms_for(days[j].day) == &tm)
+                {
+                    admissions += days[j].admissions;
+                    gross += days[j].gross;
+                    tax += days[j].tax;
+                    net += days[j].net;
+                    Sql q(t.conn,
+                        "SELECT a.circuit_id,p.seats_per_day FROM programme_week p JOIN exhibition_agreement a ON a.id=p.agreement_id "
+                        "WHERE a.run_id=? AND a.contract_id=? AND p.week_start=(SELECT max(p2.week_start) FROM programme_week p2 "
+                        "WHERE p2.agreement_id=p.agreement_id AND p2.week_start<=?) ORDER BY a.circuit_id;");
+                    q.i(run_id).i(contract_id).i(days[j].day);
+                    while (q.next()) weight[q.col_i(0)] += q.col_i(1);
+                    if (!q.ok()) return q.fail_into(e);
+                    ++j;
+                }
+                const std::int64_t from = days[i].day, to = days[j - 1].day;
+
+                std::int64_t exh = 0, dist = 0;
+                if (!mul_div(net, tm.exhibitor_bp, 10000, exh) || !mul_div(net, tm.distributor_bp, 10000, dist)) return fail(e, "Settlement overflows.");
+                const std::int64_t prod_share = net - exh - dist;
+                std::int64_t home = prod_share;
+                if (fx_num != fx_den && !mul_div(prod_share, fx_num, fx_den, home)) return fail(e, "FX conversion overflows.");
+
+                // Circuit allocation (largest remainder): gross by seats offered, tax by gross, exhibitor share by net.
+                std::vector<std::int64_t> circuit_ids, w;
+                for (const auto& [cid, seats] : weight)
+                {
+                    circuit_ids.push_back(cid);
+                    w.push_back(seats);
+                }
+                if (circuit_ids.empty() && gross > 0) return fail(e, "Receipts without any programmed circuit.");
+                const std::vector<std::int64_t> gross_c = apportion(gross, w);
+                const std::vector<std::int64_t> adm_c = apportion(admissions, w);
+                const std::vector<std::int64_t> tax_c = apportion(tax, gross_c);
+                std::vector<std::int64_t> net_c(circuit_ids.size(), 0);
+                for (std::size_t k = 0; k < circuit_ids.size(); ++k) net_c[k] = gross_c[k] - tax_c[k];
+                const std::vector<std::int64_t> exh_c = apportion(exh, net_c);
+
+                const std::string key = "settlement:" + num(contract_id) + ":" + num(tm.id) + ":" + num(from);
+                Sql s(t.conn,
+                    "INSERT INTO settlement(contract_id,terms_id,period_from,period_to,currency_code,admissions,gross_minor,tax_minor,net_minor,"
+                    "exhibitor_minor,distributor_minor,producer_minor,producer_currency,fx_numerator,fx_denominator,producer_home_minor,settled_at,"
+                    "source_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);");
+                s.i(contract_id).i(tm.id).i(from).i(to).t(currency).i(admissions).i(gross).i(tax).i(net).i(exh).i(dist).i(prod_share)
+                    .t(prod.currency).i(fx_num).i(fx_den).i(home).i(t.today).t(key);
+                if (!s.exec(e)) return false;
+                const std::int64_t sid = pc::last_insert_id(t.conn);
+                std::int64_t line = 1;
+                auto add_line = [&](const char* kind, std::optional<std::int64_t> company, std::optional<std::int64_t> circuit, std::int64_t amount,
+                                    std::int64_t adm, std::int64_t g, std::int64_t tx) {
+                    Sql l(t.conn,
+                        "INSERT INTO settlement_line(settlement_id,line_no,kind,company_id,circuit_id,currency_code,amount_minor,admissions,gross_minor,"
+                        "tax_minor) VALUES(?,?,?,?,?,?,?,?,?,?);");
+                    l.i(sid).i(line++).t(kind).opt(company).opt(circuit).t(currency).i(amount).i(adm).i(g).i(tx);
+                    return l.exec(e);
+                };
+                if (!add_line("tax", std::nullopt, std::nullopt, tax, 0, 0, 0)) return false;
+                std::vector<std::int64_t> exhibitor_of(circuit_ids.size(), 0);
+                for (std::size_t k = 0; k < circuit_ids.size(); ++k)
+                {
+                    Sql q(t.conn, "SELECT exhibitor_id FROM cinema_circuit WHERE id=?;");
+                    q.i(circuit_ids[k]);
+                    if (!q.one(exhibitor_of[k], e)) return false;
+                    if (!add_line("exhibitor", exhibitor_of[k], circuit_ids[k], exh_c[k], adm_c[k], gross_c[k], tax_c[k])) return false;
+                }
+                if (!add_line("distributor", distributor, std::nullopt, dist, 0, 0, 0)) return false;
+                if (!add_line("producer", producer, std::nullopt, prod_share, 0, 0, 0)) return false;
+
+                Sql mark(t.conn,
+                    "UPDATE show_day SET settlement_id=? WHERE contract_id=? AND day BETWEEN ? AND ? AND settlement_id IS NULL AND recognized_at IS NOT NULL;");
+                mark.i(sid).i(contract_id).i(from).i(to);
+                if (!mark.exec(e)) return false;
+
+                // Books (one entry per party): each exhibitor banks the gross, remits ticket tax and the
+                // distributor's pool and keeps its share; the distributor keeps its commission and pays
+                // the producer. The settlement lines hold the full breakdown behind each entry.
+                const std::string group = release_group(run_id);
+                const std::string memo = "Settlement " + cal::format_minute(from) + " - " + cal::format_minute(to);
+                for (std::size_t k = 0; k < circuit_ids.size(); ++k)
+                {
+                    const std::int64_t remitted = gross_c[k] - exh_c[k];
+                    if (!post(t.conn, exhibitor_of[k], currency, "settle:" + num(sid) + ":exh:" + num(circuit_ids[k]), group,
+                              memo + " (box office, tax and distributor remittance)", t.today,
+                              {{pc::kAccountCash, gross_c[k], 0}, {pc::kAccountCash, 0, remitted}, {pc::kAccountExhibitionRevenue, 0, exh_c[k]}}, e))
+                    {
+                        return false;
+                    }
+                }
+                if (!post(t.conn, distributor, currency, "settle:" + num(sid) + ":dist", group, memo + " (commission, producer paid)", t.today,
+                          {{pc::kAccountCash, dist + prod_share, 0}, {pc::kAccountCash, 0, prod_share}, {pc::kAccountDistributionRevenue, 0, dist}}, e))
+                {
+                    return false;
+                }
+                const std::string pbase = "settle:" + num(sid) + ":prod";
+                if (prod.currency == currency)
+                {
+                    if (!post(t.conn, producer, currency, pbase, group, memo + " (producer receipts)", t.today,
+                              {{pc::kAccountCash, prod_share, 0}, {pc::kAccountTheatricalRevenue, 0, prod_share}}, e))
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    if (!post(t.conn, producer, currency, pbase, group, memo + " (producer receipts, converted)", t.today,
+                              {{pc::kAccountFxClearing, prod_share, 0}, {pc::kAccountTheatricalRevenue, 0, prod_share}}, e) ||
+                        !post(t.conn, producer, prod.currency, pbase + ":fx", group,
+                              memo + " (FX " + num(fx_num) + "/" + num(fx_den) + " from " + currency + ")", t.today,
+                              {{pc::kAccountCash, home, 0}, {pc::kAccountFxClearing, 0, home}}, e))
+                    {
+                        return false;
+                    }
+                }
+                Sql rr(t.conn, "UPDATE release_run SET producer_receipts_minor=producer_receipts_minor+? WHERE id=?;");
+                rr.i(home).i(run_id);
+                if (!rr.exec(e)) return false;
+                receipts_by_run[run_id] += home;
+                (void)project_id;
+                i = j;
+            }
+            return true;
+        }
+
+        bool settle_all(Tick& t, std::string* e)
+        {
+            std::vector<std::int64_t> contracts;
+            {
+                Sql q(t.conn,
+                    "SELECT DISTINCT contract_id FROM show_day WHERE settlement_id IS NULL AND recognized_at IS NOT NULL AND day<? ORDER BY contract_id;");
+                q.i(t.today);
+                while (q.next()) contracts.push_back(q.col_i(0));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            std::map<std::int64_t, std::int64_t> receipts;
+            for (std::int64_t c : contracts)
+            {
+                if (!settle_contract(t, c, receipts, e)) return false;
+            }
+            return true;
+        }
+
+        // ------------------------------------------------ 3b. weekly programme and run ends
+        bool weekly_programme(Tick& t, std::string* e)
+        {
+            const std::int64_t from = t.today + kDay;
+            const std::int64_t to = t.today + 7 * kDay;
+            // Last week's demand for display and forecasts.
+            for (RunMarket& r : t.rms)
+            {
+                if (r.status != "playing") continue;
+                std::int64_t d = 0;
+                Sql q(t.conn, "SELECT COALESCE(sum(demand),0) FROM show_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ?;");
+                q.i(r.run_id).i(r.market_id).i(t.today - 7 * kDay).i(t.today - kDay);
+                if (!q.one(d, e)) return false;
+                r.last_week_demand = d;
+                r.dirty = true;
+            }
+            std::set<std::int64_t> markets;
+            for (const RunMarket& r : t.rms)
+            {
+                if (r.status == "booking" || r.status == "playing") markets.insert(r.market_id);
+            }
+            for (std::int64_t market_id : markets)
+            {
+                if (!programme_market(t, market_id, from, to, e)) return false;
+            }
+            // A film no circuit keeps for next week ends after today's shows.
+            for (RunMarket& r : t.rms)
+            {
+                if (r.status != "playing") continue;
+                std::int64_t shows = 0;
+                Sql q(t.conn, "SELECT COALESCE(sum(shows),0) FROM show_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ?;");
+                q.i(r.run_id).i(r.market_id).i(from).i(to);
+                if (!q.one(shows, e)) return false;
+                if (shows == 0)
+                {
+                    r.status = "ended";
+                    r.ended_at = from;
+                    r.dirty = true;
+                    Sql a(t.conn, "UPDATE exhibition_agreement SET status='ended' WHERE run_id=? AND contract_id=?;");
+                    a.i(r.run_id).i(r.contract_id);
+                    if (!a.exec(e)) return false;
+                }
+            }
+            return true;
+        }
+
+        bool complete_runs(Tick& t, std::string* e)
+        {
+            std::map<std::int64_t, bool> all_ended;
+            for (const RunMarket& r : t.rms)
+            {
+                if (r.run_status != "playing") continue;
+                auto it = all_ended.find(r.run_id);
+                const bool ended = r.status == "ended" || r.status == "cancelled";
+                if (it == all_ended.end()) all_ended[r.run_id] = ended;
+                else it->second = it->second && ended;
+            }
+            for (const auto& [run_id, ended] : all_ended)
+            {
+                if (!ended) continue;
+                std::int64_t open_days = 0;
+                Sql q(t.conn, "SELECT count(*) FROM show_day WHERE run_id=? AND settlement_id IS NULL AND (sold>0 OR day<?);");
+                q.i(run_id).i(t.today);
+                if (!q.one(open_days, e)) return false;
+                if (open_days > 0) continue;
+                std::int64_t project = 0, producer = 0, receipts = 0;
+                std::string title;
+                {
+                    Sql r(t.conn,
+                        "SELECT r.project_id,r.producer_id,r.producer_receipts_minor,mv.title FROM release_run r JOIN movie mv ON mv.id=r.movie_id WHERE r.id=?;");
+                    r.i(run_id);
+                    if (r.next())
+                    {
+                        project = r.col_i(0);
+                        producer = r.col_i(1);
+                        receipts = r.col_i(2);
+                        title = r.col_t(3);
+                    }
+                    if (!r.ok()) return r.fail_into(e);
+                }
+                CompanyLite prod;
+                if (!load_company_lite(t.conn, producer, prod, e)) return false;
+                std::int64_t costs = 0;
+                {
+                    Sql c(t.conn,
+                        "SELECT COALESCE(sum(l.credit_minor),0) FROM journal_line l JOIN journal_entry je ON je.id=l.entry_id "
+                        "JOIN account a ON a.id=l.account_id WHERE je.business_group=? AND je.company_id=? AND je.currency_code=? AND a.code=?;");
+                    c.t("project:" + num(project)).i(producer).t(prod.currency).t(pc::kAccountCash);
+                    if (!c.one(costs, e)) return false;
+                }
+                std::int64_t ratio = 0;
+                if (!mul_div(receipts, 10000, std::max<std::int64_t>(1, costs), ratio)) ratio = kVerdictBlockbusterBp;
+                const char* verdict = ratio >= kVerdictBlockbusterBp ? "blockbuster"
+                                      : ratio >= kVerdictHitBp       ? "hit"
+                                      : ratio >= kVerdictAverageBp   ? "average"
+                                      : ratio >= kVerdictFlopBp      ? "flop"
+                                                                     : "disaster";
+                Sql u(t.conn, "UPDATE release_run SET status='completed',ended_at=?,costs_minor=?,verdict=? WHERE id=?;");
+                u.i(t.today).i(costs).t(verdict).i(run_id);
+                if (!u.exec(e)) return false;
+                Sql c(t.conn, "UPDATE distribution_contract SET status='completed',ended_at=? WHERE run_id=? AND status IN('signed','active');");
+                c.i(t.today).i(run_id);
+                if (!c.exec(e)) return false;
+                Sql p(t.conn, "UPDATE project SET stage='catalogue' WHERE id=? AND stage='released';");
+                p.i(project);
+                if (!p.exec(e)) return false;
+                for (RunMarket& r : t.rms)
+                {
+                    if (r.run_id == run_id) r.run_status = "completed";
+                }
+                // T5: the result goes on the public record and moves reputation and talent popularity.
+                ReleaseOutcome outcome;
+                if (!apply_release_outcome(t.conn, run_id, verdict, t.today, outcome, e)) return false;
+                std::string moves;
+                for (std::size_t i = 0; i < outcome.talent.size() && i < 3U; ++i)
+                {
+                    const TalentMove& m = outcome.talent[i];
+                    moves += (i == 0U ? " Popularity: " : ", ") + m.name + " " + points(m.before) + " -> " + points(m.after);
+                }
+                t.notify(producer, "release.completed", title + ": theatrical run complete (" + verdict + ")",
+                                   title + " has left cinemas. Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs " +
+                                       money(t.conn, costs, prod.currency) + ". Audience score " + num(outcome.audience_score) +
+                                       ". Studio reputation " + points(outcome.reputation_before) + " -> " + points(outcome.reputation_after) + "." +
+                                       (moves.empty() ? std::string() : moves + ".") +
+                                       " Verdict thresholds and outcome rules are provisional; settlement terms were TEST-ONLY.",
+                                   "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + ",\"verdict\":" + js(verdict) +
+                                       ",\"audience_score\":" + num(outcome.audience_score) + ",\"reputation_before\":" + num(outcome.reputation_before) +
+                                       ",\"reputation_after\":" + num(outcome.reputation_after) + "}");
+            }
+            return true;
+        }
+
+        // ------------------------------------------------ 4. bookings
+        bool book(Tick& t, std::string* e)
+        {
+            // Market attraction per (market, day) for the booking horizon.
+            std::map<std::pair<std::int64_t, std::int64_t>, std::int64_t> sums;
+            for (const RunMarket& r : t.rms)
+            {
+                if (r.status != "booking" && r.status != "playing") continue;
+                for (std::int64_t k = 0; k <= kBookingWindowDays; ++k)
+                {
+                    const std::int64_t day = t.today + k * kDay;
+                    const auto key = std::make_pair(r.market_id, day);
+                    if (sums.count(key) == 0U) sums[key] = market_attraction(t.rms, r.market_id, day);
+                }
+            }
+            for (RunMarket& r : t.rms)
+            {
+                if (r.status != "booking" && r.status != "playing") continue;
+                const MarketParams& m = t.markets.at(r.market_id);
+                struct Row
+                {
+                    std::int64_t day, shows, capacity, price, sold, cancelled, gross, refunded, sold_out;
+                };
+                std::vector<Row> rows;
+                {
+                    Sql q(t.conn,
+                        "SELECT day,shows,capacity,price_minor,sold,cancelled,gross_minor,refunded_minor,sold_out_shows FROM show_day "
+                        "WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ? AND recognized_at IS NULL ORDER BY day;");
+                    q.i(r.run_id).i(r.market_id).i(t.today).i(t.today + kBookingWindowDays * kDay);
+                    while (q.next())
+                    {
+                        rows.push_back(Row{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5), q.col_i(6), q.col_i(7),
+                                           q.col_i(8)});
+                    }
+                    if (!q.ok()) return q.fail_into(e);
+                }
+                std::int64_t day_sold = 0, day_cancelled = 0, day_gross = 0, day_refunded = 0;
+                for (Row& row : rows)
+                {
+                    const std::int64_t ahead = (row.day - t.today) / kDay;
+                    const std::int64_t demand = demand_for(r, m, row.day, sums[std::make_pair(r.market_id, row.day)]);
+                    if (ahead == 1 && row.sold > 0)
+                    {
+                        const std::int64_t c = row.sold * kCancelBp / 10000;
+                        row.sold -= c;
+                        row.cancelled += c;
+                        row.gross -= c * row.price;
+                        row.refunded += c * row.price;
+                        day_cancelled += c;
+                        day_refunded += c * row.price;
+                    }
+                    std::int64_t target = 0;
+                    if (!mul_div(demand, kCumulativeAdvanceBp[ahead], 10000, target)) target = demand;
+                    const std::int64_t sell = clampv(target - row.sold, 0, row.capacity - row.sold);
+                    row.sold += sell;
+                    row.gross += sell * row.price;
+                    day_sold += sell;
+                    day_gross += sell * row.price;
+                    if (row.capacity > 0 && row.sold >= row.capacity)
+                    {
+                        row.sold_out = row.shows;
+                    }
+                    else if (ahead == 0 && row.capacity > 0)
+                    {
+                        const std::int64_t occ = row.sold * 10000 / row.capacity;
+                        row.sold_out = occ > 8500 ? std::min(row.shows, row.shows * (occ - 8500) / 1500) : 0;
+                    }
+                    Sql u(t.conn,
+                        "UPDATE show_day SET sold=?,cancelled=?,gross_minor=?,refunded_minor=?,demand=?,sold_out_shows=? "
+                        "WHERE run_id=? AND market_id=? AND day=?;");
+                    u.i(row.sold).i(row.cancelled).i(row.gross).i(row.refunded).i(demand).i(row.sold_out).i(r.run_id).i(r.market_id).i(row.day);
+                    if (!u.exec(e)) return false;
+                }
+                if (day_sold == 0 && day_cancelled == 0) continue;
+                Sql bd(t.conn,
+                    "INSERT INTO booking_day(run_id,market_id,day,sold,cancelled,gross_minor,refunded_minor) VALUES(?,?,?,?,?,?,?) "
+                    "ON CONFLICT(run_id,market_id,day) DO UPDATE SET sold=sold+excluded.sold,cancelled=cancelled+excluded.cancelled,"
+                    "gross_minor=gross_minor+excluded.gross_minor,refunded_minor=refunded_minor+excluded.refunded_minor;");
+                bd.i(r.run_id).i(r.market_id).i(t.today).i(day_sold).i(day_cancelled).i(day_gross).i(day_refunded);
+                if (!bd.exec(e)) return false;
+                const bool live = t.today >= r.booking_opens_at && t.today <= r.release_at + kLiveWindowDaysAfter * kDay;
+                if (!live) continue;
+                const std::vector<std::int64_t> weights(std::begin(kHourBp), std::end(kHourBp));
+                const std::vector<std::int64_t> hs = apportion(day_sold, weights);
+                const std::vector<std::int64_t> hc = apportion(day_cancelled, weights);
+                const std::vector<std::int64_t> hg = apportion(day_gross, weights);
+                const std::vector<std::int64_t> hr = apportion(day_refunded, weights);
+                for (std::size_t h = 0; h < 24U; ++h)
+                {
+                    if (hs[h] == 0 && hc[h] == 0) continue;
+                    Sql bh(t.conn,
+                        "INSERT INTO booking_hour(run_id,market_id,hour_at,sold,cancelled,gross_minor,refunded_minor) VALUES(?,?,?,?,?,?,?) "
+                        "ON CONFLICT(run_id,market_id,hour_at) DO UPDATE SET sold=sold+excluded.sold,cancelled=cancelled+excluded.cancelled,"
+                        "gross_minor=gross_minor+excluded.gross_minor,refunded_minor=refunded_minor+excluded.refunded_minor;");
+                    bh.i(r.run_id).i(r.market_id).i(t.today + static_cast<std::int64_t>(h) * 60).i(hs[h]).i(hc[h]).i(hg[h]).i(hr[h]);
+                    if (!bh.exec(e)) return false;
+                }
+            }
+            return true;
+        }
+
+        bool opening_weekend_reports(Tick& t, std::string* e)
+        {
+            // Monday after a Friday release (or the fourth day of any release).
+            std::set<std::int64_t> done;
+            for (const RunMarket& r : t.rms)
+            {
+                if (r.run_status != "playing" || r.release_at + 3 * kDay != t.today || done.count(r.run_id) != 0U) continue;
+                done.insert(r.run_id);
+                std::int64_t admissions = 0;
+                Sql q(t.conn, "SELECT COALESCE(sum(admissions),0) FROM show_day WHERE run_id=? AND day<? AND recognized_at IS NOT NULL;");
+                q.i(r.run_id).i(t.today);
+                if (!q.one(admissions, e)) return false;
+                t.notify(r.producer_id, "release.opening_weekend", "Opening weekend: " + r.title,
+                                   r.title + " drew " + num(admissions) + " admissions in its first three days across its markets.",
+                                   "{\"project_id\":" + num(r.project_id) + ",\"run_id\":" + num(r.run_id) + "}");
+            }
+            return true;
+        }
+    }
+
+    bool handle_release_daily(EventContext& ectx, std::string* error_message)
+    {
+        SqliteConnection& conn = ectx.conn();
+        Tick t{ectx, conn, cal::start_of_day(ectx.event().due_minute), {}, {}, {}};
+        if (!load_markets(conn, t.markets, error_message)) return false;
+        if (!load_circuits(conn, t.circuits, error_message)) return false;
+        if (!load_active_run_markets(conn, t.rms, error_message)) return false;
+        for (const RunMarket& r : t.rms)
+        {
+            if (t.markets.count(r.market_id) == 0U) return fail(error_message, "Release market without exhibition parameters.");
+        }
+
+        if (!recognise(t, error_message)) return false;
+        if (!refresh_audience(t, error_message)) return false;
+        if (!open_and_release(t, error_message)) return false;
+        const std::uint32_t weekday = cal::weekday_from_minute(t.today);
+        if (weekday == kWeekdayThursday)
+        {
+            if (!settle_all(t, error_message)) return false;
+            if (!weekly_programme(t, error_message)) return false;
+            if (!complete_runs(t, error_message)) return false;
+        }
+        else if (weekday == kWeekdayFriday)
+        {
+            // Provisional programme for next week, so its show days can take advance bookings
+            // (this is also when a film opening next Friday gets its first screens).
+            std::set<std::int64_t> markets;
+            for (const RunMarket& r : t.rms)
+            {
+                if (r.status == "booking" || r.status == "playing") markets.insert(r.market_id);
+            }
+            for (std::int64_t market_id : markets)
+            {
+                if (!programme_market(t, market_id, t.today + 7 * kDay, t.today + 13 * kDay, error_message)) return false;
+            }
+        }
+        if (!book(t, error_message)) return false;
+        if (!opening_weekend_reports(t, error_message)) return false;
+        if (!t.flush(error_message)) return false;
+        for (const RunMarket& r : t.rms)
+        {
+            if (r.dirty && !save_run_market(conn, r, error_message)) return false;
+        }
+        {
+            Sql d(conn, "DELETE FROM booking_hour WHERE hour_at<?;");
+            d.i(t.today - kHourlyRetentionDays * kDay);
+            if (!d.exec(error_message)) return false;
+        }
+
+        std::int64_t active = 0;
+        {
+            Sql q(conn, "SELECT count(*) FROM release_run WHERE status IN('planned','booking','playing');");
+            if (!q.one(active, error_message)) return false;
+        }
+        if (active == 0) return true;
+        return ectx.schedule(t.today + kDay, kPriorityReleaseDaily, kEventReleaseDaily, std::nullopt, "{}", error_message);
+    }
+
+    void register_release_handlers(CareerCalendar& calendar) { calendar.register_handler(kEventReleaseDaily, &handle_release_daily); }
+
+    // =====================================================================
+    // NPC release planning
+    // =====================================================================
+
+    bool npc_plan_release(StudioContext& ctx, std::int64_t company_id, std::int64_t project_id, std::int64_t risk_appetite, std::string* e)
+    {
+        SqliteConnection& conn = ctx.conn();
+        {
+            std::int64_t active = 0;
+            Sql q(conn, "SELECT count(*) FROM release_run WHERE project_id=? AND status IN('planned','booking','playing');");
+            q.i(project_id);
+            if (!q.one(active, e)) return false;
+            if (active > 0) return true;
+        }
+        studio_detail::ProjectInfo p;
+        if (!studio_detail::load_project(conn, project_id, p, e)) return false;
+        if (p.id == 0 || p.stage != "release_ready") return true;
+        CompanyLite c;
+        if (!load_company_lite(conn, company_id, c, e)) return false;
+        std::map<std::int64_t, MarketParams> markets;
+        if (!load_markets(conn, markets, e)) return false;
+
+        // Markets with cinemas, home first, then by size.
+        std::vector<std::int64_t> order;
+        {
+            std::vector<std::pair<std::int64_t, std::int64_t>> sized;
+            for (const auto& [id, m] : markets)
+            {
+                std::int64_t circuits = 0;
+                Sql q(conn, "SELECT count(*) FROM cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id WHERE ci.market_id=? AND co.status='active';");
+                q.i(id);
+                if (!q.one(circuits, e)) return false;
+                if (circuits == 0) continue;
+                if (id == c.home_market_id) continue;
+                sized.emplace_back(-annual_admissions(m), id);
+            }
+            std::sort(sized.begin(), sized.end());
+            if (markets.count(c.home_market_id) != 0U) order.push_back(c.home_market_id);
+            for (const auto& s : sized) order.push_back(s.second);
+        }
+        BudgetTier tier = BudgetTier::Mid;
+        parse_budget_tier(p.budget_tier, tier);
+        std::int64_t foreign = 0;
+        switch (tier)
+        {
+        case BudgetTier::Micro:
+        case BudgetTier::Low: foreign = risk_appetite >= 7000 ? 1 : 0; break;
+        case BudgetTier::Mid: foreign = risk_appetite >= 4000 ? 1 : 0; break;
+        case BudgetTier::High: foreign = 2; break;
+        case BudgetTier::Tentpole: foreign = 99; break;
+        }
+
+        const bool home_has_cinemas = !order.empty() && order.front() == c.home_market_id;
+        if (!home_has_cinemas) foreign = std::max<std::int64_t>(foreign, 1);
+        StudioArgs args;
+        args.project_id = project_id;
+        std::int64_t foreign_added = 0;
+        for (std::int64_t market_id : order)
+        {
+            const bool home = market_id == c.home_market_id;
+            if (!home && foreign_added >= foreign) break;
+            std::vector<std::pair<std::int64_t, std::int64_t>> dists; // (-reputation, id)
+            {
+                Sql q(conn,
+                    "SELECT co.id,co.reputation FROM company co JOIN company_role r ON r.company_id=co.id AND r.role='distributor' "
+                    "WHERE co.home_market_id=? AND co.status='active' AND co.id<>? ORDER BY co.id;");
+                q.i(market_id).i(company_id);
+                while (q.next()) dists.emplace_back(-q.col_i(1), q.col_i(0));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            std::sort(dists.begin(), dists.end());
+            bool placed = false;
+            for (const auto& d : dists)
+            {
+                DistributionQuote quote;
+                if (!quote_distribution(conn, project_id, market_id, d.second, quote, e)) return false;
+                if (quote.accepts)
+                {
+                    args.assignments.emplace_back(market_id, d.second);
+                    placed = true;
+                    break;
+                }
+            }
+            if (home && !placed) return true; // nobody will take it at home this month
+            if (!home && placed) ++foreign_added;
+        }
+        if (args.assignments.empty()) return true;
+
+        // The first Friday at least four weeks out that is not crowded at home.
+        std::int64_t day = cal::start_of_day(ctx.now()) + kNpcReleaseLeadDays * kDay;
+        while (cal::weekday_from_minute(day) != kWeekdayFriday) day += kDay;
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            std::int64_t crowded = 0;
+            Sql q(conn,
+                "SELECT count(*) FROM release_run r JOIN release_market m ON m.run_id=r.id WHERE r.release_at=? AND m.market_id=? "
+                "AND r.status IN('planned','booking','playing');");
+            q.i(day).i(args.assignments.front().first);
+            if (!q.one(crowded, e)) return false;
+            if (crowded < kNpcMaxReleasesPerDay) break;
+            day += 7 * kDay;
+        }
+        args.release_at = day;
+        (void)apply_studio_action(ctx, company_id, StudioAction::PlanRelease, args);
+        return true;
+    }
+
+    // =====================================================================
+    // Upgrade and new-career setup
+    // =====================================================================
+
+    bool ensure_release_operations(SqliteConnection& conn, std::string* error_message)
+    {
+        if (!conn.execute("BEGIN IMMEDIATE;")) return fail(error_message, conn.last_error());
+        auto abort = [&](const std::string& why)
+        {
+            conn.execute("ROLLBACK;");
+            return fail(error_message, "Release operations upgrade failed: " + why);
+        };
+        std::string e;
+        struct Rule
+        {
+            std::int64_t id;
+            const char* module;
+            const char* version;
+            const char* status;
+            std::string config;
+        };
+        const Rule rules[] = {
+            {kRuleExhibition, "exhibition", kExhibitionVersion, "provisional",
+             "{\"circuits\":\"one_per_exhibitor_home_market\",\"screens\":\"annual_admissions*demand/" + num(kAdmissionsPerScreenYear) +
+                 "\",\"slots\":{\"standard\":[180,5],\"long\":[225,4]},\"turnaround_min\":20,\"headroom_bp\":16000,"
+                 "\"max_film_bp\":5000,\"max_tracked_bp\":7000,\"min_occupancy_bp\":500}"},
+            {kRuleDemand, "audience_demand", kDemandVersion, "provisional",
+             "{\"pool\":\"population*admissions_per_capita*demand_index*weekday/365\",\"attraction\":\"awareness*appeal^2.5*novelty*language*repeat\","
+             "\"appeal_pre\":[40,35,25],\"appeal_post\":[45,30,25],\"background\":\"500e6*sqrt(market/1.47e9)\",\"tracked_competition\":3,"
+             "\"foreign_language_bp\":4500,\"reach_per_admission\":\"5+max(0,wom-5000)/100\",\"no_show_bp\":200,\"cancel_bp\":150,\"advance_cumulative_bp\":[10000,5000,3500,2500,1800,1200,600]}"},
+            {kRuleSettlement, "settlement", kSettlementPolicyCode, "test_only",
+             "{\"label\":\"TEST-ONLY fixture from TDD 15; not a commercial rate\",\"basis\":\"net=gross-ticket_tax\","
+             "\"exhibitor_bp\":4500,\"distributor_bp\":500,\"producer\":\"remainder\",\"cadence\":\"weekly_thursday\","
+             "\"fx\":\"ticket_price_parity_at_settlement\"}"},
+            {kRuleRelease, "release", kReleaseVersion, "provisional",
+             "{\"lead_days\":[14,365],\"booking_window_days\":7,\"max_run_weeks\":16,\"verdict_bp\":{\"blockbuster\":30000,\"hit\":15000,"
+             "\"average\":10000,\"flop\":5000},\"distributor_min_share_bp\":\"max(0,(rep-3000)/40)\",\"release_push\":\"2500+rep/4\"}"},
+        };
+        for (const Rule& rule : rules)
+        {
+            Sql ins(conn, "INSERT OR IGNORE INTO rule_version(id,module,version,status,config_hash,config_json) VALUES(?,?,?,?,?,?);");
+            ins.i(rule.id).t(rule.module).t(rule.version).t(rule.status).t(core::hash::to_hex64(core::hash::fnv1a64(rule.config))).t(rule.config);
+            if (!ins.exec(&e)) return abort(e);
+        }
+
+        if (!ensure_outcome_rules(conn, &e)) return abort(e);
+
+        pc::CareerState state;
+        if (!pc::read_career_state(conn, state, &e)) return abort(e);
+
+        // Market parameters and genre taste.
+        struct MarketRow
+        {
+            std::int64_t id;
+            std::string code;
+            std::int64_t annual;
+            std::int64_t demand;
+        };
+        std::vector<MarketRow> markets;
+        {
+            Sql q(conn,
+                "SELECT m.id,m.code,s.population/1000*s.admissions_per_capita_milli,s.demand_index FROM market m JOIN market_snapshot s "
+                "ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id) ORDER BY m.id;");
+            while (q.next()) markets.push_back(MarketRow{q.col_i(0), q.col_t(1), q.col_i(2), q.col_i(3)});
+            if (!q.ok()) return abort(q.error());
+        }
+        const std::map<std::string, std::int64_t> curated_tax = {{"VRD", 1800}, {"NVT", 700}, {"TNK", 1000}, {"VLM", 2000}, {"SLV", 1600}};
+        const auto& genres = genre_catalogue();
+        for (const MarketRow& m : markets)
+        {
+            std::int64_t have = 0;
+            {
+                Sql q(conn, "SELECT count(*) FROM market_exhibition WHERE market_id=?;");
+                q.i(m.id);
+                if (!q.one(have, &e)) return abort(e);
+            }
+            core::random::RandomEngine rng(core::hash::derive_seed32(state.seed, "t4.market", static_cast<std::uint64_t>(m.id)));
+            const auto ct = curated_tax.find(m.code);
+            const std::int64_t tax = ct != curated_tax.end() ? ct->second : uniform_i64(rng, 500, 2000);
+            if (have == 0)
+            {
+                std::int64_t ratio = 0;
+                if (!mul_div(std::max<std::int64_t>(1, m.annual), 1'000'000, kBackgroundReferenceAdmissions, ratio)) ratio = 1'000'000;
+                const std::int64_t background = std::max<std::int64_t>(1, kBackgroundAttractionBase / 1000 * isqrt(ratio));
+                Sql ins(conn, "INSERT INTO market_exhibition(market_id,ticket_tax_bp,background_attraction,rule_version_id) VALUES(?,?,?,?);");
+                ins.i(m.id).i(tax).i(background).i(kRuleDemand);
+                if (!ins.exec(&e)) return abort(e);
+            }
+            core::random::RandomEngine grng(core::hash::derive_seed32(state.seed, "t4.genre_affinity", static_cast<std::uint64_t>(m.id)));
+            for (const GenreInfo& g : genres)
+            {
+                const std::int64_t affinity = uniform_i64(grng, 3000, 10000);
+                Sql ins(conn, "INSERT OR IGNORE INTO market_genre_affinity(market_id,genre_code,affinity) VALUES(?,?,?);");
+                ins.i(m.id).t(g.code).i(affinity);
+                if (!ins.exec(&e)) return abort(e);
+            }
+        }
+
+        // Exhibitor circuits, sized to each market's cinema-going.
+        for (const MarketRow& m : markets)
+        {
+            struct Ex
+            {
+                std::int64_t id;
+                std::string name;
+                std::int64_t reputation;
+                std::int64_t founded;
+                bool has_circuit;
+            };
+            std::vector<Ex> exhibitors;
+            {
+                Sql q(conn,
+                    "SELECT c.id,c.name,c.reputation,c.founded_at,EXISTS(SELECT 1 FROM cinema_circuit ci WHERE ci.exhibitor_id=c.id) FROM company c "
+                    "JOIN company_role r ON r.company_id=c.id AND r.role='exhibitor' WHERE c.home_market_id=? ORDER BY c.id;");
+                q.i(m.id);
+                while (q.next()) exhibitors.push_back(Ex{q.col_i(0), q.col_t(1), q.col_i(2), q.col_i(3), q.col_i(4) != 0});
+                if (!q.ok()) return abort(q.error());
+            }
+            if (exhibitors.empty()) continue;
+            const std::int64_t target_screens = std::max<std::int64_t>(
+                static_cast<std::int64_t>(exhibitors.size()) * 4, m.annual / 10000 * m.demand / kAdmissionsPerScreenYear);
+            std::vector<std::int64_t> weights;
+            for (const Ex& x : exhibitors) weights.push_back(1000 + x.reputation);
+            const std::vector<std::int64_t> screens = apportion(target_screens, weights);
+            for (std::size_t i = 0; i < exhibitors.size(); ++i)
+            {
+                const Ex& x = exhibitors[i];
+                if (x.has_circuit) continue;
+                core::random::RandomEngine rng(core::hash::derive_seed32(state.seed, "t4.circuit", static_cast<std::uint64_t>(x.id)));
+                const std::int64_t s = std::max<std::int64_t>(4, screens[i]);
+                const std::int64_t per_venue = uniform_i64(rng, kScreensPerVenueLo, kScreensPerVenueHi);
+                const std::int64_t venues = std::max<std::int64_t>(1, s / per_venue);
+                const std::int64_t seats = uniform_i64(rng, kSeatsPerScreenLo, kSeatsPerScreenHi);
+                Sql ins(conn,
+                    "INSERT INTO cinema_circuit(exhibitor_id,market_id,name,venues,screens,avg_seats,format,opened_at) VALUES(?,?,?,?,?,?,'2d',?);");
+                ins.i(x.id).i(m.id).t(x.name).i(venues).i(s).i(seats).i(x.founded);
+                if (!ins.exec(&e)) return abort(e);
+            }
+        }
+
+        // Careers saved mid-release resume the daily market.
+        std::int64_t active = 0;
+        {
+            Sql q(conn, "SELECT count(*) FROM release_run WHERE status IN('planned','booking','playing');");
+            if (!q.one(active, &e)) return abort(e);
+        }
+        bool pending = false;
+        if (!event_pending(conn, kEventReleaseDaily, pending, &e)) return abort(e);
+        if (active > 0 && !pending)
+        {
+            if (!pc::schedule_event(conn, state, state.current_minute, cal::start_of_day(state.current_minute) + kDay, kPriorityReleaseDaily,
+                                    kEventReleaseDaily, std::nullopt, "{}", nullptr, &e) ||
+                !pc::write_career_progress(conn, state, &e))
+            {
+                return abort(e);
+            }
+        }
+        if (!conn.execute("COMMIT;")) return abort(conn.last_error());
+        return true;
+    }
+}
