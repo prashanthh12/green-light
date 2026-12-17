@@ -231,6 +231,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_studio_catalogue"), &GreenlightCareer::get_studio_catalogue);
     ClassDB::bind_method(D_METHOD("get_distribution_quote", "project_id", "market_id", "distributor_id"),
                          &GreenlightCareer::get_distribution_quote);
+    ClassDB::bind_method(D_METHOD("get_award_entry_options", "award_event_id"), &GreenlightCareer::get_award_entry_options);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -461,6 +462,9 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     a.logline = to_std(String(args.get("logline", "")));
     // T4 release planning: release_at (sim minute) and assignments [{market_id, distributor_id}, ...].
     a.release_at = int64_t(args.get("release_at", int64_t(0)));
+    // T6.4 award and festival entries (campaign in amount_minor).
+    a.award_event_id = int64_t(args.get("award_event_id", int64_t(0)));
+    a.movie_id = int64_t(args.get("movie_id", int64_t(0)));
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
     {
@@ -508,6 +512,44 @@ Dictionary GreenlightCareer::get_distribution_quote(int64_t project_id, int64_t 
     d["push_awareness"] = q.push_awareness;
     d["reason"] = to_godot(q.reason);
     d["error"] = to_godot(error);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_award_entry_options(int64_t award_event_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::AwardEntryOptions o;
+    std::string error;
+    const bool ok = runtime_->award_entry_options_for_player(award_event_id, o, error);
+    d["ok"] = ok;
+    d["error"] = to_godot(error);
+    d["award_event_id"] = o.award_event_id;
+    d["open"] = o.open;
+    d["entries_close_at"] = o.entries_close_at;
+    d["campaigns_allowed"] = o.campaigns_allowed;
+    d["currency_code"] = to_godot(o.currency);
+    d["fee_minor"] = o.fee_minor;
+    d["campaign_half_minor"] = o.campaign_half_minor;
+    d["campaign_max_minor"] = o.campaign_max_minor;
+    d["campaign_max_bonus"] = o.campaign_max_bonus;
+    Array films;
+    for (const ac::AwardEntryOption &f : o.films)
+    {
+        Dictionary fd;
+        fd["movie_id"] = f.movie_id;
+        fd["title"] = to_godot(f.title);
+        fd["entered"] = f.entered;
+        fd["campaign_minor"] = f.campaign_minor;
+        fd["blocked"] = to_godot(f.blocked);
+        films.push_back(fd);
+    }
+    d["films"] = films;
     return d;
 }
 

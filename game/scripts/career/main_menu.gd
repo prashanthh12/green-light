@@ -13,6 +13,8 @@ var _replace_dialog: ConfirmationDialog
 var _pending_import: String = ""
 var _settings_dialog: AcceptDialog
 var size_option: OptionButton
+var reduce_motion_box: CheckBox
+var sound_box: CheckBox
 
 
 func setup(p_app) -> void:
@@ -81,6 +83,18 @@ func _build_settings_dialog() -> void:
 	size_option.item_selected.connect(set_interface_size)
 	v.add_child(size_option)
 	v.add_child(CareerTheme.muted("Scales text and buttons on every screen. Larger sizes suit phones and tablets; long pages scroll. Saved on this device only.", 13))
+	v.add_child(CareerTheme.heading("Ceremonies and animation", 18))
+	reduce_motion_box = CheckBox.new()
+	reduce_motion_box.text = "Reduce motion"
+	reduce_motion_box.tooltip_text = "Reveal award ceremonies without movement or particle effects"
+	reduce_motion_box.button_pressed = UiSettings.reduce_motion()
+	reduce_motion_box.toggled.connect(func(on: bool) -> void: UiSettings.set_flag("reduce_motion", on))
+	v.add_child(reduce_motion_box)
+	sound_box = CheckBox.new()
+	sound_box.text = "Ceremony sound"
+	sound_box.button_pressed = UiSettings.ceremony_sound()
+	sound_box.toggled.connect(func(on: bool) -> void: UiSettings.set_flag("ceremony_sound", on))
+	v.add_child(sound_box)
 	add_child(_settings_dialog)
 
 

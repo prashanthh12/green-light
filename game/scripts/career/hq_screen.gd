@@ -10,8 +10,11 @@ const PagedTable = preload("res://components/paged_table.gd")
 const ProductionsPage = preload("res://scripts/career/productions_page.gd")
 const BoxOfficePage = preload("res://scripts/career/box_office_page.gd")
 const ProfileDialog = preload("res://scripts/career/profile_dialog.gd")
+const AwardsPage = preload("res://scripts/career/awards_page.gd")
+const Ceremony = preload("res://scripts/career/ceremony.gd")
+const UiSettings = preload("res://scripts/career/ui_settings.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Box Office", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Box Office", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 const EVENT_LABELS := {
 	"market.monthly_review": "Monthly market review",
 	"world.year_start": "New year - industry outlook",
@@ -21,6 +24,10 @@ const EVENT_LABELS := {
 	"production.stage_end": "Production milestone",
 	"marketing.campaign_week": "Campaign week",
 	"release.daily": "Box office day",
+	"awards.reminder": "Award entries reminder",
+	"awards.entries": "Award entries close",
+	"awards.nominations": "Award nominations",
+	"awards.ceremony": "Award ceremony",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
 const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming"}
@@ -53,6 +60,9 @@ var selected_project_id: int = 0
 var _productions = null
 var _box_office = null
 var selected_run_id: int = 0
+var _awards = null
+var selected_award_event_id: int = 0
+var _ceremony = null
 
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
@@ -208,6 +218,13 @@ func _build_layout() -> void:
 	add_child(_profile)
 	_profile.setup(self)
 
+	_ceremony = Ceremony.new()
+	add_child(_ceremony)
+	_ceremony.setup(self)
+	_ceremony.finished.connect(func() -> void:
+		if _awards != null and is_instance_valid(_awards):
+			_awards.refresh())
+
 
 func _load_reference_data() -> void:
 	var page: Dictionary = client.query({"kind": "markets", "limit": 500})
@@ -278,6 +295,7 @@ func show_page(idx: int) -> void:
 	_history_table = null
 	_productions = null
 	_box_office = null
+	_awards = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
@@ -287,12 +305,13 @@ func show_page(idx: int) -> void:
 		2: _page_calendar(page)
 		3: _page_productions(page)
 		4: _page_box_office(page)
-		5: _page_industry(page)
-		6: _page_world(page)
-		7: _page_companies(page)
-		8: _page_talent(page)
-		9: _page_films(page)
-		10: _page_finances(page)
+		5: _page_awards(page)
+		6: _page_industry(page)
+		7: _page_world(page)
+		8: _page_companies(page)
+		9: _page_talent(page)
+		10: _page_films(page)
+		11: _page_finances(page)
 
 
 # Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
@@ -344,6 +363,8 @@ func _refresh_page() -> void:
 		_productions.refresh()
 	if _box_office != null:
 		_box_office.refresh()
+	if _awards != null and is_instance_valid(_awards):
+		_awards.refresh()
 
 
 func _table(parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, page_size: int = 50):
@@ -406,7 +427,13 @@ func _page_home(page: VBoxContainer) -> void:
 	var rep_hist: Array = client.query({"kind": "reputation_history", "limit": 1}).get("rows", [])
 	if not rep_hist.is_empty():
 		var h: Dictionary = rep_hist[0]
-		rep_note = "%+.1f after %s (%s)" % [float(h.get("change", 0)) / 100.0, h.get("title", ""), String(h.get("verdict", "")).capitalize()]
+		match String(h.get("reason", "")):
+			"award_win":
+				rep_note = "%+.1f for winning %s (%s)" % [float(h.get("change", 0)) / 100.0, h.get("award_category", ""), h.get("title", "")]
+			"award_nomination":
+				rep_note = "%+.1f for a %s nomination (%s)" % [float(h.get("change", 0)) / 100.0, h.get("award_category", ""), h.get("title", "")]
+			_:
+				rep_note = "%+.1f after %s (%s)" % [float(h.get("change", 0)) / 100.0, h.get("title", ""), String(h.get("verdict", "")).capitalize()]
 	_card(grid, "Reputation", "%.1f" % (float(sm.get("reputation", 0)) / 100.0), rep_note)
 	var slate: Dictionary = client.query({"kind": "projects", "role": "active", "limit": 1})
 	_card(grid, "Your films", "%d released" % int(sm.get("films_released", 0)), "%d in the works" % int(slate.get("total", 0)))
@@ -494,6 +521,34 @@ func next_steps() -> Array:
 						"page": "Productions", "button": "Plan Release", "project_id": pid})
 	if in_works == 0 and runs.is_empty():
 		steps.append({"text": "Nothing is in production. Start a new project or develop a director's pitch.", "page": "Productions", "button": "New Project"})
+	var uuid := String(_summary().get("uuid", ""))
+	var now := int(_summary().get("current_minute", 0))
+	# Entries closing within 45 days for which the player has a qualifying film not yet entered.
+	for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 12}).get("rows", []):
+		var closes := int(e.get("entries_close_at", 0))
+		if closes <= now or closes - now > 45 * 1440:
+			continue
+		var opts: Dictionary = client.native.get_award_entry_options(int(e.get("id", 0)))
+		var ready := 0
+		for f in opts.get("films", []):
+			if not bool(f.get("entered", false)) and String(f.get("blocked", "")) == "":
+				ready += 1
+		if ready > 0:
+			steps.append({"text": "Entries for the %s %d close on %s: %d of your films qualify." % [e.get("body_name", ""), int(e.get("edition", 0)),
+				String(e.get("entries_close_at_date", "")).substr(0, 10), ready], "page": "Awards", "button": "Enter Films", "award_event_id": int(e.get("id", 0))})
+	for e in client.query({"kind": "award_editions", "role": "complete", "limit": 10}).get("rows", []):
+		var eid := int(e.get("id", 0))
+		var fest := String(e.get("scope", "")) == "festival"
+		if int(e.get("my_nominations", 0)) > 0 and not UiSettings.ceremony_seen(uuid, eid):
+			steps.append({"text": "The %s %d %s: your studio had %d %s." % [e.get("body_name", ""), int(e.get("edition", 0)),
+				"closing night has taken place" if fest else "ceremony has taken place", int(e.get("my_nominations", 0)),
+				"film(s) in competition" if fest else "nomination(s)"], "page": "Awards", "button": "Watch", "award_event_id": eid})
+	for e in client.query({"kind": "award_editions", "role": "nominated", "limit": 10}).get("rows", []):
+		if int(e.get("my_nominations", 0)) > 0:
+			var fest2 := String(e.get("scope", "")) == "festival"
+			steps.append({"text": "%d %s at the %s %d; the %s is on %s." % [int(e.get("my_nominations", 0)), "film(s) in competition" if fest2 else "nomination(s)",
+				e.get("body_name", ""), int(e.get("edition", 0)), "closing night" if fest2 else "ceremony", String(e.get("ceremony_at_date", ""))],
+				"page": "Awards", "button": "Lineup" if fest2 else "Nominees", "award_event_id": int(e.get("id", 0))})
 	var micro := _cheapest_budget_minor()
 	if micro > 0 and int(_summary().get("available_minor", 0)) < micro and in_works == 0:
 		steps.append({"text": "Available cash no longer covers even a micro-budget film (about %s). Receipts from films in cinemas arrive each Thursday." % _home_money(micro), "warn": true})
@@ -505,6 +560,8 @@ func _follow_step(st: Dictionary) -> void:
 		selected_project_id = int(st.get("project_id", 0))
 	if int(st.get("run_id", 0)) > 0:
 		selected_run_id = int(st.get("run_id", 0))
+	if int(st.get("award_event_id", 0)) > 0:
+		selected_award_event_id = int(st.get("award_event_id", 0))
 	show_page_named(String(st.get("page", "Home")))
 
 
@@ -589,6 +646,15 @@ func _show_mail(r: Dictionary) -> void:
 				var key := String(opt)
 				b.pressed.connect(func() -> void: _decide(decision_id, key))
 				_inbox_actions.add_child(b)
+	var kind := String(r.get("kind", ""))
+	if kind == "award_nominations" or kind == "award_ceremony" or kind == "award_entries":
+		var payload = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var eid := int(payload.get("award_event_id", 0)) if payload is Dictionary else 0
+		if eid > 0:
+			var open := Button.new()
+			open.text = "Open Awards"
+			open.pressed.connect(func() -> void: open_awards(eid))
+			_inbox_actions.add_child(open)
 	if r.get("read_at") == null:
 		client.mark_inbox_read(int(r.get("id", 0)))
 
@@ -634,6 +700,34 @@ func open_release(run_id: int) -> void:
 
 func box_office():
 	return _box_office
+
+
+func _page_awards(page: VBoxContainer) -> void:
+	_awards = AwardsPage.new()
+	page.add_child(_awards)
+	_awards.setup(self)
+	if selected_award_event_id > 0:
+		_awards.select_edition(selected_award_event_id)
+
+
+func awards():
+	return _awards
+
+
+func ceremony():
+	return _ceremony
+
+
+func open_awards(award_event_id: int) -> void:
+	selected_award_event_id = award_event_id
+	show_page_named("Awards")
+
+
+## Plays a held ceremony from its stored results (never changes them).
+func watch_ceremony(award_event_id: int, speed: float = 1.0) -> bool:
+	if _ceremony == null or _ceremony.is_playing():
+		return false
+	return _ceremony.play(award_event_id, speed)
 
 
 func _page_industry(page: VBoxContainer) -> void:

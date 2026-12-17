@@ -200,7 +200,7 @@ namespace greenlight::persistence::career
             if (r.kind == "inbox")
             {
                 q.select =
-                    "i.id,i.kind,i.created_at,i.title,i.body,i.read_at,d.id AS decision_id,d.status AS decision_status,"
+                    "i.id,i.kind,i.created_at,i.title,i.body,i.read_at,i.payload_json,d.id AS decision_id,d.status AS decision_status,"
                     "d.blocking,d.options_json";
                 q.from = "inbox_item i LEFT JOIN decision d ON d.inbox_item_id=i.id";
                 q.where.push_back("i.company_id=" + player);
@@ -673,9 +673,13 @@ namespace greenlight::persistence::career
                 // Public: the trade press reports why a studio's standing moved.
                 q.select =
                     "h.id,h.company_id,co.name AS company_name,h.at_minute AS changed_at,h.before_rating,h.after_rating,"
-                    "h.after_rating-h.before_rating AS change,h.reason,h.run_id,mv.title,r.verdict,f.audience_score";
+                    "h.after_rating-h.before_rating AS change,h.reason,h.run_id,COALESCE(mv.title,amv.title) AS title,r.verdict,f.audience_score,"
+                    "ac.name AS award_category,ab.name AS award_body,ae.edition AS award_edition";
                 q.from = "reputation_history h JOIN company co ON co.id=h.company_id LEFT JOIN release_run r ON r.id=h.run_id "
-                         "LEFT JOIN movie mv ON mv.id=r.movie_id LEFT JOIN film_result f ON f.run_id=h.run_id";
+                         "LEFT JOIN movie mv ON mv.id=r.movie_id LEFT JOIN film_result f ON f.run_id=h.run_id "
+                         "LEFT JOIN award_nomination an ON an.id=h.award_nomination_id LEFT JOIN movie amv ON amv.id=an.movie_id "
+                         "LEFT JOIN award_category ac ON ac.id=an.category_id LEFT JOIN award_event ae ON ae.id=ac.award_event_id "
+                         "LEFT JOIN award_body ab ON ab.id=ae.body_id";
                 if (r.entity_id > 0) add_int_filter(q, "h.company_id=?", r.entity_id);
                 else q.where.push_back("h.company_id=" + player);
                 q.sorts = {{"at", "h.at_minute"}, {"change", "change"}};
@@ -786,6 +790,93 @@ namespace greenlight::persistence::career
                 q.default_sort = "rating";
                 q.default_ascending = false;
                 q.tiebreak = "pp.market_id";
+                return true;
+            }
+            // ---------------------------------------------------------------- T6.4 awards and festivals (jury scores never leave the engine)
+            if (r.kind == "award_editions")
+            {
+                const std::string in_event =
+                    "FROM award_nomination n JOIN award_category c ON c.id=n.category_id WHERE c.award_event_id=e.id AND c.code<>'jury_prize'";
+                q.select =
+                    "e.id,e.body_id,b.name AS body_name,b.short_name,b.scope,mk.id AS market_id,COALESCE(mk.code,'ALL') AS market_code,"
+                    "COALESCE(mk.name,'All markets') AS market_name,e.edition,e.status,e.eligible_from,e.eligible_until,e.reminder_at,"
+                    "e.entries_close_at,e.nominations_at,e.opens_at,e.ceremony_at,e.eligible_films,"
+                    "(SELECT count(*) FROM award_entry x WHERE x.award_event_id=e.id) AS entries,"
+                    "(SELECT count(*) FROM award_entry x WHERE x.award_event_id=e.id AND x.company_id=" + player + ") AS my_entries,"
+                    "(SELECT count(*) " + in_event + ") AS nominations,"
+                    "(SELECT count(*) " + in_event + " AND n.company_id=" + player + ") AS my_nominations,"
+                    "(SELECT count(*) FROM award_result ar JOIN award_nomination n ON n.id=ar.nomination_id JOIN award_category c ON c.id=ar.category_id "
+                    "WHERE c.award_event_id=e.id AND n.company_id=" + player + ") AS my_wins,"
+                    "(SELECT mv.title FROM award_result ar JOIN award_category c ON c.id=ar.category_id AND c.code IN('best_film','grand_prize') "
+                    "JOIN award_nomination n ON n.id=ar.nomination_id JOIN movie mv ON mv.id=n.movie_id WHERE c.award_event_id=e.id) AS best_film";
+                q.from = "award_event e JOIN award_body b ON b.id=e.body_id LEFT JOIN market mk ON mk.id=b.market_id";
+                if (r.market_id > 0) add_int_filter(q, "b.market_id=?", r.market_id);
+                if (r.entity_id > 0) add_int_filter(q, "e.id=?", r.entity_id);
+                if (r.role == "open" || r.role == "nominated" || r.role == "complete" || r.role == "skipped") add_text_param_filter(q, "e.status=?", r.role);
+                else if (r.role == "decided") q.where.push_back("e.status IN('nominated','complete','skipped')");
+                else if (r.role == "national" || r.role == "international" || r.role == "festival") add_text_param_filter(q, "b.scope=?", r.role);
+                add_text_filter(q, "b.name", r.text);
+                q.sorts = {{"ceremony", "e.ceremony_at"}, {"edition", "e.edition"}, {"market", "mk.id"}, {"entries", "e.entries_close_at"}};
+                q.default_sort = "ceremony";
+                q.default_ascending = false;
+                q.tiebreak = "b.id,e.id";
+                return true;
+            }
+            if (r.kind == "award_nominations" || r.kind == "movie_awards" || r.kind == "person_awards")
+            {
+                const char* need = r.kind == "award_nominations" ? "award_nominations requires entity_id (award event)."
+                                   : r.kind == "movie_awards"    ? "movie_awards requires entity_id (movie)."
+                                                                 : "person_awards requires entity_id (person).";
+                if (r.entity_id <= 0) return fail(error_message, need);
+                // A festival's lineup is one row per film; the prize it won (Grand or Jury Prize) is on that row.
+                const std::string won =
+                    "CASE WHEN b.scope='festival' THEN (SELECT c2.name FROM award_result r2 JOIN award_nomination n2 ON n2.id=r2.nomination_id "
+                    "JOIN award_category c2 ON c2.id=r2.category_id WHERE c2.award_event_id=e.id AND n2.movie_id=n.movie_id ORDER BY c2.display_order LIMIT 1) "
+                    "WHEN ar.nomination_id IS NOT NULL THEN c.name END";
+                const std::string prize =
+                    "CASE WHEN b.scope='festival' THEN (SELECT r2.prize_minor FROM award_result r2 JOIN award_nomination n2 ON n2.id=r2.nomination_id "
+                    "JOIN award_category c2 ON c2.id=r2.category_id WHERE c2.award_event_id=e.id AND n2.movie_id=n.movie_id ORDER BY c2.display_order LIMIT 1) "
+                    "ELSE ar.prize_minor END";
+                const std::string prize_currency =
+                    "CASE WHEN b.scope='festival' THEN (SELECT r2.prize_currency_code FROM award_result r2 JOIN award_nomination n2 ON n2.id=r2.nomination_id "
+                    "JOIN award_category c2 ON c2.id=r2.category_id WHERE c2.award_event_id=e.id AND n2.movie_id=n.movie_id ORDER BY c2.display_order LIMIT 1) "
+                    "ELSE ar.prize_currency_code END";
+                q.select =
+                    "n.id,e.id AS award_event_id,b.name AS body_name,b.scope,COALESCE(mk.code,'ALL') AS market_code,e.edition,e.status,e.ceremony_at,"
+                    "c.id AS category_id,c.code AS category_code,CASE WHEN b.scope='festival' THEN 'In Competition' ELSE c.name END AS category_name,"
+                    "c.display_order,c.subject_kind,n.movie_id,mv.title,n.person_id,p.name AS person_name,n.company_id,co.name AS studio_name,"
+                    "(n.company_id=" + player + ") AS is_mine,((" + won + ") IS NOT NULL) AS is_winner,(" + won + ") AS prize_name,"
+                    "(" + prize + ") AS prize_minor,(" + prize_currency + ") AS prize_currency,"
+                    "CASE WHEN (" + won + ") IS NOT NULL THEN CASE WHEN b.scope='festival' THEN (" + won + ") ELSE 'Winner' END "
+                    "WHEN b.scope='festival' THEN 'Selected' ELSE 'Nominee' END AS result,"
+                    "(SELECT count(*) FROM award_result x JOIN award_category cx ON cx.id=x.category_id WHERE cx.award_event_id=e.id)>0 AS decided";
+                q.from = "award_nomination n JOIN award_category c ON c.id=n.category_id JOIN award_event e ON e.id=c.award_event_id "
+                         "JOIN award_body b ON b.id=e.body_id LEFT JOIN market mk ON mk.id=b.market_id JOIN movie mv ON mv.id=n.movie_id "
+                         "JOIN company co ON co.id=n.company_id LEFT JOIN person p ON p.id=n.person_id LEFT JOIN award_result ar ON ar.nomination_id=n.id";
+                q.where.push_back("c.code<>'jury_prize'");
+                if (r.kind == "award_nominations") add_int_filter(q, "e.id=?", r.entity_id);
+                else if (r.kind == "movie_awards") add_int_filter(q, "n.movie_id=?", r.entity_id);
+                else add_int_filter(q, "n.person_id=?", r.entity_id);
+                if (r.role == "wins") q.where.push_back("(" + won + ") IS NOT NULL");
+                if (r.market_id > 0) add_int_filter(q, "b.market_id=?", r.market_id);
+                q.sorts = {{"category", "e.ceremony_at DESC,c.display_order"}, {"ceremony", "e.ceremony_at"}};
+                q.default_sort = "category";
+                q.tiebreak = "n.id";
+                return true;
+            }
+            if (r.kind == "award_entries")
+            {
+                // The player's own entries (fees and campaigns are the player's private spending).
+                q.select =
+                    "x.id,x.award_event_id,b.name AS body_name,b.scope,e.edition,e.status,e.entries_close_at,x.movie_id,mv.title,x.entered_at,"
+                    "x.fee_minor,x.campaign_minor,x.currency_code";
+                q.from = "award_entry x JOIN award_event e ON e.id=x.award_event_id JOIN award_body b ON b.id=e.body_id JOIN movie mv ON mv.id=x.movie_id";
+                q.where.push_back("x.company_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "x.award_event_id=?", r.entity_id);
+                q.sorts = {{"entered", "x.entered_at"}};
+                q.default_sort = "entered";
+                q.default_ascending = false;
+                q.tiebreak = "x.id";
                 return true;
             }
             return fail(error_message, "Unknown query kind: " + r.kind);

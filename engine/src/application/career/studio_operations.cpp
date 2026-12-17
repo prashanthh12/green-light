@@ -1,5 +1,7 @@
 #include "studio_operations.h"
 
+#include "awards.h"
+
 #include "release_operations.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -2010,7 +2012,7 @@ namespace greenlight::application::career
             {StudioAction::CancelProject, "cancel_project"}, {StudioAction::ResumeProject, "resume_project"},
             {StudioAction::Announce, "announce"}, {StudioAction::ReleaseTrailer, "release_trailer"},
             {StudioAction::StartCampaign, "start_campaign"}, {StudioAction::PlanRelease, "plan_release"},
-            {StudioAction::CancelRelease, "cancel_release"},
+            {StudioAction::CancelRelease, "cancel_release"}, {StudioAction::EnterAward, "enter_award"},
         };
     }
 
@@ -2041,9 +2043,14 @@ namespace greenlight::application::career
         /** Release fields join the canonical form only when set, so T3 command hashes are unchanged. */
         std::string release_suffix(const StudioArgs& a)
         {
-            if (a.release_at == 0 && a.assignments.empty()) return {};
-            std::string s = "|r" + num(a.release_at);
-            for (const auto& [market, distributor] : a.assignments) s += "|" + num(market) + ":" + num(distributor);
+            std::string s;
+            if (a.release_at != 0 || !a.assignments.empty())
+            {
+                s = "|r" + num(a.release_at);
+                for (const auto& [market, distributor] : a.assignments) s += "|" + num(market) + ":" + num(distributor);
+            }
+            // Award entry fields join the same way, so earlier command hashes are unchanged.
+            if (a.award_event_id != 0 || a.movie_id != 0) s += "|a" + num(a.award_event_id) + ":" + num(a.movie_id);
             return s;
         }
     }
@@ -2085,6 +2092,7 @@ namespace greenlight::application::career
             break;
         }
         case StudioAction::CancelRelease: r = op_cancel_release(ctx, actor, a.project_id); break;
+        case StudioAction::EnterAward: r = op_enter_award(ctx, actor, a.award_event_id, a.movie_id, a.amount_minor); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());

@@ -247,6 +247,22 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 | award_result | id, category_id, nomination_id, rank, finalized_at | Unique ranks as policy permits; no reroll |
 | industry_record | id, record_kind, scope_key, movie_id, run_id, achieved_at, value, currency_code nullable | Derived from validated facts; tie policy pending |
 
+**Implemented (T6.4, migration `007_awards.sql`, provisional rules `t6-awards-1`, ADR 0010 and its addendum):**
+- `award_body`: scope `national` (one per market), `international` (exactly one, no market) or `festival` (three, hosted by the largest markets).
+- `award_event`: one edition per body and year. It holds:
+  - the eligibility window and the reminder, entries-close, nomination, festival opening and ceremony dates, with checks on their order;
+  - its status: `open`, `nominated`, `complete` or `skipped`.
+- `award_category`: adds `grand_prize` and `jury_prize` for festivals.
+- `award_entry`: plays the planned `award_submission` role. One row per edition and film, with the fee, the campaign and the currency; immutable and never deleted. Only entered films are judged.
+- `award_nomination`: holds the hidden jury score; immutable.
+- `award_result`:
+  - one winner per category, with `prize_minor` and `prize_currency_code`;
+  - a trigger requires the winner to be a nominee of its category;
+  - immutable, so playback cannot reroll a result.
+- `reputation_history`: gained the reasons `award_nomination`, `award_win`, `festival_selection` and `festival_prize`.
+- `audience_snapshot`: gained the source `festival` for festival buzz.
+- Ledger accounts: `4400 Award prizes` and `5500 Awards and festivals`.
+
 Rights scopes: overlapping time intervals + intersecting market sets + intersecting language sets + incompatible exclusivity are rejected by C++ within the write transaction. A renewal is a new grant. A fixed signed license does not automatically reprice. Festival entries and premieres use event/submission records; series, owned OTT/cinemas, cloud sync and additional ancillary rights remain future options. News uses authorized visibility; offline saves are not intended to be tamper-proof.
 
 ## 13. Core reference DDL

@@ -1,5 +1,6 @@
 #include "career_service.h"
 
+#include "awards.h"
 #include "release_operations.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -117,6 +118,7 @@ namespace greenlight::application::career
     {
         register_studio_handlers(calendar_);
         register_release_handlers(calendar_);
+        register_award_handlers(calendar_);
     }
 
     CareerService::~CareerService() { close_career(); }
@@ -258,6 +260,7 @@ namespace greenlight::application::career
             if (!pc::write_new_world(conn, built.world, uuid, pc::utc_timestamp_now(), &e)) return e;
             if (!ensure_studio_operations(conn, &e)) return e;
             if (!ensure_release_operations(conn, &e)) return e;
+            if (!ensure_awards(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -321,6 +324,12 @@ namespace greenlight::application::career
         }
         // Careers that predate T4 gain exhibition parameters and cinema circuits once.
         if (!ensure_release_operations(writer_, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        // Careers that predate T6.4 gain award bodies and an open edition once.
+        if (!ensure_awards(writer_, &e))
         {
             close_career();
             return fail(error_message, e);
