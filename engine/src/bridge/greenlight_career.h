@@ -54,6 +54,11 @@ namespace godot
         int64_t submit_resolve_decision(const String &command_id, int64_t decision_id, const String &option_key,
                                         int64_t expected_revision = -1);
         int64_t submit_mark_inbox_read(const String &command_id, int64_t inbox_item_id);
+        /** T3 studio action for the player (same validated path as NPC studios); 0 if the action name is unknown. */
+        int64_t submit_studio_command(const String &command_id, const String &action, const Dictionary &args,
+                                      int64_t expected_revision);
+        Dictionary get_talent_quote(int64_t person_id, const String &role_kind);
+        Dictionary get_studio_catalogue() const;
         int64_t submit_export(const String &destination_path);
         int64_t submit_import(const String &source_path, bool replace_existing = false);
         void request_cancel();

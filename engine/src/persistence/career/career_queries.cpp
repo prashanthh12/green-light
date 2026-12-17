@@ -247,6 +247,227 @@ namespace greenlight::persistence::career
                 q.tiebreak = "a.id";
                 return true;
             }
+            // ---------------------------------------------------------------- T3 studio read models
+            // Own projects show estimates (script readers, screenings), never hidden scores; rivals
+            // show only what the trade press would: announced or greenlit slates.
+            const std::string own_project = "pr.lead_company_id=" + player;
+            if (r.kind == "projects")
+            {
+                q.select =
+                    "pr.id,pr.working_title AS title,pr.genre_code AS genre,g.name AS genre_name,pr.stage,pl.budget_tier,"
+                    "pl.production_budget_minor AS budget_minor,pr.currency_code,pr.created_at,pl.greenlit_at,pl.completed_at,"
+                    "pl.cancelled_at,pl.origin_kind,pl.logline,pl.revisions_requested,pl.draft_due,pl.incidents,pl.announced_at,pl.trailer_at,"
+                    "pl.suspended_reason,pl.pending_cost_minor,"
+                    "(SELECT count(*) FROM script_revision sr WHERE sr.project_id=pr.id) AS drafts,"
+                    "(SELECT sr.estimate_low FROM script_revision sr WHERE sr.project_id=pr.id ORDER BY sr.revision_no DESC LIMIT 1) AS script_low,"
+                    "(SELECT sr.estimate_high FROM script_revision sr WHERE sr.project_id=pr.id ORDER BY sr.revision_no DESC LIMIT 1) AS script_high,"
+                    "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id) AS roles_total,"
+                    "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id AND EXISTS(SELECT 1 FROM talent_contract k "
+                    " WHERE k.project_role_id=ro.id AND k.status<>'terminated')) AS roles_filled,"
+                    "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id AND ro.required=1 AND NOT EXISTS(SELECT 1 FROM talent_contract k "
+                    " WHERE k.project_role_id=ro.id AND k.status<>'terminated')) AS required_open,"
+                    "(SELECT count(*) FROM talent_offer o JOIN project_role ro ON ro.id=o.project_role_id WHERE ro.project_id=pr.id AND o.status='pending') AS offers_pending,"
+                    "COALESCE((SELECT sum(l.credit_minor) FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id "
+                    " WHERE e.business_group='project:'||pr.id AND a.code='1000'),0) AS spent_minor,"
+                    "COALESCE((SELECT sum(m.remaining_minor) FROM commitment m WHERE m.project_id=pr.id AND m.status='open'),0) AS committed_minor,"
+                    "(SELECT t.kind FROM production_task t WHERE t.project_id=pr.id AND t.state='active') AS active_task,"
+                    "(SELECT t.planned_end FROM production_task t WHERE t.project_id=pr.id AND t.state='active') AS stage_ends_at,"
+                    "(SELECT s.awareness FROM audience_snapshot s JOIN company co ON co.id=pr.lead_company_id WHERE s.project_id=pr.id "
+                    " AND s.market_id=co.home_market_id ORDER BY s.id DESC LIMIT 1) AS awareness,"
+                    "(SELECT s.anticipation FROM audience_snapshot s JOIN company co ON co.id=pr.lead_company_id WHERE s.project_id=pr.id "
+                    " AND s.market_id=co.home_market_id ORDER BY s.id DESC LIMIT 1) AS anticipation,"
+                    "(SELECT mv.id FROM movie mv WHERE mv.project_id=pr.id) AS movie_id,"
+                    "(SELECT sc.estimate_low FROM screening_report sc JOIN movie mv ON mv.id=sc.movie_id WHERE mv.project_id=pr.id) AS screening_low,"
+                    "(SELECT sc.estimate_high FROM screening_report sc JOIN movie mv ON mv.id=sc.movie_id WHERE mv.project_id=pr.id) AS screening_high";
+                q.from = "project pr JOIN project_plan pl ON pl.project_id=pr.id JOIN genre g ON g.code=pr.genre_code";
+                q.where.push_back(own_project);
+                if (r.role == "active") q.where.push_back("pr.stage IN('development','preproduction','shooting','postproduction','suspended')");
+                else if (r.role == "finished") q.where.push_back("pr.stage IN('release_ready','released','catalogue')");
+                else if (!r.role.empty()) add_text_param_filter(q, "pr.stage=?", r.role);
+                if (r.entity_id > 0) add_int_filter(q, "pr.id=?", r.entity_id);
+                add_text_filter(q, "pr.working_title", r.text);
+                q.sorts = {{"created", "pr.created_at"}, {"title", "pr.working_title COLLATE NOCASE"}, {"stage", "pr.stage"},
+                           {"budget", "pl.production_budget_minor"}};
+                q.default_sort = "created";
+                q.default_ascending = false;
+                q.tiebreak = "pr.id DESC";
+                return true;
+            }
+            if (r.kind == "industry_projects")
+            {
+                q.select =
+                    "pr.id,pr.working_title AS title,g.name AS genre_name,co.id AS studio_id,co.name AS studio_name,pr.stage,pl.budget_tier,"
+                    "pl.greenlit_at,pl.announced_at,pl.completed_at,"
+                    "(SELECT p.name FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
+                    " WHERE k.project_id=pr.id AND ro.role_kind='director' AND k.status<>'terminated') AS director,"
+                    "(SELECT p.name FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
+                    " WHERE k.project_id=pr.id AND ro.role_kind='lead_actor' AND ro.billing_order=1 AND k.status<>'terminated') AS lead_actor";
+                q.from = "project pr JOIN project_plan pl ON pl.project_id=pr.id JOIN company co ON co.id=pr.lead_company_id "
+                         "JOIN genre g ON g.code=pr.genre_code";
+                q.where.push_back("co.is_player=0");
+                q.where.push_back("(pl.announced_at IS NOT NULL OR pl.greenlit_at IS NOT NULL)");
+                q.where.push_back("pr.stage<>'cancelled'");
+                if (r.entity_id > 0) add_int_filter(q, "pr.lead_company_id=?", r.entity_id);
+                if (!r.role.empty()) add_text_param_filter(q, "pr.stage=?", r.role);
+                add_text_filter(q, "pr.working_title", r.text);
+                q.sorts = {{"greenlit", "pl.greenlit_at"}, {"title", "pr.working_title COLLATE NOCASE"}, {"studio", "co.name COLLATE NOCASE"},
+                           {"stage", "pr.stage"}};
+                q.default_sort = "greenlit";
+                q.default_ascending = false;
+                q.tiebreak = "pr.id DESC";
+                return true;
+            }
+            if (r.kind == "project_roles")
+            {
+                q.select =
+                    "ro.id,ro.project_id,ro.role_kind,ro.billing_order,ro.required,"
+                    "k.id AS contract_id,k.person_id,(SELECT p.name FROM person p WHERE p.id=k.person_id) AS person_name,k.fee_minor,k.status AS contract_status,"
+                    "o.id AS offer_id,o.person_id AS offer_person_id,(SELECT p.name FROM person p WHERE p.id=o.person_id) AS offer_person_name,"
+                    "o.fee_minor AS offer_fee_minor,o.created_at AS offered_at";
+                q.from = "project_role ro JOIN project pr ON pr.id=ro.project_id "
+                         "LEFT JOIN talent_contract k ON k.project_role_id=ro.id AND k.status<>'terminated' "
+                         "LEFT JOIN talent_offer o ON o.project_role_id=ro.id AND o.status='pending'";
+                q.where.push_back(own_project);
+                add_int_filter(q, "ro.project_id=?", r.entity_id);
+                q.sorts = {{"role", "ro.id"}};
+                q.default_sort = "role";
+                q.tiebreak = "ro.id";
+                return true;
+            }
+            if (r.kind == "offers")
+            {
+                q.select =
+                    "o.id,ro.project_id,pr.working_title AS project_title,ro.role_kind,ro.billing_order,o.person_id,p.name AS person_name,"
+                    "o.fee_minor,o.currency_code,o.status,o.created_at,o.responded_at,o.response_reason";
+                q.from = "talent_offer o JOIN project_role ro ON ro.id=o.project_role_id JOIN project pr ON pr.id=ro.project_id "
+                         "JOIN person p ON p.id=o.person_id";
+                q.where.push_back("o.company_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "ro.project_id=?", r.entity_id);
+                if (!r.role.empty()) add_text_param_filter(q, "o.status=?", r.role);
+                q.sorts = {{"created", "o.created_at"}};
+                q.default_sort = "created";
+                q.default_ascending = false;
+                q.tiebreak = "o.id DESC";
+                return true;
+            }
+            if (r.kind == "contracts")
+            {
+                q.select =
+                    "k.id,k.project_id,pr.working_title AS project_title,ro.role_kind,ro.billing_order,k.person_id,p.name AS person_name,"
+                    "k.fee_minor,k.currency_code,k.signed_at,k.status,k.ended_at,"
+                    "COALESCE((SELECT sum(amount_minor) FROM payment_obligation ob WHERE ob.contract_id=k.id AND ob.status='paid'),0) AS paid_minor,"
+                    "COALESCE((SELECT sum(amount_minor) FROM payment_obligation ob WHERE ob.contract_id=k.id AND ob.status='due'),0) AS due_minor,"
+                    "rr.starts_at AS reserved_from,rr.ends_at AS reserved_until,rr.exclusive";
+                q.from = "talent_contract k JOIN project pr ON pr.id=k.project_id JOIN project_role ro ON ro.id=k.project_role_id "
+                         "JOIN person p ON p.id=k.person_id LEFT JOIN resource_reservation rr ON rr.contract_id=k.id";
+                q.where.push_back("k.company_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "k.project_id=?", r.entity_id);
+                if (!r.role.empty()) add_text_param_filter(q, "k.status=?", r.role);
+                q.sorts = {{"signed", "k.signed_at"}, {"fee", "k.fee_minor"}};
+                q.default_sort = "signed";
+                q.default_ascending = false;
+                q.tiebreak = "k.id DESC";
+                return true;
+            }
+            if (r.kind == "tasks")
+            {
+                q.select = "t.id,t.project_id,t.kind,t.state,t.planned_start,t.planned_end,t.actual_start,t.actual_end,t.budget_minor,t.spent_minor,t.delay_days";
+                q.from = "production_task t JOIN project pr ON pr.id=t.project_id";
+                q.where.push_back(own_project);
+                add_int_filter(q, "t.project_id=?", r.entity_id);
+                q.sorts = {{"start", "t.planned_start"}};
+                q.default_sort = "start";
+                q.tiebreak = "t.id";
+                return true;
+            }
+            if (r.kind == "spend")
+            {
+                q.select =
+                    "e.id,e.at_minute,e.at_minute AS posted_at,e.memo,e.business_group,e.source_key,e.currency_code,"
+                    "(SELECT sum(l.debit_minor) FROM journal_line l WHERE l.entry_id=e.id) AS amount_minor,"
+                    "(SELECT a.name FROM journal_line l JOIN account a ON a.id=l.account_id WHERE l.entry_id=e.id AND l.debit_minor>0 LIMIT 1) AS account_name";
+                q.from = "journal_entry e";
+                q.where.push_back("e.company_id=" + player);
+                q.where.push_back("e.state='posted'");
+                if (r.entity_id > 0)
+                {
+                    add_text_param_filter(q, "e.business_group=?", "project:" + std::to_string(r.entity_id));
+                }
+                q.sorts = {{"at", "e.at_minute"}};
+                q.default_sort = "at";
+                q.default_ascending = false;
+                q.tiebreak = "e.id DESC";
+                return true;
+            }
+            if (r.kind == "pitches")
+            {
+                q.select =
+                    "pi.id,pi.title,pi.genre_code AS genre,g.name AS genre_name,pi.logline,pi.budget_tier,pi.status,pi.attempt,pi.proposed_at,"
+                    "pi.proposed_at+43200 AS open_until,pi.responded_at,pi.project_id,pi.director_person_id,d.name AS director_name,"
+                    "pi.writer_person_id,w.name AS writer_name";
+                q.from = "project_pitch pi JOIN genre g ON g.code=pi.genre_code JOIN person d ON d.id=pi.director_person_id "
+                         "LEFT JOIN person w ON w.id=pi.writer_person_id";
+                q.where.push_back("pi.to_company_id=" + player);
+                if (!r.role.empty()) add_text_param_filter(q, "pi.status=?", r.role);
+                q.sorts = {{"proposed", "pi.proposed_at"}};
+                q.default_sort = "proposed";
+                q.default_ascending = false;
+                q.tiebreak = "pi.id DESC";
+                return true;
+            }
+            if (r.kind == "campaigns")
+            {
+                q.select =
+                    "ca.id,ca.project_id,ca.kind,ca.market_id,mk.code AS market_code,mk.name AS market_name,ca.budget_minor,ca.spent_minor,"
+                    "ca.currency_code,ca.weeks,ca.weeks_run,ca.started_at,ca.ends_at,ca.status,"
+                    "(SELECT s.awareness FROM audience_snapshot s WHERE s.project_id=ca.project_id AND s.market_id=ca.market_id ORDER BY s.id DESC LIMIT 1) AS awareness,"
+                    "(SELECT s.anticipation FROM audience_snapshot s WHERE s.project_id=ca.project_id AND s.market_id=ca.market_id ORDER BY s.id DESC LIMIT 1) AS anticipation";
+                q.from = "campaign ca JOIN market mk ON mk.id=ca.market_id";
+                q.where.push_back("ca.company_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "ca.project_id=?", r.entity_id);
+                q.sorts = {{"started", "ca.started_at"}};
+                q.default_sort = "started";
+                q.default_ascending = false;
+                q.tiebreak = "ca.id DESC";
+                return true;
+            }
+            if (r.kind == "scripts")
+            {
+                q.select = "sr.id,sr.project_id,sr.revision_no,sr.writer_person_id,p.name AS writer_name,sr.delivered_at,sr.estimate_low,sr.estimate_high";
+                q.from = "script_revision sr JOIN project pr ON pr.id=sr.project_id JOIN person p ON p.id=sr.writer_person_id";
+                q.where.push_back(own_project);
+                add_int_filter(q, "sr.project_id=?", r.entity_id);
+                q.sorts = {{"revision", "sr.revision_no"}};
+                q.default_sort = "revision";
+                q.tiebreak = "sr.id";
+                return true;
+            }
+            if (r.kind == "auditions")
+            {
+                q.select =
+                    "au.id,au.project_role_id,ro.project_id,ro.role_kind,ro.billing_order,au.person_id,p.name AS person_name,au.held_at,"
+                    "au.estimate_low,au.estimate_high,au.cost_minor";
+                q.from = "audition au JOIN project_role ro ON ro.id=au.project_role_id JOIN person p ON p.id=au.person_id";
+                q.where.push_back("au.company_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "ro.project_id=?", r.entity_id);
+                q.sorts = {{"held", "au.held_at"}};
+                q.default_sort = "held";
+                q.default_ascending = false;
+                q.tiebreak = "au.id DESC";
+                return true;
+            }
+            if (r.kind == "incidents")
+            {
+                q.select = "pi.id,pi.project_id,t.kind AS stage,pi.occurred_at,pi.kind,pi.delay_days,pi.cost_minor,pi.currency_code,pi.description";
+                q.from = "production_incident pi JOIN production_task t ON t.id=pi.task_id JOIN project pr ON pr.id=pi.project_id";
+                q.where.push_back(own_project);
+                if (r.entity_id > 0) add_int_filter(q, "pi.project_id=?", r.entity_id);
+                q.sorts = {{"at", "pi.occurred_at"}};
+                q.default_sort = "at";
+                q.default_ascending = false;
+                q.tiebreak = "pi.id DESC";
+                return true;
+            }
             return fail(error_message, "Unknown query kind: " + r.kind);
         }
     }
@@ -336,8 +557,10 @@ namespace greenlight::persistence::career
                 }
                 row.emplace_back(names[static_cast<std::size_t>(c)], v);
                 // Simulation-time columns also get a display date.
+                const std::string& name = names[static_cast<std::size_t>(c)];
                 if (v.kind == QueryValue::Kind::Int &&
-                    (ends_with(names[static_cast<std::size_t>(c)], "_at") || names[static_cast<std::size_t>(c)] == "due_minute"))
+                    (ends_with(name, "_at") || ends_with(name, "_until") || ends_with(name, "_from") || name.rfind("planned_", 0) == 0 ||
+                     name == "due_minute"))
                 {
                     QueryValue d;
                     d.kind = QueryValue::Kind::Text;

@@ -10,9 +10,10 @@ namespace greenlight::persistence::sqlite
     }
 
     SqliteConnection::SqliteConnection(SqliteConnection&& other) noexcept
-        : db_(other.db_), last_error_(std::move(other.last_error_))
+        : db_(other.db_), last_error_(std::move(other.last_error_)), cache_(std::move(other.cache_))
     {
         other.db_ = nullptr;
+        other.cache_.clear();
     }
 
     SqliteConnection& SqliteConnection::operator=(SqliteConnection&& other) noexcept
@@ -22,7 +23,9 @@ namespace greenlight::persistence::sqlite
             close();
             db_ = other.db_;
             last_error_ = std::move(other.last_error_);
+            cache_ = std::move(other.cache_);
             other.db_ = nullptr;
+            other.cache_.clear();
         }
         return *this;
     }
@@ -56,10 +59,42 @@ namespace greenlight::persistence::sqlite
 
     void SqliteConnection::close() noexcept
     {
+        cache_.clear(); // finalizes every cached statement first
         if (db_ != nullptr)
         {
             sqlite3_close_v2(db_);
             db_ = nullptr;
+        }
+    }
+
+    SqliteStatement* SqliteConnection::acquire_cached(const char* sql)
+    {
+        if (db_ == nullptr || sql == nullptr) return nullptr;
+        auto it = cache_.find(sql);
+        if (it == cache_.end())
+        {
+            auto entry = std::make_unique<CachedStatement>();
+            entry->statement = prepare(sql);
+            if (!entry->statement.is_valid()) return nullptr;
+            it = cache_.emplace(sql, std::move(entry)).first;
+        }
+        if (it->second->busy) return nullptr;
+        it->second->busy = true;
+        return &it->second->statement;
+    }
+
+    void SqliteConnection::release_cached(SqliteStatement* statement) noexcept
+    {
+        if (statement == nullptr) return;
+        statement->reset();
+        statement->clear_bindings();
+        for (auto& kv : cache_)
+        {
+            if (&kv.second->statement == statement)
+            {
+                kv.second->busy = false;
+                return;
+            }
         }
     }
 

@@ -1,0 +1,289 @@
+#ifndef GREENLIGHT_APPLICATION_CAREER_STUDIO_OPERATIONS_H
+#define GREENLIGHT_APPLICATION_CAREER_STUDIO_OPERATIONS_H
+
+#include "../../core/random/random_engine.h"
+#include "../../persistence/career/career_repository.h"
+#include "career_calendar.h"
+#include "studio_rules.h"
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace greenlight::application::career
+{
+    /**
+     * T3 studio operations (ADR 0006). Every function validates and applies one
+     * studio action inside the caller's write transaction. The player's
+     * commands (CareerService::execute) and the NPC decision engine
+     * (industry.monthly_review) call exactly these functions, so ownership,
+     * stage, funds, schedule and contract checks cannot be bypassed by either.
+     */
+
+    struct OpResult
+    {
+        bool ok = false;
+        std::string code;     // empty on success; invalid_command, not_found, not_owner, invalid_stage,
+                              // insufficient_funds, schedule_conflict, failed
+        std::string message;
+        std::int64_t entity_id = 0;
+        std::string detail_json = "{}";
+
+        static OpResult success(std::int64_t id, std::string detail = "{}")
+        {
+            OpResult r;
+            r.ok = true;
+            r.entity_id = id;
+            r.detail_json = std::move(detail);
+            return r;
+        }
+
+        static OpResult error(std::string code, std::string message)
+        {
+            OpResult r;
+            r.code = std::move(code);
+            r.message = std::move(message);
+            return r;
+        }
+    };
+
+    /** What an operation may touch: the write connection, time, randomness and the event queue. */
+    class StudioContext
+    {
+    public:
+        using ScheduleFn = std::function<bool(std::int64_t due_minute, std::int32_t priority, const std::string& kind,
+                                              std::optional<std::int64_t> subject_id, const std::string& payload_json,
+                                              std::string* error_message)>;
+        using NotifyFn = std::function<bool(std::int64_t company_id, const std::string& kind, const std::string& title,
+                                            const std::string& body, const std::string& payload_json, std::string* error_message)>;
+
+        StudioContext(persistence::sqlite::SqliteConnection& conn, const persistence::career::CareerState& state,
+                      core::random::RandomEngine& rng, std::int64_t now, ScheduleFn schedule, NotifyFn notify)
+            : conn_(conn), state_(state), rng_(rng), now_(now), schedule_(std::move(schedule)), notify_(std::move(notify))
+        {
+        }
+
+        /** Context for code running inside an event handler. */
+        static StudioContext for_event(EventContext& ctx);
+
+        persistence::sqlite::SqliteConnection& conn() noexcept { return conn_; }
+        const persistence::career::CareerState& state() const noexcept { return state_; }
+        core::random::RandomEngine& rng() noexcept { return rng_; }
+        std::int64_t now() const noexcept { return now_; }
+
+        bool schedule(std::int64_t due_minute, std::int32_t priority, const std::string& kind,
+                      std::optional<std::int64_t> subject_id, const std::string& payload_json, std::string* error_message)
+        {
+            return schedule_(due_minute, priority, kind, subject_id, payload_json, error_message);
+        }
+
+        /** Delivers an inbox item; NPC studios read state directly, so only the player is notified. */
+        bool notify_player(std::int64_t company_id, const std::string& kind, const std::string& title,
+                           const std::string& body, const std::string& payload_json, std::string* error_message)
+        {
+            if (company_id != state_.player_company_id) return true;
+            return notify_(company_id, kind, title, body, payload_json, error_message);
+        }
+
+    private:
+        persistence::sqlite::SqliteConnection& conn_;
+        const persistence::career::CareerState& state_;
+        core::random::RandomEngine& rng_;
+        std::int64_t now_ = 0;
+        ScheduleFn schedule_;
+        NotifyFn notify_;
+    };
+
+    // ------------------------------------------------------------ actions (one command path)
+    enum class StudioAction : std::uint8_t
+    {
+        CreateProject = 0,
+        AcceptPitch = 1,
+        DeclinePitch = 2,
+        MakeOffer = 3,
+        WithdrawOffer = 4,
+        Audition = 5,
+        RequestRevision = 6,
+        Greenlight = 7,
+        CancelProject = 8,
+        ResumeProject = 9,
+        Announce = 10,
+        ReleaseTrailer = 11,
+        StartCampaign = 12
+    };
+
+    const char* studio_action_name(StudioAction action) noexcept;
+    bool parse_studio_action(const std::string& name, StudioAction& out) noexcept;
+
+    /** Typed arguments; each action reads only the fields it needs. */
+    struct StudioArgs
+    {
+        std::int64_t project_id = 0;
+        std::int64_t role_id = 0;
+        std::int64_t person_id = 0;
+        std::int64_t pitch_id = 0;
+        std::int64_t offer_id = 0;
+        std::int64_t market_id = 0;
+        std::int64_t amount_minor = 0;
+        std::int64_t weeks = 0;
+        std::string title;
+        std::string genre;
+        std::string budget_tier;
+        std::string logline;
+    };
+
+    /** Canonical form of an action and its arguments (for command idempotency hashes). */
+    std::string studio_action_canonical(StudioAction action, const StudioArgs& args);
+
+    /**
+     * Validates and applies one action for `actor` atomically (SAVEPOINT): on
+     * failure nothing it wrote remains. The caller owns the outer transaction.
+     */
+    OpResult apply_studio_action(StudioContext& ctx, std::int64_t actor, StudioAction action, const StudioArgs& args);
+
+    // ------------------------------------------------------------ operations
+    OpResult op_create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
+                               const std::string& budget_tier, const std::string& logline);
+    OpResult op_accept_pitch(StudioContext& ctx, std::int64_t actor, std::int64_t pitch_id);
+    OpResult op_decline_pitch(StudioContext& ctx, std::int64_t actor, std::int64_t pitch_id);
+    OpResult op_make_offer(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id, std::int64_t fee_minor);
+    OpResult op_withdraw_offer(StudioContext& ctx, std::int64_t actor, std::int64_t offer_id);
+    OpResult op_audition(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id);
+    OpResult op_request_revision(StudioContext& ctx, std::int64_t actor, std::int64_t project_id);
+    OpResult op_greenlight(StudioContext& ctx, std::int64_t actor, std::int64_t project_id);
+    OpResult op_cancel_project(StudioContext& ctx, std::int64_t actor, std::int64_t project_id);
+    OpResult op_resume_project(StudioContext& ctx, std::int64_t actor, std::int64_t project_id);
+    OpResult op_announce(StudioContext& ctx, std::int64_t actor, std::int64_t project_id);
+    OpResult op_release_trailer(StudioContext& ctx, std::int64_t actor, std::int64_t project_id);
+    OpResult op_start_campaign(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, std::int64_t market_id,
+                               std::int64_t budget_minor, std::int64_t weeks);
+
+    // ------------------------------------------------------------ production incidents
+    enum class IncidentOutcome : std::uint8_t
+    {
+        Continue = 0,  // paid as overtime; the stage ends now
+        Delayed = 1,   // paid; the stage end moved later
+        Suspended = 2  // unaffordable; production is on hold until resumed or cancelled
+    };
+
+    /**
+     * Applies an incident to an active stage: records it, stretches the cast's
+     * reservations by the delay when that clashes with nothing (otherwise the
+     * delay becomes paid overtime), pays the cost from contingency then free
+     * cash, or suspends the project when it cannot be paid. The stage-end
+     * event rolls whether an incident happens; tests call this directly.
+     */
+    bool apply_production_incident(StudioContext& ctx, std::int64_t task_id, std::int64_t delay_days, std::int64_t cost_minor,
+                                   IncidentOutcome& outcome, std::string* error_message);
+
+    // ------------------------------------------------------------ events
+    bool handle_offer_response(EventContext& ctx, std::string* error_message);
+    bool handle_script_draft(EventContext& ctx, std::string* error_message);
+    bool handle_stage_end(EventContext& ctx, std::string* error_message);
+    bool handle_campaign_week(EventContext& ctx, std::string* error_message);
+    /** Monthly: talent pitches, NPC studio decisions (studio_ai.cpp), then reschedules itself. */
+    bool handle_industry_review(EventContext& ctx, std::string* error_message);
+
+    /** Registers the T3 handlers on a calendar. */
+    void register_studio_handlers(CareerCalendar& calendar);
+
+    /**
+     * One-time, idempotent upgrade for careers that predate T3 and the last
+     * step of new-career creation: T3 rule versions, NPC studio profiles and
+     * the first industry review. Runs its own transaction.
+     */
+    bool ensure_studio_operations(persistence::sqlite::SqliteConnection& conn, std::string* error_message);
+
+    // ------------------------------------------------------------ public quotes
+    /** The person's asking fee for a role, in the company's currency (public information only). */
+    bool talent_quote(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t company_id,
+                      const std::string& role_kind, std::int64_t& out_fee_minor, std::string* error_message);
+
+    /** Price of `tickets` cinema tickets in the company's home market, at its latest snapshot. */
+    bool tickets_worth(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t tickets,
+                       std::int64_t& out_minor, std::string* error_message);
+
+    /** Public track-record proxy (0..10000) from credits and past audience scores. */
+    bool public_track_record(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t& out,
+                             std::string* error_message);
+
+    // ------------------------------------------------------------ NPC engine (studio_ai.cpp)
+    /** Runs one NPC studio's monthly decisions through the operations above. */
+    bool run_studio_ai(StudioContext& ctx, std::int64_t company_id, std::string* error_message);
+
+    // ------------------------------------------------------------ internals shared with studio_ai.cpp
+    namespace studio_detail
+    {
+        struct CompanyInfo
+        {
+            std::int64_t id = 0;
+            std::string name;
+            std::string currency;
+            std::int64_t home_market_id = 0;
+            std::int64_t reputation = 0;
+            bool is_player = false;
+            bool active = false;
+            bool is_studio = false;
+        };
+
+        struct ProjectInfo
+        {
+            std::int64_t id = 0;
+            std::int64_t company_id = 0;
+            std::string title;
+            std::string genre;
+            std::string language;
+            std::string stage;
+            std::string currency;
+            std::int64_t created_at = 0;
+            std::string budget_tier;
+            std::int64_t production_budget = 0;
+            std::int64_t planned_pre = 0;
+            std::int64_t pre_days = 0;
+            std::int64_t shoot_days = 0;
+            std::int64_t post_days = 0;
+            std::optional<std::int64_t> greenlit_at;
+            std::optional<std::int64_t> suspended_task;
+            std::int64_t revisions = 0;
+            bool draft_due = false;
+            std::int64_t incidents = 0;
+            std::int64_t contingency = 0;
+            std::optional<std::int64_t> announced_at;
+            std::optional<std::int64_t> trailer_at;
+        };
+
+        bool load_company(persistence::sqlite::SqliteConnection& conn, std::int64_t id, CompanyInfo& out, std::string* error_message);
+        bool load_project(persistence::sqlite::SqliteConnection& conn, std::int64_t id, ProjectInfo& out, std::string* error_message);
+        bool person_popularity(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t market_id, std::int64_t& out);
+        bool exclusive_conflict(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t start,
+                                std::int64_t end, std::optional<std::int64_t> ignore_project, bool& out_conflict,
+                                std::string* error_message);
+        /** Planned start of pre-production: fixed once greenlit, otherwise no earlier than a week from now. */
+        std::int64_t plan_anchor(const ProjectInfo& p, std::int64_t now);
+        void role_window(const ProjectInfo& p, const std::string& role_kind, std::int64_t anchor, std::int64_t now,
+                         std::int64_t& start, std::int64_t& end);
+        bool role_is_exclusive(const std::string& role_kind);
+        /** Public track record (0..10000) from released credits and the sum of their audience scores (0..100). */
+        std::int64_t track_from(std::int64_t credits, std::int64_t audience_score_sum);
+        /** Asking fee in tickets for a role from public popularity and track record (ADR 0006 section 4). */
+        std::int64_t asking_tickets(const std::string& role_kind, std::int64_t popularity, std::int64_t track_record);
+        std::string role_profession(const std::string& role_kind);
+        std::string make_logline(core::random::RandomEngine& rng, const std::string& genre_name);
+        bool count_active_projects(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t& out,
+                                   std::string* error_message);
+        bool latest_script_estimate(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id,
+                                    std::optional<std::pair<std::int64_t, std::int64_t>>& out, std::string* error_message);
+        bool role_is_filled(persistence::sqlite::SqliteConnection& conn, std::int64_t role_id, bool& out, std::string* error_message);
+        bool role_has_pending_offer(persistence::sqlite::SqliteConnection& conn, std::int64_t role_id, bool& out,
+                                    std::string* error_message);
+        bool person_on_project(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t project_id,
+                               bool& out, std::string* error_message);
+
+        inline constexpr std::int64_t kMaxActiveProjects = 8;
+        inline constexpr std::int64_t kMinFeeMinor = 100;
+    }
+}
+
+#endif

@@ -4,6 +4,7 @@
 #include "../../core/hash/fnv1a.h"
 #include "world_data_pack.h"
 
+#include <chrono>
 #include <cstdio>
 
 namespace greenlight::application::career
@@ -153,11 +154,53 @@ namespace greenlight::application::career
             return out;
         }
 
-        auto rollback_fail = [&](std::string why)
+        // Whole due-minute batches are grouped into one write transaction (at most kGroupWallMs of
+        // work or kGroupMaxBatches batches), each batch inside its own savepoint. A failing batch
+        // rolls back on its own; the batches before it still commit, so the career always rests on
+        // a committed event boundary. Pauses, cancellation and the end of the advance commit first.
+        bool in_txn = false;
+        std::int64_t batches_in_txn = 0;
+        auto txn_started = std::chrono::steady_clock::now();
+
+        auto commit_group = [&]() -> bool
         {
-            conn.execute("ROLLBACK;");
+            if (!in_txn) return true;
+            in_txn = false;
+            if (!conn.execute("COMMIT;"))
+            {
+                out.error = conn.last_error();
+                conn.execute("ROLLBACK;");
+                persistence::career::read_career_state(conn, state, nullptr);
+                out.reached_minute = state.current_minute;
+                return false;
+            }
+            ++out.commits;
+            batches_in_txn = 0;
+            return true;
+        };
+
+        auto fail_outside_batch = [&](std::string why)
+        {
+            if (in_txn)
+            {
+                conn.execute("ROLLBACK;");
+                in_txn = false;
+            }
+            persistence::career::read_career_state(conn, state, nullptr);
+            out.reached_minute = state.current_minute;
+            out.status = AdvanceStatus::Failed;
+            out.error = std::move(why);
+            return out;
+        };
+
+        auto rollback_batch_fail = [&](std::string why)
+        {
+            // Undo only the failing minute, keep (and commit) the minutes before it.
+            conn.execute("ROLLBACK TO minute_batch;");
+            conn.execute("RELEASE minute_batch;");
             // The in-memory state may have consumed sequence numbers; reload the committed truth.
             persistence::career::read_career_state(conn, state, nullptr);
+            if (!commit_group()) return fail_outside_batch(out.error);
             out.reached_minute = state.current_minute;
             out.status = AdvanceStatus::Failed;
             out.error = std::move(why);
@@ -168,25 +211,31 @@ namespace greenlight::application::career
         {
             if (cancel_requested != nullptr && cancel_requested->load(std::memory_order_acquire))
             {
+                if (!commit_group()) return fail_outside_batch(out.error);
                 out.status = AdvanceStatus::Cancelled;
                 out.reached_minute = state.current_minute;
                 return out;
             }
 
             std::optional<EventRow> next;
-            if (!persistence::career::next_pending_event(conn, next, &out.error)) return out;
+            if (!persistence::career::next_pending_event(conn, next, &out.error)) return fail_outside_batch(out.error);
             if (!next.has_value() || next->due_minute > target_minute) break;
             if (next->due_minute < state.current_minute)
             {
-                out.error = "Overdue event found; the career queue is inconsistent.";
-                return out;
+                return fail_outside_batch("Overdue event found; the career queue is inconsistent.");
             }
 
-            if (!conn.execute("BEGIN IMMEDIATE;"))
+            if (!in_txn)
             {
-                out.error = conn.last_error();
-                return out;
+                if (!conn.execute("BEGIN IMMEDIATE;"))
+                {
+                    out.error = conn.last_error();
+                    return out;
+                }
+                in_txn = true;
+                txn_started = std::chrono::steady_clock::now();
             }
+            if (!conn.execute("SAVEPOINT minute_batch;")) return fail_outside_batch(conn.last_error());
             const std::int64_t batch_minute = next->due_minute;
             std::int64_t in_batch = 0;
             AdvanceStatus pause = AdvanceStatus::Completed;
@@ -195,22 +244,22 @@ namespace greenlight::application::career
             {
                 if (++in_batch > kMaxEventsPerMinute)
                 {
-                    return rollback_fail("More than " + std::to_string(kMaxEventsPerMinute) +
-                                         " events at one minute; a handler is rescheduling itself endlessly.");
+                    return rollback_batch_fail("More than " + std::to_string(kMaxEventsPerMinute) +
+                                               " events at one minute; a handler is rescheduling itself endlessly.");
                 }
                 const auto it = handlers_.find(next->kind);
-                if (it == handlers_.end()) return rollback_fail("No handler registered for event kind '" + next->kind + "'.");
+                if (it == handlers_.end()) return rollback_batch_fail("No handler registered for event kind '" + next->kind + "'.");
 
                 EventContext ctx(conn, state, *next);
                 std::string handler_error;
                 if (!it->second(ctx, &handler_error))
                 {
-                    return rollback_fail("Event " + next->kind + " #" + std::to_string(next->sequence) + " failed: " + handler_error);
+                    return rollback_batch_fail("Event " + next->kind + " #" + std::to_string(next->sequence) + " failed: " + handler_error);
                 }
                 std::string mark_error;
                 if (!persistence::career::mark_event_processed(conn, next->id, batch_minute, &mark_error))
                 {
-                    return rollback_fail(mark_error);
+                    return rollback_batch_fail(mark_error);
                 }
                 ++out.events_processed;
                 out.inbox_created += ctx.player_inbox_created();
@@ -226,16 +275,23 @@ namespace greenlight::application::career
                     break;
                 }
                 std::string next_error;
-                if (!persistence::career::next_pending_event(conn, next, &next_error)) return rollback_fail(next_error);
+                if (!persistence::career::next_pending_event(conn, next, &next_error)) return rollback_batch_fail(next_error);
             }
 
             state.current_minute = batch_minute;
             ++state.revision;
             std::string write_error;
-            if (!persistence::career::write_career_progress(conn, state, &write_error)) return rollback_fail(write_error);
-            if (!conn.execute("COMMIT;")) return rollback_fail(conn.last_error());
-            ++out.commits;
+            if (!persistence::career::write_career_progress(conn, state, &write_error)) return rollback_batch_fail(write_error);
+            if (!conn.execute("RELEASE minute_batch;")) return rollback_batch_fail(conn.last_error());
+            ++batches_in_txn;
             out.reached_minute = state.current_minute;
+
+            const double held_ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - txn_started).count();
+            if (pause != AdvanceStatus::Completed || held_ms >= kGroupWallMs || batches_in_txn >= kGroupMaxBatches)
+            {
+                if (!commit_group()) return fail_outside_batch(out.error);
+            }
             if (progress) progress(state.current_minute, out.events_processed);
 
             if (pause != AdvanceStatus::Completed)
@@ -247,18 +303,21 @@ namespace greenlight::application::career
 
         if (state.current_minute < target_minute)
         {
-            if (!conn.execute("BEGIN IMMEDIATE;"))
+            if (!in_txn)
             {
-                out.error = conn.last_error();
-                return out;
+                if (!conn.execute("BEGIN IMMEDIATE;"))
+                {
+                    out.error = conn.last_error();
+                    return out;
+                }
+                in_txn = true;
             }
             state.current_minute = target_minute;
             ++state.revision;
             std::string write_error;
-            if (!persistence::career::write_career_progress(conn, state, &write_error)) return rollback_fail(write_error);
-            if (!conn.execute("COMMIT;")) return rollback_fail(conn.last_error());
-            ++out.commits;
+            if (!persistence::career::write_career_progress(conn, state, &write_error)) return fail_outside_batch(write_error);
         }
+        if (!commit_group()) return fail_outside_batch(out.error);
         out.reached_minute = state.current_minute;
         out.status = AdvanceStatus::Completed;
         if (progress) progress(state.current_minute, out.events_processed);

@@ -1,7 +1,8 @@
 extends Node
 
-# Headless T2 integration smoke (GD-T2-001 .. GD-T2-012): drives the real
-# native runtime and the real career screens across Godot frames.
+# Headless career integration smoke (GD-T2-001 .. GD-T2-012, GD-T3-001 ..
+# GD-T3-008): drives the real native runtime and the real career screens
+# across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Exit code = number of failed checks.
 
@@ -127,21 +128,21 @@ func _run_all() -> void:
 	await _frames(2)
 	var hq = app.current_screen()
 	var page_errors: PackedStringArray = []
-	for i in 8:
+	for i in hq.PAGES.size():
 		hq.show_page(i)
 		await _frames(2)
 		await _shot("1%d_hq_%s" % [i, String(hq.current_page_name()).to_lower().replace(" ", "_")])
 		for t in hq._tables:
 			if t._error.visible:
 				page_errors.append("%s: %s" % [hq.current_page_name(), t._error.text])
-	_check("GD-T2-004", "headquarters renders all eight pages with live read models", page_errors.is_empty(), ", ".join(page_errors))
+	_check("GD-T2-004", "headquarters renders all %d pages with live read models" % hq.PAGES.size(), page_errors.is_empty(), ", ".join(page_errors))
 
 	var target: int = native.add_months(int(sm.get("current_minute", 0)), 1)
 	r = await _wait(client.advance_to(target, false, _cb))
 	await _frames(2)
 	sm = client.summary()
 	_check("GD-T2-005", "advance one month through a validated command",
-		bool(r.get("ok", false)) and String(r.get("status", "")) == "completed" and int(r.get("events_processed", 0)) == 1
+		bool(r.get("ok", false)) and String(r.get("status", "")) == "completed" and int(r.get("events_processed", 0)) >= 1
 		and String(sm.get("current", {}).get("date", "")) == "2026-02-01", str(r))
 
 	var markets: Dictionary = client.query({"kind": "markets", "limit": 50})
@@ -160,22 +161,25 @@ func _run_all() -> void:
 		and int(history.get("total", 0)) == 2 and String(history_rows[0].get("snapshot_at_date", "")) != "",
 		"leak=%s history=%s" % [hidden_leak, history.get("error", "")])
 
-	hq.show_page(3)
+	hq.show_page_named("World")
 	await _frames(2)
 	await _shot("20_world_after_month")
 	var unread_before := int(sm.get("unread_inbox", 0))
 	r = await _wait(client.advance_to(native.add_months(target, 16), true, _cb))
 	sm = client.summary()
-	_check("GD-T2-007", "time pauses for new mail on 2027-01-01",
-		String(r.get("status", "")) == "paused_inbox" and String(sm.get("current", {}).get("date", "")) == "2027-01-01"
-		and int(sm.get("unread_inbox", 0)) == unread_before + 1, str(r))
+	# Rival studios now pitch films to the player, so the first new mail can come before the new-year outlook.
+	var paused_on := String(sm.get("current", {}).get("date", ""))
+	var unread_after := int(sm.get("unread_inbox", 0))
+	_check("GD-T2-007", "time pauses for new mail",
+		String(r.get("status", "")) == "paused_inbox" and paused_on > "2026-02-01" and paused_on <= "2027-01-01"
+		and unread_after > unread_before, str(r))
 
 	var mail: Dictionary = client.query({"kind": "inbox", "role": "unread", "limit": 10})
 	var first: Dictionary = (mail.get("rows", [{}]) as Array)[0]
 	r = await _wait(client.mark_inbox_read(int(first.get("id", 0)), _cb))
 	sm = client.summary()
 	_check("GD-T2-008", "mail marked read via command", bool(r.get("ok", false))
-		and int(sm.get("unread_inbox", 0)) == unread_before, str(r))
+		and int(sm.get("unread_inbox", 0)) == unread_after - 1, str(r))
 
 	r = await _wait(client.export_career(EXPORT_PATH, _cb))
 	var exported := ProjectSettings.globalize_path(EXPORT_PATH)
@@ -189,7 +193,7 @@ func _run_all() -> void:
 	sm = client.summary()
 	_check("GD-T2-010", "close, list and reopen preserve the career",
 		bool(r.get("ok", false)) and listed.size() == 1 and bool(listed[0].get("readable", false))
-		and bool(reopen.get("ok", false)) and String(sm.get("current", {}).get("date", "")) == "2027-01-01", str(reopen))
+		and bool(reopen.get("ok", false)) and String(sm.get("current", {}).get("date", "")) == paused_on, str(reopen))
 
 	r = await _wait(client.close_career(_cb))
 	var dup := await _wait(client.import_career(exported, false, _cb))
@@ -200,5 +204,109 @@ func _run_all() -> void:
 		app.wants_benchmark(PackedStringArray(["--auto-bench"])) and app.wants_benchmark(PackedStringArray(["--stability-mins=5"]))
 		and not app.wants_benchmark(PackedStringArray(["--career-smoke"])))
 
+	await _run_t3(uuid)
+
 	_remove_tree(smoke_abs)
 	_remove_tree(ProjectSettings.globalize_path(EXPORT_PATH.get_base_dir()))
+
+
+# T3: the player's studio develops and casts a film through validated commands.
+func _run_t3(uuid: String) -> void:
+	var native = client.native
+	var r := await _wait(client.open_career(uuid, _cb))
+	if not bool(r.get("ok", false)):
+		_check("GD-T3-001", "career reopened for T3 checks", false, str(r))
+		return
+	var cat: Dictionary = native.get_studio_catalogue()
+	_check("GD-T3-001", "studio catalogue: 15 genres, 5 provisional budget tiers",
+		(cat.get("genres", []) as Array).size() == 15 and (cat.get("budget_tiers", []) as Array).size() == 5 and bool(cat.get("provisional", false)),
+		str(cat.keys()))
+
+	r = await _wait(client.studio_command("create_project", {"title": "Smoke Over Harbor", "genre": "drama", "budget_tier": "micro",
+		"logline": "A lighthouse keeper films her last winter."}, _cb))
+	var project := int(r.get("entity_id", 0))
+	var mine: Dictionary = client.query({"kind": "projects", "entity_id": project, "limit": 1})
+	var rows: Array = mine.get("rows", [])
+	_check("GD-T3-002", "player project created through a studio command",
+		bool(r.get("ok", false)) and project > 0 and rows.size() == 1 and String(rows[0].get("stage", "")) == "development"
+		and int(rows[0].get("roles_total", 0)) == 6, str(r))
+
+	var early := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
+	_check("GD-T3-003", "rules enforced: no greenlight without team and script",
+		not bool(early.get("ok", true)) and String(early.get("error_code", "")) == "invalid_stage", str(early))
+
+	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": project, "limit": 20})
+	var role_ids := {}
+	for role in roles.get("rows", []):
+		if int(role.get("billing_order", 0)) == 1:
+			role_ids[String(role.get("role_kind", ""))] = int(role.get("id", 0))
+	var used := {}
+	var offered := 0
+	var quote_ok := true
+	for spec in [["director", "director"], ["writer", "writer"], ["lead_actor", "actor"]]:
+		var people: Dictionary = client.query({"kind": "people", "role": spec[1], "sort": "popularity", "ascending": true, "limit": 40})
+		for person in people.get("rows", []):
+			var pid := int(person.get("id", 0))
+			if used.has(pid):
+				continue
+			var q: Dictionary = native.get_talent_quote(pid, spec[0])
+			quote_ok = quote_ok and bool(q.get("ok", false)) and int(q.get("fee_minor", 0)) > 0
+			var o := await _wait(client.studio_command("make_offer", {"role_id": int(role_ids.get(spec[0], 0)), "person_id": pid,
+				"amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
+			if bool(o.get("ok", false)):
+				used[pid] = true
+				offered += 1
+				break
+	_check("GD-T3-004", "asking fees quoted and offers made for director, writer and lead", quote_ok and offered == 3,
+		"offered=%d" % offered)
+
+	var sm: Dictionary = client.summary()
+	r = await _wait(client.advance_to(native.add_days(int(sm.get("current_minute", 0)), 10), false, _cb))
+	roles = client.query({"kind": "project_roles", "entity_id": project, "limit": 20})
+	var signed := 0
+	for role in roles.get("rows", []):
+		if role.get("contract_id") != null:
+			signed += 1
+	var spend: Dictionary = client.query({"kind": "spend", "entity_id": project, "limit": 50})
+	_check("GD-T3-005", "talent answered within days; signing instalments posted to the books",
+		bool(r.get("ok", false)) and signed == 3 and int(spend.get("total", 0)) >= 3, "signed=%d spend=%d" % [signed, int(spend.get("total", 0))])
+
+	app.show_hq()
+	await _frames(2)
+	var hq = app.current_screen()
+	hq.selected_project_id = project
+	hq.show_page_named("Productions")
+	await _frames(3)
+	var errors: PackedStringArray = []
+	for t in hq._tables:
+		if t._error.visible:
+			errors.append(t._error.text)
+	var detail_children: int = hq._productions._detail.get_child_count() if hq._productions != null else 0
+	await _shot("30_productions")
+	if hq._productions != null:
+		(hq._productions._detail.get_parent() as ScrollContainer).scroll_vertical = 330
+		await _shot("30b_productions_team")
+	_check("GD-T3-006", "Productions page shows the project, team and books", errors.is_empty() and detail_children > 5,
+		"errors=%s children=%d" % [", ".join(errors), detail_children])
+
+	hq.show_page_named("Industry")
+	await _frames(2)
+	await _shot("31_industry")
+	var industry: Dictionary = client.query({"kind": "industry_projects", "limit": 50})
+	var pitches: Dictionary = client.query({"kind": "pitches", "limit": 50})
+	var leak := ""
+	for row in (industry.get("rows", []) as Array) + (mine.get("rows", []) as Array):
+		for k in row.keys():
+			if String(k) in ["hidden_quality", "quality", "screenplay", "direction", "acting", "technical"]:
+				leak = String(k)
+	_check("GD-T3-007", "rival slates and pitches readable; no hidden quality in read models",
+		bool(industry.get("ok", false)) and int(industry.get("total", 0)) > 0 and bool(pitches.get("ok", false)) and leak == "",
+		"industry=%d pitches=%d leak=%s" % [int(industry.get("total", 0)), int(pitches.get("total", 0)), leak])
+
+	var cancel := await _wait(client.studio_command("cancel_project", {"project_id": project}, _cb))
+	mine = client.query({"kind": "projects", "entity_id": project, "limit": 1})
+	rows = mine.get("rows", [])
+	_check("GD-T3-008", "cancelling in development releases the team and reserved cash",
+		bool(cancel.get("ok", false)) and rows.size() == 1 and String(rows[0].get("stage", "")) == "cancelled"
+		and int(rows[0].get("committed_minor", -1)) == 0, str(cancel))
+	await _wait(client.close_career(_cb))

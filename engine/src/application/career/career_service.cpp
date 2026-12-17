@@ -105,12 +105,16 @@ namespace greenlight::application::career
         {
         case CommandKind::ResolveDecision: return "resolve_decision";
         case CommandKind::MarkInboxRead: return "mark_inbox_read";
+        case CommandKind::Studio: return "studio";
         case CommandKind::AdvanceTo:
         default: return "advance_to";
         }
     }
 
-    CareerService::CareerService(fs::path careers_root) : root_(std::move(careers_root)) {}
+    CareerService::CareerService(fs::path careers_root) : root_(std::move(careers_root))
+    {
+        register_studio_handlers(calendar_);
+    }
 
     CareerService::~CareerService() { close_career(); }
 
@@ -249,6 +253,7 @@ namespace greenlight::application::career
             if (!persistence::sqlite::apply_sqlite_configuration(conn, SqliteDatabaseConfig::delete_full(), nullptr, &e)) return e;
             if (!pc::migrate_career_database(conn, pc::career_migrations(), std::string(), nullptr, &e)) return e;
             if (!pc::write_new_world(conn, built.world, uuid, pc::utc_timestamp_now(), &e)) return e;
+            if (!ensure_studio_operations(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -300,6 +305,12 @@ namespace greenlight::application::career
         const fs::path backup = root_ / uuid / "backups" / ("pre_migration_" + file_stamp() + ".sqlite3");
         pc::MigrationReport report;
         if (!pc::migrate_career_database(writer_, pc::career_migrations(), plat::utf8_from_path(backup), &report, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        // Careers that predate T3 gain rule versions, NPC studio profiles and the industry review once.
+        if (!ensure_studio_operations(writer_, &e))
         {
             close_career();
             return fail(error_message, e);
@@ -369,9 +380,10 @@ namespace greenlight::application::career
         if (!is_open()) return rejected("no_career", "No career is open.");
         if (!valid_command_id(cmd.command_id)) return rejected("invalid_command", "Command id must be 1-64 characters [A-Za-z0-9._:-].");
 
-        const std::string canonical =
+        std::string canonical =
             std::string(command_kind_name(cmd.kind)) + "|" + std::to_string(cmd.target_minute) + "|" +
             (cmd.stop_on_inbox ? "1" : "0") + "|" + std::to_string(cmd.entity_id) + "|" + cmd.option_key;
+        if (cmd.kind == CommandKind::Studio) canonical += "|" + studio_action_canonical(cmd.studio_action, cmd.studio);
         const std::string request_hash = core::hash::to_hex64(core::hash::fnv1a64(canonical));
 
         std::string e;
@@ -419,7 +431,12 @@ namespace greenlight::application::career
         {
             r.result_json = "{\"status\":\"" + r.status + "\",\"revision\":" + std::to_string(r.revision) +
                             ",\"minute\":" + std::to_string(r.current_minute) +
-                            ",\"events\":" + std::to_string(r.events_processed) + "}";
+                            ",\"events\":" + std::to_string(r.events_processed);
+            if (cmd.kind == CommandKind::Studio)
+            {
+                r.result_json += ",\"entity_id\":" + std::to_string(r.entity_id) + ",\"detail\":" + r.detail_json;
+            }
+            r.result_json += "}";
             pc::ProcessedCommand pcmd;
             pcmd.command_id = cmd.command_id;
             pcmd.kind = command_kind_name(cmd.kind);
@@ -475,6 +492,45 @@ namespace greenlight::application::career
             }
             return r;
         }
+        case CommandKind::Studio:
+        {
+            if (!writer_.execute("BEGIN IMMEDIATE;"))
+            {
+                r.status = "failed";
+                r.error = writer_.last_error();
+                return r;
+            }
+            const OpResult op = run_studio(state.player_company_id, state, cmd.studio_action, cmd.studio);
+            if (!op.ok)
+            {
+                writer_.execute("ROLLBACK;");
+                CommandResult rej = rejected(op.code.c_str(), op.message);
+                rej.revision = state.revision;
+                rej.current_minute = state.current_minute;
+                return rej;
+            }
+            ++state.revision;
+            if (!pc::write_career_progress(writer_, state, &e))
+            {
+                writer_.execute("ROLLBACK;");
+                r.status = "failed";
+                r.error = e;
+                return r;
+            }
+            r.ok = true;
+            r.status = "completed";
+            r.revision = state.revision;
+            r.current_minute = state.current_minute;
+            r.entity_id = op.entity_id;
+            r.detail_json = op.detail_json;
+            if (!record(true))
+            {
+                r.ok = false;
+                r.status = "failed";
+                r.error = e;
+            }
+            return r;
+        }
         case CommandKind::ResolveDecision:
         case CommandKind::MarkInboxRead:
         {
@@ -514,6 +570,71 @@ namespace greenlight::application::career
         }
         }
         return rejected("invalid_command", "Unknown command kind.");
+    }
+
+    OpResult CareerService::run_in_context(pc::CareerState& state, const std::string& rng_domain,
+                                           const std::function<OpResult(StudioContext&)>& fn)
+    {
+        // Command randomness is a pure function of the career seed, the action and the revision it applies to.
+        core::random::RandomEngine rng(core::hash::derive_seed32(state.seed, rng_domain, static_cast<std::uint64_t>(state.revision + 1)));
+        StudioContext ctx(
+            writer_, state, rng, state.current_minute,
+            [this, &state](std::int64_t due, std::int32_t priority, const std::string& kind, std::optional<std::int64_t> subject,
+                           const std::string& payload, std::string* error)
+            { return pc::schedule_event(writer_, state, state.current_minute, due, priority, kind, subject, payload, nullptr, error); },
+            [this, &state](std::int64_t company, const std::string& kind, const std::string& title, const std::string& body,
+                           const std::string& payload, std::string* error)
+            {
+                pc::InboxInsert item;
+                item.company_id = company;
+                item.kind = kind;
+                item.created_at = state.current_minute;
+                item.title = title;
+                item.body = body;
+                item.payload_json = payload;
+                std::int64_t id = 0;
+                return pc::insert_inbox_item(writer_, item, id, error);
+            });
+        return fn(ctx);
+    }
+
+    OpResult CareerService::run_studio(std::int64_t actor, pc::CareerState& state, StudioAction action, const StudioArgs& args)
+    {
+        return run_in_context(state, std::string("command.") + studio_action_name(action),
+                              [&](StudioContext& ctx) { return apply_studio_action(ctx, actor, action, args); });
+    }
+
+    OpResult CareerService::with_studio_context(const std::string& rng_domain, const std::function<OpResult(StudioContext&)>& fn)
+    {
+        if (!is_open()) return OpResult::error("no_career", "No career is open.");
+        std::string e;
+        if (!writer_.execute("BEGIN IMMEDIATE;")) return OpResult::error("failed", writer_.last_error());
+        pc::CareerState state;
+        if (!pc::read_career_state(writer_, state, &e))
+        {
+            writer_.execute("ROLLBACK;");
+            return OpResult::error("failed", e);
+        }
+        OpResult op = run_in_context(state, rng_domain, fn);
+        if (!op.ok)
+        {
+            writer_.execute("ROLLBACK;");
+            return op;
+        }
+        ++state.revision;
+        if (!pc::write_career_progress(writer_, state, &e) || !writer_.execute("COMMIT;"))
+        {
+            if (e.empty()) e = writer_.last_error();
+            writer_.execute("ROLLBACK;");
+            return OpResult::error("failed", e);
+        }
+        return op;
+    }
+
+    OpResult CareerService::apply_studio_as(std::int64_t company_id, StudioAction action, const StudioArgs& args)
+    {
+        return with_studio_context(std::string("command.") + studio_action_name(action),
+                                   [&](StudioContext& ctx) { return apply_studio_action(ctx, company_id, action, args); });
     }
 
     bool CareerService::export_career(const std::string& destination_path, std::string* error_message)

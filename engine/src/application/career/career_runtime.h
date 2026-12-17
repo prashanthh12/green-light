@@ -91,6 +91,9 @@ namespace greenlight::application::career
 
         CareerRuntimeSnapshot snapshot() const;
         persistence::career::QueryPage page(const persistence::career::PageRequest& request);
+        /** Asking fee the player would be quoted for `person_id` in `role_kind` (read connection, never blocks the writer). */
+        bool talent_quote_for_player(std::int64_t person_id, const std::string& role_kind, std::int64_t& out_fee_minor,
+                                     std::string& error);
         const std::filesystem::path& careers_root() const noexcept { return root_; }
 
         /** Test seam: runs `fn` on the worker with exclusive access to the service. */
@@ -106,6 +109,7 @@ namespace greenlight::application::career
         void worker_loop();
         CareerJobResult run_job(std::uint64_t id, const CareerJob& job);
         void publish_snapshot(bool busy, const std::string& running);
+        bool ensure_reader_locked(std::string& error);
 
         const std::filesystem::path root_;
         std::unique_ptr<CareerService> service_;

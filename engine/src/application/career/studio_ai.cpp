@@ -1,0 +1,662 @@
+#include "studio_operations.h"
+
+#include "../../core/calendar/civil_calendar.h"
+#include "../../persistence/career/career_ledger.h"
+#include "../../persistence/career/sql_query.h"
+#include "world_data_pack.h"
+
+#include <algorithm>
+#include <iterator>
+#include <set>
+#include <unordered_map>
+#include <vector>
+
+/*
+ * NPC studio decisions and the monthly talent pitches (ADR 0006 sections 3 and 8).
+ *
+ * An NPC studio sees what a real studio would: public popularity and track
+ * records, asking fees, its own script estimates and finances. It never reads
+ * hidden talent attributes or hidden quality. Every action goes through
+ * apply_studio_action, the same validated path as the player's commands.
+ */
+
+namespace greenlight::application::career
+{
+    namespace pc = persistence::career;
+    using persistence::sqlite::SqliteConnection;
+    using pc::Sql;
+    using namespace studio_detail;
+
+    namespace
+    {
+        namespace cal = core::calendar;
+
+        constexpr std::int64_t kPitchesPerReviewMax = 3;
+        constexpr std::int64_t kPitchOpenDays = 30;
+        constexpr std::int64_t kCandidatePool = 40;
+
+        bool fail(std::string* error_message, std::string msg)
+        {
+            if (error_message != nullptr) *error_message = std::move(msg);
+            return false;
+        }
+
+        std::string num(std::int64_t v) { return std::to_string(v); }
+
+        struct Profile
+        {
+            std::int64_t risk = 5000;
+            std::int64_t focus = 5000;
+            std::string genre1;
+            std::string genre2;
+            std::int64_t slate = 1;
+        };
+
+        bool load_profile(SqliteConnection& conn, std::int64_t company_id, std::optional<Profile>& out, std::string* e)
+        {
+            out.reset();
+            Sql q(conn, "SELECT risk_appetite,quality_focus,genre_primary,genre_secondary,slate_target FROM studio_profile WHERE company_id=?;");
+            q.i(company_id);
+            if (q.next()) out = Profile{q.col_i(0), q.col_i(1), q.col_t(2), q.col_t(3), q.col_i(4)};
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        BudgetTier tier_for_popularity(std::int64_t pop)
+        {
+            if (pop < 1500) return BudgetTier::Micro;
+            if (pop < 3500) return BudgetTier::Low;
+            if (pop < 6000) return BudgetTier::Mid;
+            if (pop < 8500) return BudgetTier::High;
+            return BudgetTier::Tentpole;
+        }
+
+        /** Rough all-in cost of a tier: production budget plus a typical talent package. */
+        std::int64_t all_in_estimate(std::int64_t budget) { return budget * 16 / 10; }
+
+        // ------------------------------------------------------------ pitches
+
+        struct StudioPick
+        {
+            std::int64_t id;
+            std::int64_t weight;
+        };
+
+        std::int64_t pick_weighted(core::random::RandomEngine& rng, const std::vector<StudioPick>& pool)
+        {
+            std::int64_t total = 0;
+            for (const StudioPick& s : pool) total += s.weight;
+            if (total <= 0) return 0;
+            std::int64_t roll = uniform_i64(rng, 0, total - 1);
+            for (const StudioPick& s : pool)
+            {
+                if (roll < s.weight) return s.id;
+                roll -= s.weight;
+            }
+            return pool.back().id;
+        }
+
+        bool director_is_free(SqliteConnection& conn, std::int64_t person_id, std::int64_t now, bool& out, std::string* e)
+        {
+            Sql q(conn,
+                "SELECT 1 FROM resource_reservation WHERE person_id=? AND state='active' AND exclusive=1 AND ends_at>? "
+                "UNION ALL SELECT 1 FROM talent_offer WHERE person_id=? AND status='pending' "
+                "UNION ALL SELECT 1 FROM project_pitch WHERE director_person_id=? AND status='pending' LIMIT 1;");
+            q.i(person_id).i(now).i(person_id).i(person_id);
+            out = !q.next();
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        struct PitchDraft
+        {
+            std::int64_t director = 0;
+            std::optional<std::int64_t> writer;
+            std::string title;
+            std::string genre;
+            std::string logline;
+            std::string tier;
+            std::int64_t attempt = 1;
+            std::optional<std::int64_t> previous;
+        };
+
+        bool insert_pitch(StudioContext& ctx, const PitchDraft& d, std::int64_t to_company, bool& player_pitched, std::string* e)
+        {
+            Sql ins(ctx.conn(),
+                "INSERT INTO project_pitch(director_person_id,writer_person_id,title,genre_code,logline,budget_tier,to_company_id,attempt,"
+                "status,proposed_at,previous_pitch_id) VALUES(?,?,?,?,?,?,?,?,'pending',?,?);");
+            ins.i(d.director).opt(d.writer).t(d.title).t(d.genre).t(d.logline).t(d.tier).i(to_company).i(d.attempt).i(ctx.now()).opt(d.previous);
+            if (!ins.exec(e)) return false;
+            const std::int64_t pitch_id = pc::last_insert_id(ctx.conn());
+            if (to_company != ctx.state().player_company_id) return true;
+            player_pitched = true;
+            std::string director;
+            {
+                Sql q(ctx.conn(), "SELECT name FROM person WHERE id=?;");
+                q.i(d.director);
+                if (q.next()) director = q.col_t(0);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            return ctx.notify_player(to_company, "pitch_received", director + " pitches \"" + d.title + "\"",
+                d.logline + " Suggested scale: " + d.tier + " budget." + (d.writer.has_value() ? " A writer is attached." : "") +
+                " The pitch stays open for " + num(kPitchOpenDays) + " days.",
+                "{\"pitch_id\":" + num(pitch_id) + "}", e);
+        }
+
+        bool run_pitches(StudioContext& ctx, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            const std::int64_t now = ctx.now();
+            std::vector<StudioPick> studios;
+            {
+                Sql q(conn,
+                    "SELECT c.id,c.reputation FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' "
+                    "WHERE c.status='active' ORDER BY c.id;");
+                while (q.next()) studios.push_back({q.col_i(0), 1000 + q.col_i(1)});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (studios.empty()) return true;
+            bool player_pitched = false;
+            std::set<std::int64_t> pitched_now;
+
+            // Unanswered pitches lapse; a declined or lapsed pitch moves on to another studio (max 3 attempts).
+            Sql lapse(conn, "UPDATE project_pitch SET status='expired',responded_at=? WHERE status='pending' AND proposed_at<=?;");
+            lapse.i(now).i(now - days(kPitchOpenDays));
+            if (!lapse.exec(e)) return false;
+            std::vector<PitchDraft> retries;
+            std::vector<std::int64_t> retry_ids;
+            {
+                Sql q(conn,
+                    "SELECT p.id,p.director_person_id,p.writer_person_id,p.title,p.genre_code,p.logline,p.budget_tier,p.attempt FROM project_pitch p "
+                    "WHERE p.status IN('declined','expired') AND p.attempt<? AND p.chain_closed=0 "
+                    "AND NOT EXISTS(SELECT 1 FROM project_pitch n WHERE n.previous_pitch_id=p.id) ORDER BY p.id;");
+                q.i(kPitchAttempts);
+                while (q.next())
+                {
+                    PitchDraft d;
+                    d.director = q.col_i(1);
+                    d.writer = q.col_opt(2);
+                    d.title = q.col_t(3);
+                    d.genre = q.col_t(4);
+                    d.logline = q.col_t(5);
+                    d.tier = q.col_t(6);
+                    d.attempt = q.col_i(7) + 1;
+                    d.previous = q.col_i(0);
+                    retries.push_back(d);
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            for (const PitchDraft& d : retries)
+            {
+                bool free = false;
+                {
+                    Sql q(conn, "SELECT 1 FROM person WHERE id=? AND status='active';");
+                    q.i(d.director);
+                    free = q.next();
+                    if (!q.ok()) return q.fail_into(e);
+                }
+                if (free && !director_is_free(conn, d.director, now, free, e)) return false;
+                std::set<std::int64_t> tried;
+                for (std::optional<std::int64_t> walk = d.previous; walk.has_value();)
+                {
+                    Sql q(conn, "SELECT to_company_id,previous_pitch_id FROM project_pitch WHERE id=?;");
+                    q.i(*walk);
+                    walk.reset();
+                    if (q.next())
+                    {
+                        tried.insert(q.col_i(0));
+                        walk = q.col_opt(1);
+                    }
+                    if (!q.ok()) return q.fail_into(e);
+                }
+                std::vector<StudioPick> pool;
+                for (const StudioPick& s : studios)
+                {
+                    const bool player = s.id == ctx.state().player_company_id;
+                    if (tried.count(s.id) == 0U && pitched_now.count(s.id) == 0U && !(player && player_pitched)) pool.push_back(s);
+                }
+                if (!free || pool.empty())
+                {
+                    // Nobody left to pitch to (or the director is busy): the chain ends here.
+                    Sql end(conn, "UPDATE project_pitch SET chain_closed=1 WHERE id=?;");
+                    end.i(*d.previous);
+                    if (!end.exec(e)) return false;
+                    continue;
+                }
+                const std::int64_t to = pick_weighted(ctx.rng(), pool);
+                pitched_now.insert(to);
+                if (!insert_pitch(ctx, d, to, player_pitched, e)) return false;
+            }
+
+            // Fresh pitches from available directors.
+            std::vector<std::int64_t> directors;
+            {
+                Sql q(conn,
+                    "SELECT p.id FROM person p JOIN person_profession f ON f.person_id=p.id AND f.profession='director' "
+                    "WHERE p.status='active' ORDER BY p.id;");
+                while (q.next()) directors.push_back(q.col_i(0));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            std::vector<std::int64_t> writers;
+            {
+                Sql q(conn,
+                    "SELECT p.id FROM person p JOIN person_profession f ON f.person_id=p.id AND f.profession='writer' "
+                    "WHERE p.status='active' ORDER BY p.id;");
+                while (q.next()) writers.push_back(q.col_i(0));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            const std::int64_t wanted = std::min<std::int64_t>(kPitchesPerReviewMax, 1 + static_cast<std::int64_t>(studios.size()) / 10);
+            const auto& genres = genre_catalogue();
+            for (std::int64_t i = 0; i < wanted && !directors.empty(); ++i)
+            {
+                const std::uint32_t at = uniform_index(ctx.rng(), directors.size());
+                const std::int64_t director = directors[at];
+                directors.erase(directors.begin() + at);
+                bool free = false;
+                if (!director_is_free(conn, director, now, free, e)) return false;
+                if (!free) continue;
+
+                std::vector<StudioPick> pool;
+                for (const StudioPick& s : studios)
+                {
+                    const bool player = s.id == ctx.state().player_company_id;
+                    if (pitched_now.count(s.id) == 0U && !(player && player_pitched)) pool.push_back(s);
+                }
+                if (pool.empty()) break;
+                const std::int64_t to = pick_weighted(ctx.rng(), pool);
+                pitched_now.insert(to);
+
+                PitchDraft d;
+                d.director = director;
+                const std::int64_t with_writer = uniform_i64(ctx.rng(), 0, 1);
+                if (with_writer == 1 && !writers.empty()) d.writer = writers[uniform_index(ctx.rng(), writers.size())];
+                const auto& g = genres[uniform_index(ctx.rng(), genres.size())];
+                d.genre = g.code;
+                d.title = make_movie_title(ctx.rng());
+                d.logline = make_logline(ctx.rng(), g.name);
+                CompanyInfo c;
+                if (!load_company(conn, to, c, e)) return false;
+                std::int64_t pop = 0;
+                if (!person_popularity(conn, director, c.home_market_id, pop)) return fail(e, conn.last_error());
+                d.tier = budget_tier_name(tier_for_popularity(pop));
+                if (!insert_pitch(ctx, d, to, player_pitched, e)) return false;
+            }
+            return true;
+        }
+
+        // ------------------------------------------------------------ casting
+
+        /** Public talent information, read once per review (popularity and records do not change within it). */
+        struct TalentMarket
+        {
+            std::vector<std::int64_t> actors;
+            std::vector<std::int64_t> directors;
+            std::vector<std::int64_t> writers;
+            std::unordered_map<std::int64_t, std::int64_t> popularity; // key person * 4096 + market
+            std::unordered_map<std::int64_t, std::int64_t> track;      // person -> public track record
+
+            const std::vector<std::int64_t>& of(const std::string& profession) const
+            {
+                return profession == "director" ? directors : profession == "writer" ? writers : actors;
+            }
+            std::int64_t pop(std::int64_t person, std::int64_t market) const
+            {
+                const auto it = popularity.find(person * 4096 + market);
+                return it == popularity.end() ? 0 : it->second;
+            }
+            std::int64_t record(std::int64_t person) const
+            {
+                const auto it = track.find(person);
+                return it == track.end() ? track_from(0, 0) : it->second;
+            }
+        };
+
+        bool load_talent_market(SqliteConnection& conn, TalentMarket& m, std::string* e)
+        {
+            {
+                Sql q(conn,
+                    "SELECT f.person_id,f.profession FROM person_profession f JOIN person p ON p.id=f.person_id "
+                    "WHERE p.status='active' ORDER BY f.person_id;");
+                while (q.next())
+                {
+                    const std::string prof = q.col_t(1);
+                    if (prof == "actor") m.actors.push_back(q.col_i(0));
+                    else if (prof == "director") m.directors.push_back(q.col_i(0));
+                    else if (prof == "writer") m.writers.push_back(q.col_i(0));
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            {
+                // Latest rating per person and market (rows arrive oldest first, so later rows win).
+                Sql q(conn, "SELECT person_id,market_id,rating FROM person_popularity ORDER BY person_id,market_id,at_minute;");
+                while (q.next()) m.popularity[q.col_i(0) * 4096 + q.col_i(1)] = q.col_i(2);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            {
+                Sql q(conn,
+                    "SELECT mc.person_id,count(*),sum(h.audience_score) FROM movie_credit mc "
+                    "JOIN historical_release h ON h.movie_id=mc.movie_id GROUP BY mc.person_id;");
+                while (q.next()) m.track[q.col_i(0)] = track_from(q.col_i(1), q.col_i(2));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            return true;
+        }
+
+        struct Candidate
+        {
+            std::int64_t id = 0;
+            std::int64_t fee = 0;
+            std::int64_t score = 0;
+        };
+
+        /** Offers one open role to the best affordable, available candidate (seeded pick among the top three). */
+        bool cast_role(StudioContext& ctx, const TalentMarket& market, const CompanyInfo& c, const Profile& prof, const ProjectInfo& p,
+                       std::int64_t role_id, const std::string& role_kind, std::int64_t fee_cap, std::int64_t price, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            std::int64_t start = 0, end = 0;
+            role_window(p, role_kind, plan_anchor(p, ctx.now()), ctx.now(), start, end);
+            const bool exclusive = role_is_exclusive(role_kind);
+            const bool acting = role_kind == "lead_actor" || role_kind == "supporting_actor";
+
+            std::vector<Candidate> ranked;
+            for (std::int64_t person : market.of(role_profession(role_kind)))
+            {
+                const std::int64_t pop = market.pop(person, c.home_market_id);
+                const std::int64_t track = acting || role_kind == "director" ? market.record(person) : 0;
+                const std::int64_t fee = asking_tickets(role_kind, pop, acting ? track : 0) * price;
+                if (fee > fee_cap || fee < kMinFeeMinor) continue;
+                // Quality-focused studios weigh track record; others chase popularity. Cost always weighs in.
+                const std::int64_t merit = (track * prof.focus + pop * (10000 - prof.focus)) / 10000;
+                const std::int64_t cost_pressure = fee * 3000 / std::max<std::int64_t>(1, fee_cap);
+                ranked.push_back({person, fee, merit - cost_pressure});
+            }
+            std::stable_sort(ranked.begin(), ranked.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
+
+            std::vector<Candidate> top;
+            for (const Candidate& k : ranked)
+            {
+                Sql q(conn,
+                    "SELECT (?1=1 AND EXISTS(SELECT 1 FROM resource_reservation r WHERE r.person_id=?2 AND r.state='active' AND r.exclusive=1 "
+                    "AND r.starts_at<?4 AND r.ends_at>?3 AND r.project_id<>?5)) "
+                    "OR EXISTS(SELECT 1 FROM talent_contract t WHERE t.person_id=?2 AND t.project_id=?5 AND t.status<>'terminated') "
+                    "OR EXISTS(SELECT 1 FROM talent_offer o WHERE o.person_id=?2 AND o.status='pending');");
+                q.i(exclusive ? 1 : 0).i(k.id).i(start).i(end).i(p.id);
+                std::int64_t busy = 0;
+                if (!q.one(busy, e)) return false;
+                if (busy != 0) continue;
+                top.push_back(k);
+                if (top.size() == 3U) break;
+            }
+            if (top.empty()) return true;
+            const std::int64_t weights[] = {3, 2, 1};
+            std::int64_t total = 0;
+            for (std::size_t i = 0; i < top.size(); ++i) total += weights[i];
+            std::int64_t roll = uniform_i64(ctx.rng(), 0, total - 1);
+            std::size_t pick = 0;
+            while (pick + 1 < top.size() && roll >= weights[pick])
+            {
+                roll -= weights[pick];
+                ++pick;
+            }
+            const Candidate& chosen = top[pick];
+            StudioArgs args;
+            args.role_id = role_id;
+            args.person_id = chosen.id;
+            args.amount_minor = chosen.fee * (100 + prof.risk / 1000) / 100;
+            (void)apply_studio_action(ctx, c.id, StudioAction::MakeOffer, args);
+            return true;
+        }
+
+        bool develop_project(StudioContext& ctx, const TalentMarket& market, const CompanyInfo& c, const Profile& prof,
+                             const ProjectInfo& p, std::int64_t price, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            StudioArgs args;
+            args.project_id = p.id;
+            if (ctx.now() - p.created_at > days(kNpcStaleDevelopmentDays))
+            {
+                (void)apply_studio_action(ctx, c.id, StudioAction::CancelProject, args);
+                return true;
+            }
+            std::optional<std::pair<std::int64_t, std::int64_t>> estimate;
+            if (!latest_script_estimate(conn, p.id, estimate, e)) return false;
+            // A rewrite takes up to kRevisionDaysHi and is seen at the next monthly review; only ask for one while
+            // there is still time to greenlight before the project goes stale.
+            const bool time_for_rewrite =
+                ctx.now() - p.created_at + days(kRevisionDaysHi + 31) < days(kNpcStaleDevelopmentDays);
+            bool rewriting = p.draft_due;
+            if (estimate.has_value() && !p.draft_due && p.revisions < kMaxRevisions && time_for_rewrite &&
+                (estimate->first + estimate->second) / 2 < prof.focus * 8 / 10)
+            {
+                rewriting = apply_studio_action(ctx, c.id, StudioAction::RequestRevision, args).ok;
+            }
+
+            struct OpenRole
+            {
+                std::int64_t id;
+                std::string kind;
+                bool required;
+            };
+            std::vector<OpenRole> open;
+            bool required_open = false;
+            {
+                Sql q(conn,
+                    "SELECT r.id,r.role_kind,r.required FROM project_role r WHERE r.project_id=? "
+                    "AND NOT EXISTS(SELECT 1 FROM talent_contract k WHERE k.project_role_id=r.id AND k.status<>'terminated') ORDER BY r.id;");
+                q.i(p.id);
+                while (q.next())
+                {
+                    open.push_back({q.col_i(0), q.col_t(1), q.col_i(2) != 0});
+                    required_open = required_open || q.col_i(2) != 0;
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            for (const OpenRole& role : open)
+            {
+                if (!role.required && required_open) continue; // optional parts wait for the core team
+                bool pending = false;
+                if (!role_has_pending_offer(conn, role.id, pending, e)) return false;
+                if (pending) continue;
+                std::int64_t available = 0;
+                if (!pc::available_cash(conn, c.id, c.currency, available, e)) return false;
+                const std::int64_t share = role.kind == "director" || role.kind == "lead_actor" ? 4 : 8;
+                const std::int64_t cap = std::max<std::int64_t>(0, available) / 10000 * prof.risk / share;
+                if (!cast_role(ctx, market, c, prof, p, role.id, role.kind, cap, price, e)) return false;
+            }
+            if (!required_open && estimate.has_value() && !rewriting)
+            {
+                (void)apply_studio_action(ctx, c.id, StudioAction::Greenlight, args);
+            }
+            return true;
+        }
+
+        bool market_project(StudioContext& ctx, const CompanyInfo& c, const Profile& prof, const ProjectInfo& p, std::string* e)
+        {
+            StudioArgs args;
+            args.project_id = p.id;
+            if (!p.announced_at.has_value())
+            {
+                (void)apply_studio_action(ctx, c.id, StudioAction::Announce, args);
+                return true;
+            }
+            if (!p.trailer_at.has_value())
+            {
+                (void)apply_studio_action(ctx, c.id, StudioAction::ReleaseTrailer, args);
+                return true;
+            }
+            std::int64_t campaigns = 0;
+            {
+                Sql q(ctx.conn(), "SELECT count(*) FROM campaign WHERE project_id=? AND kind='campaign';");
+                q.i(p.id);
+                if (!q.one(campaigns, e)) return false;
+            }
+            if (campaigns > 0) return true;
+            std::int64_t available = 0;
+            if (!pc::available_cash(ctx.conn(), c.id, c.currency, available, e)) return false;
+            const std::int64_t budget = std::min(p.production_budget / 10, std::max<std::int64_t>(0, available) / 10000 * prof.risk / 4);
+            if (budget < 4) return true;
+            args.market_id = c.home_market_id;
+            args.amount_minor = budget;
+            args.weeks = 4;
+            (void)apply_studio_action(ctx, c.id, StudioAction::StartCampaign, args);
+            return true;
+        }
+
+        bool start_new_project(StudioContext& ctx, const CompanyInfo& c, const Profile& prof, std::int64_t price, std::string* e)
+        {
+            // Directors are the scarce resource: a studio that is still looking for one does not open another project.
+            {
+                Sql q(ctx.conn(),
+                    "SELECT count(*) FROM project p JOIN project_role r ON r.project_id=p.id AND r.role_kind='director' "
+                    "WHERE p.lead_company_id=? AND p.stage='development' AND NOT EXISTS("
+                    "SELECT 1 FROM talent_contract k WHERE k.project_role_id=r.id AND k.status<>'terminated');");
+                q.i(c.id);
+                std::int64_t waiting = 0;
+                if (!q.one(waiting, e)) return false;
+                if (waiting > 0) return true;
+            }
+            std::int64_t available = 0;
+            if (!pc::available_cash(ctx.conn(), c.id, c.currency, available, e)) return false;
+            const std::int64_t spendable = std::max<std::int64_t>(0, available) / 10000 * prof.risk;
+            std::optional<BudgetTier> tier;
+            for (auto it = std::rbegin(kAllTiers); it != std::rend(kAllTiers); ++it)
+            {
+                if (all_in_estimate(tier_tickets(*it) * price) <= spendable)
+                {
+                    tier = *it;
+                    break;
+                }
+            }
+            if (!tier.has_value()) return true;
+            const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
+            std::string genre = roll < 50 ? prof.genre1 : prof.genre2;
+            if (roll >= 80)
+            {
+                const auto& genres = genre_catalogue();
+                genre = genres[uniform_index(ctx.rng(), genres.size())].code;
+            }
+            StudioArgs args;
+            args.title = make_movie_title(ctx.rng());
+            args.genre = genre;
+            args.budget_tier = budget_tier_name(*tier);
+            (void)apply_studio_action(ctx, c.id, StudioAction::CreateProject, args);
+            return true;
+        }
+    }
+
+    namespace
+    {
+        bool run_studio_ai_with(StudioContext& ctx, const TalentMarket& market, std::int64_t company_id, std::string* e);
+    }
+
+    bool run_studio_ai(StudioContext& ctx, std::int64_t company_id, std::string* e)
+    {
+        TalentMarket market;
+        if (!load_talent_market(ctx.conn(), market, e)) return false;
+        return run_studio_ai_with(ctx, market, company_id, e);
+    }
+
+    namespace
+    {
+    bool run_studio_ai_with(StudioContext& ctx, const TalentMarket& market, std::int64_t company_id, std::string* e)
+    {
+        SqliteConnection& conn = ctx.conn();
+        CompanyInfo c;
+        if (!load_company(conn, company_id, c, e)) return false;
+        if (c.id == 0 || c.is_player || !c.is_studio || !c.active) return true;
+        std::optional<Profile> prof;
+        if (!load_profile(conn, company_id, prof, e)) return false;
+        if (!prof.has_value()) return true;
+        std::int64_t price = 0;
+        if (!tickets_worth(conn, company_id, 1, price, e)) return false;
+
+        // 1. Pitches addressed to this studio.
+        std::vector<std::pair<std::int64_t, std::string>> pitches;
+        {
+            Sql q(conn, "SELECT id,budget_tier||'|'||genre_code FROM project_pitch WHERE to_company_id=? AND status='pending' ORDER BY id;");
+            q.i(company_id);
+            while (q.next()) pitches.emplace_back(q.col_i(0), q.col_t(1));
+            if (!q.ok()) return q.fail_into(e);
+        }
+        for (const auto& [pitch_id, key] : pitches)
+        {
+            const std::string tier_name = key.substr(0, key.find('|'));
+            const std::string genre = key.substr(key.find('|') + 1);
+            BudgetTier tier = BudgetTier::Mid;
+            parse_budget_tier(tier_name, tier);
+            std::int64_t active = 0, available = 0;
+            if (!count_active_projects(conn, company_id, active, e)) return false;
+            if (!pc::available_cash(conn, company_id, c.currency, available, e)) return false;
+            const bool affordable = all_in_estimate(tier_tickets(tier) * price) <= std::max<std::int64_t>(0, available) / 10000 * prof->risk;
+            const bool liked = genre == prof->genre1 || genre == prof->genre2;
+            const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
+            StudioArgs args;
+            args.pitch_id = pitch_id;
+            const bool accept = active < prof->slate && affordable && (liked || roll < 30);
+            const OpResult r = apply_studio_action(ctx, company_id, accept ? StudioAction::AcceptPitch : StudioAction::DeclinePitch, args);
+            if (accept && !r.ok) (void)apply_studio_action(ctx, company_id, StudioAction::DeclinePitch, args);
+        }
+
+        // 2. Existing projects.
+        std::vector<std::int64_t> projects;
+        {
+            Sql q(conn,
+                "SELECT id FROM project WHERE lead_company_id=? AND origin='career' "
+                "AND stage IN('development','suspended','release_ready') ORDER BY id;");
+            q.i(company_id);
+            while (q.next()) projects.push_back(q.col_i(0));
+            if (!q.ok()) return q.fail_into(e);
+        }
+        for (std::int64_t id : projects)
+        {
+            ProjectInfo p;
+            if (!load_project(conn, id, p, e)) return false;
+            if (p.id == 0) continue;
+            StudioArgs args;
+            args.project_id = id;
+            if (p.stage == "development")
+            {
+                if (!develop_project(ctx, market, c, *prof, p, price, e)) return false;
+            }
+            else if (p.stage == "suspended")
+            {
+                if (!apply_studio_action(ctx, company_id, StudioAction::ResumeProject, args).ok)
+                {
+                    (void)apply_studio_action(ctx, company_id, StudioAction::CancelProject, args);
+                }
+            }
+            else if (!market_project(ctx, c, *prof, p, e))
+            {
+                return false;
+            }
+        }
+
+        // 3. A new project when the slate has room.
+        std::int64_t active = 0;
+        if (!count_active_projects(conn, company_id, active, e)) return false;
+        if (active < prof->slate && !start_new_project(ctx, c, *prof, price, e)) return false;
+        return true;
+    }
+    }
+
+    bool handle_industry_review(EventContext& ectx, std::string* error_message)
+    {
+        StudioContext ctx = StudioContext::for_event(ectx);
+        if (!run_pitches(ctx, error_message)) return false;
+        std::vector<std::int64_t> studios;
+        {
+            Sql q(ctx.conn(),
+                "SELECT c.id FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' "
+                "WHERE c.is_player=0 AND c.status='active' ORDER BY c.id;");
+            while (q.next()) studios.push_back(q.col_i(0));
+            if (!q.ok()) return q.fail_into(error_message);
+        }
+        TalentMarket market;
+        if (!load_talent_market(ctx.conn(), market, error_message)) return false;
+        for (std::int64_t id : studios)
+        {
+            if (!run_studio_ai_with(ctx, market, id, error_message)) return false;
+        }
+        return ctx.schedule(cal::start_of_next_month(ctx.now()), kPriorityIndustryReview, kEventIndustryReview, std::nullopt, "{}",
+                            error_message);
+    }
+}

@@ -105,10 +105,12 @@ namespace greenlight::application::career
      * Deterministic event calendar (TDD §8).
      *
      * advance_until processes pending events with due_minute <= target in
-     * (due_minute, priority, sequence) order. Each due-minute batch is one
-     * BEGIN IMMEDIATE ... COMMIT that applies handlers, marks events processed
-     * and moves the clock, so a crash or cancellation always leaves the career
-     * at a committed event boundary. A pending blocking decision stops time
+     * (due_minute, priority, sequence) order. Each due-minute batch runs in its
+     * own SAVEPOINT that applies handlers, marks events processed and moves
+     * the clock; consecutive batches share one BEGIN IMMEDIATE ... COMMIT for
+     * at most kGroupWallMs / kGroupMaxBatches (ADR 0007). A failing batch rolls
+     * back alone and the ones before it commit, so a crash or cancellation
+     * always leaves the career at a committed event boundary. A pending blocking decision stops time
      * before anything else is applied; an event that raises one stops the
      * batch right after itself.
      */
@@ -116,6 +118,10 @@ namespace greenlight::application::career
     {
     public:
         static constexpr std::int64_t kMaxEventsPerMinute = 10000;
+        /** A write transaction groups whole minute batches for at most this long (wall clock)... */
+        static constexpr double kGroupWallMs = 50.0;
+        /** ...or this many minute batches, whichever comes first. */
+        static constexpr std::int64_t kGroupMaxBatches = 256;
 
         CareerCalendar();
 
