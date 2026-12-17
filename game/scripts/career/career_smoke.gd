@@ -1,8 +1,8 @@
 extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-012, GD-T3-001 ..
-# GD-T3-008): drives the real native runtime and the real career screens
-# across Godot frames.
+# GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-005): drives the real
+# native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Exit code = number of failed checks.
 
@@ -205,6 +205,8 @@ func _run_all() -> void:
 		and not app.wants_benchmark(PackedStringArray(["--career-smoke"])))
 
 	await _run_t3(uuid)
+	await _run_t4(uuid)
+	await _run_t5(uuid)
 
 	_remove_tree(smoke_abs)
 	_remove_tree(ProjectSettings.globalize_path(EXPORT_PATH.get_base_dir()))
@@ -309,4 +311,305 @@ func _run_t3(uuid: String) -> void:
 	_check("GD-T3-008", "cancelling in development releases the team and reserved cash",
 		bool(cancel.get("ok", false)) and rows.size() == 1 and String(rows[0].get("stage", "")) == "cancelled"
 		and int(rows[0].get("committed_minor", -1)) == 0, str(cancel))
+	await _wait(client.close_career(_cb))
+
+
+
+# T4: the player's own film goes from script to cinemas and settled receipts.
+const T4_PRIVATE := ["quality", "wom", "satisfaction", "craft", "hidden"]
+
+
+func _advance_days(days: int) -> Dictionary:
+	var now := int(client.summary().get("current_minute", 0))
+	return await _wait(client.advance_to(client.native.add_days(now, days), false, _cb), 180.0)
+
+
+func _project_row(project: int) -> Dictionary:
+	var rows: Array = client.query({"kind": "projects", "entity_id": project, "limit": 1}).get("rows", [])
+	return rows[0] if not rows.is_empty() else {}
+
+
+func _leaks(page: Dictionary) -> String:
+	for row in page.get("rows", []):
+		for k in row.keys():
+			for f in T4_PRIVATE:
+				if String(k).find(f) >= 0:
+					return String(k)
+	return ""
+
+
+func _run_t4(uuid: String) -> void:
+	var native = client.native
+	var r := await _wait(client.open_career(uuid, _cb))
+	if not bool(r.get("ok", false)):
+		_check("GD-T4-001", "career reopened for T4 checks", false, str(r))
+		return
+	var rules: Dictionary = native.get_studio_catalogue().get("release", {})
+	_check("GD-T4-001", "release rules exposed; settlement terms flagged TEST-ONLY",
+		bool(rules.get("settlement_test_only", false)) and String(rules.get("settlement_policy", "")).begins_with("test_")
+		and int(rules.get("min_lead_days", 0)) == 14 and int(rules.get("booking_window_days", 0)) == 7
+		and String(rules.get("settlement_label", "")).find("TEST-ONLY") >= 0, str(rules))
+
+	# Develop a micro-budget comedy with a cheap core team.
+	r = await _wait(client.studio_command("create_project", {"title": "Smoke Reel", "genre": "comedy", "budget_tier": "micro",
+		"logline": "Two projectionists keep a failing cinema open for one last summer."}, _cb))
+	var project := int(r.get("entity_id", 0))
+	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": project, "limit": 20})
+	var role_ids := {}
+	for role in roles.get("rows", []):
+		if int(role.get("billing_order", 0)) == 1:
+			role_ids[String(role.get("role_kind", ""))] = int(role.get("id", 0))
+	for spec in [["director", "director"], ["writer", "writer"], ["lead_actor", "actor"]]:
+		var people: Dictionary = client.query({"kind": "people", "role": spec[1], "sort": "popularity", "ascending": true, "limit": 60})
+		for person in people.get("rows", []):
+			var q: Dictionary = native.get_talent_quote(int(person.get("id", 0)), spec[0])
+			if not bool(q.get("ok", false)) or int(q.get("fee_minor", 0)) <= 0:
+				continue
+			var o := await _wait(client.studio_command("make_offer", {"role_id": int(role_ids.get(spec[0], 0)), "person_id": int(person.get("id", 0)),
+				"amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
+			if bool(o.get("ok", false)):
+				break
+	var greenlit := false
+	var stage := ""
+	var notes := ""
+	for _i in 60:
+		r = await _advance_days(10)
+		if not bool(r.get("ok", false)):
+			notes = str(r)
+			break
+		var p := _project_row(project)
+		stage = String(p.get("stage", ""))
+		if stage == "development" and not greenlit and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
+			var g := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
+			greenlit = bool(g.get("ok", false))
+			if greenlit:
+				await _wait(client.studio_command("announce", {"project_id": project}, _cb))
+			else:
+				notes = str(g)
+		if stage == "release_ready" or stage == "cancelled":
+			break
+	_check("GD-T4-002", "player film developed, greenlit and finished through studio commands", stage == "release_ready",
+		"stage=%s greenlit=%s %s" % [stage, greenlit, notes])
+	if stage != "release_ready":
+		await _wait(client.close_career(_cb))
+		return
+	await _wait(client.studio_command("release_trailer", {"project_id": project}, _cb))
+
+	# Plan the release through the Productions dialog.
+	app.show_hq()
+	await _frames(2)
+	var hq = app.current_screen()
+	hq.selected_project_id = project
+	hq.show_page_named("Productions")
+	await _frames(3)
+	var prod = hq._productions
+	prod._open_release(_project_row(project))
+	await _frames(3)
+	await _shot("40_plan_release")
+	var assignments: Array = []
+	for entry in prod._release_lines:
+		var dists: OptionButton = entry["distributors"]
+		if dists.item_count == 0:
+			continue
+		var q: Dictionary = native.get_distribution_quote(project, int(entry["market_id"]), int(dists.get_item_metadata(dists.selected)))
+		if bool(q.get("accepts", false)):
+			assignments.append({"market_id": int(entry["market_id"]), "distributor_id": int(dists.get_item_metadata(dists.selected))})
+	var release_at := int(prod._release_date.get_item_metadata(0))
+	var lines := int(prod._release_lines.size())
+	prod._release_dialog.hide()
+	var rival: Array = client.query({"kind": "industry_projects", "limit": 1}).get("rows", [])
+	var rival_quote: Dictionary = native.get_distribution_quote(int(rival[0].get("id", 0)) if not rival.is_empty() else 0, hq._home_market_id(), 1)
+	r = await _wait(client.studio_command("plan_release", {"project_id": project, "release_at": release_at, "assignments": assignments}, _cb))
+	var runs: Array = client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("rows", [])
+	var run_id := int(runs[0].get("id", 0)) if not runs.is_empty() else 0
+	var opens: Dictionary = native.describe_minute(release_at)
+	_check("GD-T4-003", "release planned from the dialog: a Friday, accepting distributors, quotes private to the player",
+		bool(r.get("ok", false)) and lines == hq._markets.size() and not assignments.is_empty() and run_id > 0
+		and int(opens.get("weekday", -1)) == int(rules.get("release_weekday", -2)) and String(runs[0].get("status", "")) == "planned"
+		and not bool(rival_quote.get("ok", true)),
+		"plan=%s markets=%d rival=%s" % [str(r), assignments.size(), str(rival_quote)])
+	if run_id == 0:
+		await _wait(client.close_career(_cb))
+		return
+
+	# CineBook: bookings open a week ahead; hours appear as they pass.
+	r = await _wait(client.advance_to(release_at - 2 * 1440 + 18 * 60, false, _cb), 180.0)
+	var cine: Dictionary = client.query({"kind": "cinebook", "entity_id": run_id, "limit": 50})
+	var hourly: Dictionary = client.query({"kind": "cinebook_hourly", "entity_id": run_id, "limit": 500})
+	var sold := 0
+	for row in cine.get("rows", []):
+		sold += int(row.get("sold", 0))
+	var future_hours := 0
+	var now := int(client.summary().get("current_minute", 0))
+	for row in hourly.get("rows", []):
+		if int(row.get("hour_at", 0)) >= now:
+			future_hours += 1
+	hq.open_release(run_id)
+	await _frames(3)
+	var bo = hq.box_office()
+	var errors: PackedStringArray = []
+	if bo != null:
+		for t in bo.tables():
+			if t._error.visible:
+				errors.append(t._error.text)
+	await _shot("41_cinebook")
+	_check("GD-T4-004", "CineBook live before release; Box Office page renders the run",
+		bool(r.get("ok", false)) and (cine.get("rows", []) as Array).size() >= 7 and sold > 0 and int(hourly.get("total", 0)) > 0
+		and future_hours == 0 and bo != null and bo._run_detail.get_child_count() > 6 and errors.is_empty(),
+		"cine=%d sold=%d hourly=%d future=%d errors=%s" % [(cine.get("rows", []) as Array).size(), sold, int(hourly.get("total", 0)),
+		future_hours, ", ".join(errors)])
+
+	# Three weeks in cinemas: Thursday settlements pay the player.
+	var cash_before := int(client.summary().get("cash_minor", 0))
+	r = await _wait(client.advance_to(release_at + 20 * 1440, false, _cb), 180.0)
+	var settle: Dictionary = client.query({"kind": "settlements", "entity_id": run_id, "limit": 100})
+	var all_test := true
+	for row in settle.get("rows", []):
+		all_test = all_test and int(row.get("test_only", 0)) == 1 and String(row.get("policy_code", "")).begins_with("test_")
+	runs = client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("rows", [])
+	var receipts := int(runs[0].get("receipts_minor", 0)) if not runs.is_empty() else 0
+	# Books are kept per currency: home-market receipts credit 4100 in the home currency, foreign
+	# receipts credit 4100 in their own currency and reach home cash through FX clearing (1900).
+	var accounts: Dictionary = client.query({"kind": "accounts", "limit": 100})
+	var home_ccy := String(client.summary().get("currency_code", ""))
+	var theatrical := 0
+	for a in accounts.get("rows", []):
+		if String(a.get("currency_code", "")) == home_ccy and String(a.get("code", "")) in ["4100", "1900"]:
+			theatrical -= int(a.get("balance_minor", 0))
+	_check("GD-T4-005", "weekly settlements post receipts to the home-currency books (TEST-ONLY terms)",
+		bool(r.get("ok", false)) and int(settle.get("total", 0)) > 0 and all_test and receipts > 0 and theatrical == receipts,
+		"settlements=%d test=%s receipts=%d books=%d cash_before=%d" % [int(settle.get("total", 0)), all_test, receipts, theatrical, cash_before])
+
+	var chart_found := false
+	var leaks := ""
+	for m in hq._markets:
+		var chart: Dictionary = client.query({"kind": "box_office_chart", "market_id": int(m.get("id", 0)), "limit": 50})
+		var leak := _leaks(chart)
+		if leak != "":
+			leaks = leak
+		for row in chart.get("rows", []):
+			if int(row.get("run_id", 0)) == run_id:
+				chart_found = true
+	for kind in ["releases", "release_markets", "box_office_daily", "cinebook", "settlements", "programme", "release_calendar"]:
+		var leak := _leaks(client.query({"kind": kind, "limit": 200}))
+		if leak != "":
+			leaks = leak
+	var rival_rows: Array = client.query({"kind": "releases", "limit": 200}).get("rows", [])
+	var rival_private := false
+	for row in rival_rows:
+		if int(row.get("is_mine", 0)) == 0 and (row.get("receipts_minor") != null or row.get("verdict") != null):
+			rival_private = true
+	hq.show_page_named("Box Office")
+	await _frames(3)
+	await _shot("42_box_office_run")
+	hq.box_office().show_tab("Weekly Chart")
+	hq.box_office()._chart_table.set_filter("market_id", int(client.query({"kind": "release_markets", "entity_id": run_id, "limit": 1}).get("rows", [{}])[0].get("market_id", 0)))
+	await _frames(3)
+	await _shot("43_box_office_chart")
+	_check("GD-T4-006", "weekly chart lists the film; no hidden quality or rival receipts in read models",
+		chart_found and leaks == "" and not rival_private, "chart=%s leak=%s rival_private=%s" % [chart_found, leaks, rival_private])
+
+	# Save and reopen mid-run: the daily box office tick resumes.
+	var at := int(client.summary().get("current_minute", 0))
+	await _wait(client.close_career(_cb))
+	r = await _wait(client.open_career(uuid, _cb))
+	var resumed := await _advance_days(7)
+	var daily: Dictionary = client.query({"kind": "box_office_daily", "entity_id": run_id, "role": "final", "limit": 1})
+	var last_day := int((daily.get("rows", [{}]) as Array)[0].get("played_at", 0)) if not (daily.get("rows", []) as Array).is_empty() else 0
+	_check("GD-T4-007", "box office resumes after close and reopen",
+		bool(r.get("ok", false)) and bool(resumed.get("ok", false)) and last_day >= at, "last_day=%d at=%d %s" % [last_day, at, str(resumed)])
+	await _wait(client.close_career(_cb))
+
+
+
+# T5: the loop closes. The run ends, the result goes on the public record,
+# reputation and talent popularity move, and the studio starts its next film.
+func _run_t5(uuid: String) -> void:
+	var native = client.native
+	var r := await _wait(client.open_career(uuid, _cb))
+	if not bool(r.get("ok", false)):
+		_check("GD-T5-001", "career reopened for T5 checks", false, str(r))
+		return
+	var runs: Array = client.query({"kind": "releases", "role": "mine", "limit": 5}).get("rows", [])
+	if runs.is_empty():
+		_check("GD-T5-001", "the player's release exists", false, "no runs")
+		await _wait(client.close_career(_cb))
+		return
+	var run_id := int(runs[0].get("id", 0))
+	var project := int(runs[0].get("project_id", 0))
+	var rep_before := int(client.summary().get("reputation", 0))
+	var status := String(runs[0].get("status", ""))
+	for _i in 8:
+		if status == "completed":
+			break
+		r = await _advance_days(21)
+		runs = client.query({"kind": "releases", "role": "mine", "limit": 5}).get("rows", [])
+		status = String(runs[0].get("status", ""))
+	var run: Dictionary = runs[0]
+	var sm: Dictionary = client.summary()
+	var hist: Array = client.query({"kind": "reputation_history", "limit": 5}).get("rows", [])
+	_check("GD-T5-001", "the run ends with a verdict; reputation moves with it",
+		status == "completed" and run.get("verdict") != null and int(sm.get("films_released", 0)) == 1 and not hist.is_empty()
+		and int(hist[0].get("run_id", 0)) == run_id and int(hist[0].get("before_rating", -1)) == rep_before
+		and int(hist[0].get("after_rating", -1)) == int(sm.get("reputation", -2)),
+		"status=%s verdict=%s rep %d -> %d hist=%d" % [status, str(run.get("verdict")), rep_before, int(sm.get("reputation", 0)), hist.size()])
+
+	var lib: Array = client.query({"kind": "movies", "entity_id": int(sm.get("player_company_id", 0)), "limit": 10}).get("rows", [])
+	var listed := false
+	for m in lib:
+		if int(m.get("id", 0)) == int(run.get("movie_id", 0)):
+			listed = int(m.get("admissions", 0)) > 0 and m.get("audience_score") != null and String(m.get("released_at_date", "")) != ""
+	var director := 0
+	for role in client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []):
+		if String(role.get("role_kind", "")) == "director" and role.get("person_id") != null:
+			director = int(role.get("person_id", 0))
+	var credits: Array = client.query({"kind": "filmography", "entity_id": director, "limit": 50}).get("rows", [])
+	var credited := false
+	for c in credits:
+		if int(c.get("id", 0)) == int(run.get("movie_id", 0)):
+			credited = int(c.get("admissions", 0)) > 0
+	_check("GD-T5-002", "the film joins the public record: Film Library and the director's filmography",
+		listed and credited, "listed=%s credited=%s director=%d" % [listed, credited, director])
+
+	app.show_hq()
+	await _frames(2)
+	var hq = app.current_screen()
+	hq.show_page_named("Home")
+	await _frames(3)
+	await _shot("50_home_after_release")
+	var steps: Array = hq.next_steps()
+	var idle := false
+	for st in steps:
+		if String(st.get("text", "")).begins_with("Nothing is in production"):
+			idle = true
+	r = await _wait(client.studio_command("create_project", {"title": "Smoke Sequel", "genre": "comedy", "budget_tier": "micro",
+		"logline": "The projectionists take their cinema on the road."}, _cb))
+	var second := int(r.get("entity_id", 0))
+	steps = hq.next_steps()
+	var cast_step := false
+	for st in steps:
+		if int(st.get("project_id", 0)) == second:
+			cast_step = true
+	_check("GD-T5-003", "Home shows next steps; the studio begins its next film",
+		idle and bool(r.get("ok", false)) and second > 0 and cast_step, "idle=%s second=%d cast_step=%s" % [idle, second, cast_step])
+
+	var rivals := 0
+	for row in client.query({"kind": "releases", "role": "completed", "limit": 200}).get("rows", []):
+		if int(row.get("is_mine", 0)) == 0:
+			rivals += 1
+	var rival_rep: Array = client.query({"kind": "reputation_history", "entity_id": int(client.query({"kind": "releases", "role": "completed", "limit": 200}).get("rows", [{}])[0].get("producer_id", 0)), "limit": 5}).get("rows", [])
+	_check("GD-T5-004", "rival studios keep releasing films under the same outcome rules", rivals > 0 and not rival_rep.is_empty(),
+		"rival completed runs=%d history=%d" % [rivals, rival_rep.size()])
+
+	hq.show_page_named("Film Library")
+	await _frames(3)
+	await _shot("51_film_library")
+	var at_rep := int(client.summary().get("reputation", 0))
+	await _wait(client.close_career(_cb))
+	r = await _wait(client.open_career(uuid, _cb))
+	var reopened: Dictionary = client.summary()
+	var still: Dictionary = client.query({"kind": "projects", "entity_id": second, "limit": 1})
+	_check("GD-T5-005", "reputation, results and the next project survive a restart",
+		bool(r.get("ok", false)) and int(reopened.get("reputation", -1)) == at_rep and int(reopened.get("films_released", 0)) == 1
+		and int(still.get("total", 0)) == 1, str(r))
 	await _wait(client.close_career(_cb))

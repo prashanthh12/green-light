@@ -1,0 +1,378 @@
+extends VBoxContainer
+
+# Box Office (T4). Everything here is a read model: the weekly chart and daily
+# grosses are public, as the trade press would print them; producer receipts,
+# audience-interest estimates, distribution terms and settlements appear only
+# for the player's own releases. Settlement terms are a TEST-ONLY fixture until
+# the real commercial split is approved, and every place that shows them says so.
+
+const CareerTheme = preload("res://themes/career_theme.gd")
+const PagedTable = preload("res://components/paged_table.gd")
+const BarStrip = preload("res://components/bar_strip.gd")
+
+const RUN_LABELS := {"planned": "Planned", "booking": "Booking open", "playing": "In cinemas", "completed": "Completed",
+	"cancelled": "Withdrawn", "ended": "Ended"}
+const VERDICT_LABELS := {"blockbuster": "Blockbuster", "hit": "Hit", "average": "Average", "flop": "Flop", "disaster": "Disaster"}
+const TABS := ["Weekly Chart", "Your Releases", "Release Calendar", "Cinemas"]
+
+var hq = null
+var client = null
+var app = null
+
+var _market_id: int = 0
+var _tabs: TabContainer
+var _chart_table = null
+var _chart_note: Label
+var _runs_table = null
+var _run_detail: VBoxContainer
+var _selected_run: int = 0
+var _calendar_table = null
+var _circuits_table = null
+var _tables: Array = []
+var _detail_tables: Array = []  # rebuilt with the run detail
+
+
+func setup(p_hq) -> void:
+	hq = p_hq
+	client = hq.client
+	app = hq.app
+	_market_id = hq._home_market_id()
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_theme_constant_override("separation", 10)
+	_build()
+
+
+func _build() -> void:
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	add_child(head)
+	var title := CareerTheme.heading("Box Office", 24)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var markets := OptionButton.new()
+	var idx := 0
+	for m in hq._markets:
+		markets.add_item(String(m.get("name", "")))
+		markets.set_item_metadata(markets.item_count - 1, int(m.get("id", 0)))
+		if int(m.get("id", 0)) == _market_id:
+			idx = markets.item_count - 1
+	markets.select(idx)
+	markets.item_selected.connect(func(i: int) -> void:
+		_market_id = int(markets.get_item_metadata(i))
+		_apply_market())
+	head.add_child(markets)
+
+	_tabs = TabContainer.new()
+	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_tabs)
+
+	# Weekly chart: last seven recognised days in the chosen market.
+	var chart := VBoxContainer.new()
+	chart.name = TABS[0]
+	_tabs.add_child(chart)
+	_chart_note = CareerTheme.muted("", 13)
+	chart.add_child(_chart_note)
+	_chart_table = _table(chart, {"kind": "box_office_chart", "market_id": _market_id}, [
+		{"key": "title", "title": "Film", "width": 200},
+		{"key": "producer_name", "title": "Studio", "width": 160},
+		{"key": "distributor_name", "title": "Distributor", "width": 150},
+		{"key": "week_gross_minor", "title": "Week gross", "fmt": "money", "sort": "week_gross", "width": 130},
+		{"key": "week_admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 110},
+		{"key": "total_gross_minor", "title": "Total gross", "fmt": "money", "sort": "total_gross", "width": 130},
+		{"key": "days_in_release", "title": "Days", "fmt": "int", "width": 60},
+		{"key": "shows_per_day", "title": "Shows/day", "fmt": "int", "width": 90},
+		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
+	], "week_gross", false, 25)
+	_chart_table.page_loaded.connect(func(_t: int) -> void: _update_chart_note())
+
+	# The player's releases, with a detail pane (markets, CineBook, daily grosses, settlements).
+	var mine := HSplitContainer.new()
+	mine.name = TABS[1]
+	_tabs.add_child(mine)
+	var left := VBoxContainer.new()
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mine.add_child(left)
+	_runs_table = _table(left, {"kind": "releases", "role": "mine"}, [
+		{"key": "title", "title": "Film", "sort": "title", "width": 160},
+		{"key": "status", "title": "Status", "width": 100, "labels": RUN_LABELS},
+		{"key": "release_at", "title": "Opens", "fmt": "date", "sort": "release", "width": 100, "expand": false},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100},
+	], "release", false, 25)
+	_runs_table.row_selected.connect(func(r: Dictionary) -> void:
+		_selected_run = int(r.get("id", 0))
+		_render_run())
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_stretch_ratio = 1.6
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	mine.add_child(scroll)
+	_run_detail = VBoxContainer.new()
+	_run_detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_run_detail.add_theme_constant_override("separation", 8)
+	scroll.add_child(_run_detail)
+
+	var cal := VBoxContainer.new()
+	cal.name = TABS[2]
+	_tabs.add_child(cal)
+	cal.add_child(CareerTheme.muted("Every film dated to open, yours and your rivals'. Films open on Fridays; CineBook opens bookings a week before.", 13))
+	_calendar_table = _table(cal, {"kind": "release_calendar", "market_id": _market_id}, [
+		{"key": "release_at", "title": "Opens", "fmt": "date", "sort": "release", "width": 105, "expand": false},
+		{"key": "title", "title": "Film", "width": 200},
+		{"key": "genre_name", "title": "Genre", "width": 90},
+		{"key": "studio_name", "title": "Studio", "width": 160},
+		{"key": "distributor_name", "title": "Distributor", "width": 150},
+		{"key": "status", "title": "Status", "width": 110, "labels": RUN_LABELS},
+	], "release", true, 50)
+
+	var cinemas := VBoxContainer.new()
+	cinemas.name = TABS[3]
+	_tabs.add_child(cinemas)
+	cinemas.add_child(CareerTheme.muted("Cinema circuits programme films week by week (Friday to Thursday) from bookings and forecasts. Screens are aggregated per circuit.", 13))
+	_circuits_table = _table(cinemas, {"kind": "circuits", "market_id": _market_id}, [
+		{"key": "name", "title": "Circuit", "sort": "name", "width": 200},
+		{"key": "exhibitor_name", "title": "Exhibitor", "width": 180},
+		{"key": "venues", "title": "Venues", "fmt": "int", "width": 70},
+		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 80},
+		{"key": "seats", "title": "Seats", "fmt": "int", "width": 100},
+		{"key": "films_showing", "title": "Films showing", "fmt": "int", "width": 100},
+	], "screens", false, 50)
+
+	_render_run()
+	_update_chart_note()
+
+
+func _table(parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, page_size: int, detail: bool = false):
+	var t = PagedTable.new()
+	t.money_lookup = hq._money_lookup
+	parent.add_child(t)
+	t.configure(client, request, columns, sort, ascending, page_size)
+	(_detail_tables if detail else _tables).append(t)
+	return t
+
+
+func refresh() -> void:
+	for t in _tables:
+		t.refresh()
+	_render_run()
+
+
+func tables() -> Array:
+	return _tables + _detail_tables
+
+
+func show_tab(tab_name: String) -> void:
+	_tabs.current_tab = maxi(0, TABS.find(tab_name))
+
+
+func select_run(run_id: int) -> void:
+	_selected_run = run_id
+	show_tab("Your Releases")
+	_render_run()
+
+
+func _apply_market() -> void:
+	_chart_table.set_filter("market_id", _market_id)
+	_calendar_table.set_filter("market_id", _market_id)
+	_circuits_table.set_filter("market_id", _market_id)
+
+
+func _update_chart_note() -> void:
+	var rows: Array = _chart_table.rows()
+	if rows.is_empty():
+		_chart_note.text = "No box office reported in this market yet. Charts cover the last seven days with final figures."
+	else:
+		var r: Dictionary = rows[0]
+		_chart_note.text = "Week of %s to %s. Grosses are ticket sales including tax; final once each day closes." % [
+			String(r.get("week_from_date", "")), String(r.get("week_until_date", ""))]
+
+
+func _money(amount_minor: int, currency: String) -> String:
+	var info: Dictionary = hq._money_lookup.get(currency, {"symbol": currency, "scale": 2})
+	return client.native.format_money(amount_minor, int(info.get("scale", 2)), String(info.get("symbol", currency)))
+
+
+# ------------------------------------------------------------------ run detail
+
+func _render_run() -> void:
+	for c in _run_detail.get_children():
+		c.queue_free()
+	_detail_tables = []
+	if _selected_run <= 0:
+		_run_detail.add_child(CareerTheme.muted("Select one of your releases. Plan a release from Productions once a finished film's trailer is out.", 13))
+		return
+	var page: Dictionary = client.query({"kind": "releases", "role": "mine", "limit": 500})
+	var run: Dictionary = {}
+	for r in page.get("rows", []):
+		if int(r.get("id", 0)) == _selected_run:
+			run = r
+	if run.is_empty():
+		_run_detail.add_child(CareerTheme.muted("This release is no longer listed.", 13))
+		return
+	var status := String(run.get("status", ""))
+	var currency := String(run.get("producer_currency", ""))
+	_run_detail.add_child(CareerTheme.heading(String(run.get("title", "")), 22))
+	_run_detail.add_child(CareerTheme.muted("%s · opens %s · %d market(s)" % [run.get("genre_name", ""), String(run.get("release_at_date", "")),
+		int(run.get("markets", 0))], 13))
+	_run_detail.add_child(CareerTheme.heading(RUN_LABELS.get(status, status), 17, CareerTheme.ICE_PASS))
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 8)
+	_run_detail.add_child(grid)
+	_fact(grid, "Admissions", PagedTable._group(int(run.get("admissions", 0))), "All markets, final days")
+	_fact(grid, "Your receipts", _money(int(run.get("receipts_minor", 0)), currency), "Settled producer share (TEST-ONLY terms)")
+	if run.get("verdict") != null:
+		var costs := int(run.get("costs_minor", 0))
+		_fact(grid, "Verdict", VERDICT_LABELS.get(String(run.get("verdict", "")), ""), "Costs %s" % _money(costs, currency))
+	else:
+		_fact(grid, "Verdict", "-", "Decided when the run ends")
+	if status == "planned":
+		var withdraw := Button.new()
+		withdraw.text = "Withdraw Release"
+		withdraw.tooltip_text = "Possible until bookings open. Distribution contracts are cancelled."
+		withdraw.add_theme_color_override("font_color", CareerTheme.CORAL_ERR)
+		var pid := int(run.get("project_id", 0))
+		withdraw.pressed.connect(func() -> void:
+			withdraw.disabled = true
+			_submit("cancel_release", {"project_id": pid}, "Withdraw release"))
+		_run_detail.add_child(withdraw)
+
+	var markets: Dictionary = client.query({"kind": "release_markets", "entity_id": _selected_run, "limit": 50})
+	_run_detail.add_child(CareerTheme.heading("Markets", 17, CareerTheme.ICE_PASS))
+	for m in markets.get("rows", []):
+		var line := CareerTheme.muted("", 13)
+		var terms := ""
+		if m.get("policy_code") != null:
+			terms = " · terms %s%s" % [String(m.get("policy_code", "")), " (TEST-ONLY)" if int(m.get("test_only", 0)) == 1 else ""]
+		line.text = "%s via %s · %s · %s admissions · gross %s · %d screens · %s aware%s%s" % [
+			m.get("market_name", ""), m.get("distributor_name", ""), RUN_LABELS.get(String(m.get("status", "")), ""),
+			PagedTable._group(int(m.get("admissions_total", 0))), _money(int(m.get("gross_total_minor", 0)), String(m.get("currency_code", ""))),
+			int(m.get("screens", 0)), "-" if m.get("awareness") == null else "%.1f%%" % (float(m.get("awareness")) / 100.0),
+			"" if m.get("audience_score") == null else " · audience score %d" % int(m.get("audience_score")), terms]
+		line.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+		_run_detail.add_child(line)
+
+	_render_cinebook(status)
+
+	var tabs := TabContainer.new()
+	tabs.custom_minimum_size = Vector2(0, 300)
+	_run_detail.add_child(tabs)
+	var daily := VBoxContainer.new()
+	daily.name = "Daily"
+	tabs.add_child(daily)
+	_table(daily, {"kind": "box_office_daily", "entity_id": _selected_run, "role": "final"}, [
+		{"key": "played_at", "title": "Day", "fmt": "date", "sort": "day", "width": 100, "expand": false},
+		{"key": "market_code", "title": "Mkt", "width": 50, "expand": false},
+		{"key": "day_of_release", "title": "#", "fmt": "int", "width": 40},
+		{"key": "shows", "title": "Shows", "fmt": "int", "width": 70},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "width": 100},
+		{"key": "occupancy_bp", "title": "Full", "fmt": "pct_bp", "width": 70},
+		{"key": "gross_minor", "title": "Gross", "fmt": "money_exact", "width": 130},
+	], "day", false, 14, true)
+	var weekly := VBoxContainer.new()
+	weekly.name = "Programme"
+	tabs.add_child(weekly)
+	_table(weekly, {"kind": "programme", "entity_id": _selected_run}, [
+		{"key": "week_from", "title": "Week from", "fmt": "date", "sort": "week", "width": 100, "expand": false},
+		{"key": "circuit_name", "title": "Circuit", "width": 180},
+		{"key": "market_code", "title": "Mkt", "width": 50, "expand": false},
+		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 80},
+		{"key": "shows_per_day", "title": "Shows/day", "fmt": "int", "width": 90},
+		{"key": "seats_per_day", "title": "Seats/day", "fmt": "int", "width": 100},
+	], "week", false, 25, true)
+	var settle := VBoxContainer.new()
+	settle.name = "Settlements"
+	tabs.add_child(settle)
+	var warn := CareerTheme.muted("TEST-ONLY settlement terms: a placeholder split used to exercise the money flow, not a commercial rate. The real split needs sign-off.", 12)
+	warn.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+	settle.add_child(warn)
+	_table(settle, {"kind": "settlements", "entity_id": _selected_run}, [
+		{"key": "period_from", "title": "From", "fmt": "date", "sort": "period", "width": 100, "expand": false},
+		{"key": "period_until", "title": "To", "fmt": "date", "width": 100, "expand": false},
+		{"key": "market_code", "title": "Mkt", "width": 50, "expand": false},
+		{"key": "gross_minor", "title": "Gross", "fmt": "money_exact", "width": 120},
+		{"key": "tax_minor", "title": "Tax", "fmt": "money_exact", "width": 100},
+		{"key": "exhibitor_minor", "title": "Cinemas", "fmt": "money_exact", "width": 110},
+		{"key": "distributor_minor", "title": "Distributor", "fmt": "money_exact", "width": 110},
+		{"key": "producer_home_minor", "title": "You", "fmt": "money_exact", "currency_key": "producer_currency", "width": 120},
+		{"key": "policy_code", "title": "Terms", "width": 130},
+	], "period", false, 25, true)
+
+
+func _render_cinebook(status: String) -> void:
+	if status == "planned" or status == "cancelled":
+		return
+	var hourly: Dictionary = client.query({"kind": "cinebook_hourly", "entity_id": _selected_run, "sort": "hour", "ascending": false, "limit": 48})
+	var rows: Array = hourly.get("rows", [])
+	if rows.is_empty():
+		_render_daily_chart()
+		return
+	_run_detail.add_child(CareerTheme.heading("CineBook", 17, CareerTheme.ICE_PASS))
+	rows.reverse()
+	var values := PackedInt64Array()
+	var labels := PackedStringArray()
+	for r in rows:
+		values.append(int(r.get("sold", 0)))
+		labels.append(String(r.get("hour_at_date", "")).substr(5, 11))
+	var bars = BarStrip.new()
+	bars.custom_minimum_size = Vector2(0, 180)
+	_run_detail.add_child(bars)
+	bars.set_bars(values, labels, "Tickets sold per hour (last 48 hours)", "Live advance bookings across all markets")
+	var open: Dictionary = client.query({"kind": "cinebook", "entity_id": _selected_run, "limit": 14})
+	for r in open.get("rows", []):
+		var l := CareerTheme.muted("%s %s  day %d · %d shows · %s sold of %s (%s full) · %s booked" % [String(r.get("played_at_date", "")),
+			r.get("market_code", ""), int(r.get("day_of_release", 0)), int(r.get("shows", 0)), PagedTable._group(int(r.get("sold", 0))),
+			PagedTable._group(int(r.get("capacity", 0))), "%.0f%%" % (float(r.get("occupancy_bp", 0)) / 100.0),
+			_money(int(r.get("gross_minor", 0)), String(r.get("currency_code", "")))], 12)
+		if int(r.get("occupancy_bp", 0)) >= 9500:
+			l.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+		_run_detail.add_child(l)
+
+
+# After CineBook's live window: admissions per day across the whole run.
+func _render_daily_chart() -> void:
+	var page: Dictionary = client.query({"kind": "box_office_daily", "entity_id": _selected_run, "role": "final", "sort": "day", "ascending": true, "limit": 500})
+	var per_day := {}
+	var order: Array = []
+	for r in page.get("rows", []):
+		var day := int(r.get("played_at", 0))
+		if not per_day.has(day):
+			per_day[day] = [0, String(r.get("played_at_date", ""))]
+			order.append(day)
+		per_day[day][0] += int(r.get("admissions", 0))
+	if order.is_empty():
+		return
+	_run_detail.add_child(CareerTheme.heading("Admissions", 17, CareerTheme.ICE_PASS))
+	var values := PackedInt64Array()
+	var labels := PackedStringArray()
+	for day in order:
+		values.append(int(per_day[day][0]))
+		labels.append(String(per_day[day][1]).substr(5, 5))
+	var bars = BarStrip.new()
+	bars.custom_minimum_size = Vector2(0, 180)
+	_run_detail.add_child(bars)
+	bars.set_bars(values, labels, "Admissions per day (all markets)", "%d days in cinemas, final figures" % order.size())
+
+
+func _submit(action: String, args: Dictionary, label: String) -> void:
+	var done := func(r: Dictionary) -> void:
+		if bool(r.get("ok", false)):
+			app.toast("%s: done." % label, CareerTheme.ICE_PASS)
+		else:
+			app.toast("%s: %s" % [label, r.get("error", "rejected")], CareerTheme.CORAL_ERR, 6.0)
+		if is_inside_tree():
+			refresh()
+	if not client.studio_command(action, args, done):
+		app.toast("The engine is busy.", CareerTheme.AMBER_WARN)
+
+
+func _fact(grid: GridContainer, title: String, value: String, note: String) -> void:
+	var box := CareerTheme.panel(CareerTheme.BG_DEEP)
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var v := VBoxContainer.new()
+	box.add_child(v)
+	v.add_child(CareerTheme.muted(title, 12))
+	v.add_child(CareerTheme.heading(value, 16))
+	if note != "":
+		v.add_child(CareerTheme.muted(note, 11))
+	grid.add_child(box)

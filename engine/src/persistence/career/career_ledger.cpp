@@ -32,6 +32,10 @@ namespace greenlight::persistence::career
             {kAccountProduction, "Production costs", "expense"},
             {kAccountMarketing, "Marketing", "expense"},
             {kAccountDevelopment, "Development costs", "expense"},
+            {kAccountFxClearing, "FX clearing", "asset"},
+            {kAccountTheatricalRevenue, "Theatrical receipts", "revenue"},
+            {kAccountDistributionRevenue, "Distribution commission", "revenue"},
+            {kAccountExhibitionRevenue, "Exhibition revenue", "revenue"},
         };
 
         const ChartEntry* chart_entry(const std::string& code)

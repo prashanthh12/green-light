@@ -32,6 +32,9 @@ namespace greenlight::persistence::career
         std::string kind;           // markets, companies, people, movies, inbox, events, market_history, filmography, accounts,
                                     // T3: projects, industry_projects, project_roles, offers, contracts, tasks, spend, pitches,
                                     // campaigns, scripts, auditions, incidents
+                                    // T4: releases, release_markets, box_office_daily, box_office_chart, cinebook,
+                                    // cinebook_hourly, settlements, circuits, programme, distributors, release_calendar
+                                    // T5: reputation_history
         std::int64_t offset = 0;
         std::int32_t limit = 50;    // 1..500
         std::string sort;           // whitelisted per kind; empty = default
@@ -79,6 +82,10 @@ namespace greenlight::persistence::career
         std::int64_t movies = 0;
         std::string world_preset;
         std::int64_t seed = 0;
+        // T5 studio standing
+        std::int64_t reputation = 0;        // 0..10000, public
+        std::int64_t committed_minor = 0;   // open commitments in the operating currency
+        std::int64_t films_released = 0;    // the player's runs that reached cinemas
     };
 
     bool read_career_summary(sqlite::SqliteConnection& reader, CareerSummary& out, std::string* error_message);

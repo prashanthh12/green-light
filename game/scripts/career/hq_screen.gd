@@ -8,8 +8,9 @@ extends Control
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const ProductionsPage = preload("res://scripts/career/productions_page.gd")
+const BoxOfficePage = preload("res://scripts/career/box_office_page.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Box Office", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 const EVENT_LABELS := {
 	"market.monthly_review": "Monthly market review",
 	"world.year_start": "New year - industry outlook",
@@ -18,6 +19,7 @@ const EVENT_LABELS := {
 	"development.script_draft": "Script draft due",
 	"production.stage_end": "Production milestone",
 	"marketing.campaign_week": "Campaign week",
+	"release.daily": "Box office day",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
 const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming"}
@@ -48,6 +50,8 @@ var _was_busy: bool = false
 
 var selected_project_id: int = 0
 var _productions = null
+var _box_office = null
+var selected_run_id: int = 0
 
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
@@ -152,7 +156,7 @@ func _build_layout() -> void:
 	var advance_lbl := CareerTheme.muted("Advance", 14)
 	advance_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
 	bar.add_child(advance_lbl)
-	for spec in [["+1 Day", "day"], ["+1 Week", "week"], ["+1 Month", "month"], ["Next Event", "event"]]:
+	for spec in [["+1 Hour", "hour"], ["+1 Day", "day"], ["+1 Week", "week"], ["+1 Month", "month"], ["Next Event", "event"]]:
 		var b := Button.new()
 		b.text = spec[0]
 		b.custom_minimum_size = Vector2(110, 42)
@@ -256,6 +260,7 @@ func show_page(idx: int) -> void:
 	_tables = []
 	_history_table = null
 	_productions = null
+	_box_office = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
@@ -264,12 +269,13 @@ func show_page(idx: int) -> void:
 		1: _page_inbox(page)
 		2: _page_calendar(page)
 		3: _page_productions(page)
-		4: _page_industry(page)
-		5: _page_world(page)
-		6: _page_companies(page)
-		7: _page_talent(page)
-		8: _page_films(page)
-		9: _page_finances(page)
+		4: _page_box_office(page)
+		5: _page_industry(page)
+		6: _page_world(page)
+		7: _page_companies(page)
+		8: _page_talent(page)
+		9: _page_films(page)
+		10: _page_finances(page)
 
 
 func current_page_name() -> String:
@@ -288,10 +294,14 @@ func _refresh_page() -> void:
 	if _page_idx == 0 or _page_idx == 2:
 		show_page(_page_idx)
 		return
+	# Detail panes rebuild their tables; drop any that have been freed since.
+	_tables = _tables.filter(func(t) -> bool: return is_instance_valid(t) and not t.is_queued_for_deletion())
 	for t in _tables:
 		t.refresh()
 	if _productions != null:
 		_productions.refresh()
+	if _box_office != null:
+		_box_office.refresh()
 
 
 func _table(parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, page_size: int = 50):
@@ -349,27 +359,130 @@ func _page_home(page: VBoxContainer) -> void:
 	grid.add_theme_constant_override("v_separation", 12)
 	page.add_child(grid)
 	_card(grid, "Today", String(cur.get("long_date", "")), "Next: %s" % _next_event_text(sm))
-	_card(grid, "Treasury", String(sm.get("cash_text", "")), "Opening capital in %s" % sm.get("currency_code", ""))
-	_card(grid, "Inbox", "%d unread" % int(sm.get("unread_inbox", 0)),
-		"%d decision(s) pending" % int(sm.get("pending_decisions", 0)))
-	_card(grid, "The industry", "%d studios & companies" % int(sm.get("companies", 0)),
-		"%d markets · %d people in the business" % [int(sm.get("markets", 0)), int(sm.get("people", 0))])
-	_card(grid, "Film history", "%d released films" % int(sm.get("movies", 0)), "Browse them in the Film Library")
-	_card(grid, "World", "Seed %d" % int(sm.get("seed", 0)), "%s world · %s" % [String(sm.get("world_preset", "")).capitalize(), sm.get("home_market_name", "")])
+	_card(grid, "Treasury", String(sm.get("cash_text", "")), "Available %s after reserved budgets" % sm.get("available_text", ""))
+	var rep_note := "Rises and falls with every release (provisional rules)"
+	var rep_hist: Array = client.query({"kind": "reputation_history", "limit": 1}).get("rows", [])
+	if not rep_hist.is_empty():
+		var h: Dictionary = rep_hist[0]
+		rep_note = "%+.1f after %s (%s)" % [float(h.get("change", 0)) / 100.0, h.get("title", ""), String(h.get("verdict", "")).capitalize()]
+	_card(grid, "Reputation", "%.1f" % (float(sm.get("reputation", 0)) / 100.0), rep_note)
+	var slate: Dictionary = client.query({"kind": "projects", "role": "active", "limit": 1})
+	_card(grid, "Your films", "%d released" % int(sm.get("films_released", 0)), "%d in the works" % int(slate.get("total", 0)))
+	_card(grid, "Inbox", "%d unread" % int(sm.get("unread_inbox", 0)), "%d decision(s) pending" % int(sm.get("pending_decisions", 0)))
+	_card(grid, "The industry", "%d companies" % int(sm.get("companies", 0)),
+		"%d markets · %d people · %d films" % [int(sm.get("markets", 0)), int(sm.get("people", 0)), int(sm.get("movies", 0))])
+
+	page.add_child(CareerTheme.heading("Next steps", 18, CareerTheme.ICE_PASS))
+	var steps := next_steps()
+	for st in steps:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		page.add_child(row)
+		var l := Label.new()
+		l.text = String(st.get("text", ""))
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		if bool(st.get("warn", false)):
+			l.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+		row.add_child(l)
+		if String(st.get("page", "")) != "":
+			var b := Button.new()
+			b.text = String(st.get("button", "Open"))
+			b.custom_minimum_size = Vector2(150, 36)
+			var target: Dictionary = st
+			b.pressed.connect(func() -> void: _follow_step(target))
+			row.add_child(b)
 
 	page.add_child(CareerTheme.heading("Latest mail", 18, CareerTheme.ICE_PASS))
 	var mail: Dictionary = client.query({"kind": "inbox", "limit": 5})
 	for r in mail.get("rows", []):
 		var l := Label.new()
 		l.text = "%s   %s" % [String(r.get("created_at_date", "")), String(r.get("title", ""))]
+		l.clip_text = true
 		if r.get("read_at") == null:
 			l.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 		page.add_child(l)
-	var slate: Dictionary = client.query({"kind": "projects", "role": "active", "limit": 1})
-	var pitches: Dictionary = client.query({"kind": "pitches", "role": "pending", "limit": 1})
-	page.add_child(CareerTheme.heading("Your slate", 18, CareerTheme.ICE_PASS))
-	page.add_child(CareerTheme.muted("%d film(s) in the works · %d director pitch(es) waiting. Develop, cast and shoot films under Productions; rival studios work through the same rules (Industry). Releases and box office arrive in the next milestone." % [
-		int(slate.get("total", 0)), int(pitches.get("total", 0))], 13))
+
+
+# What the studio can do next, read from the player's own read models.
+# Each step: {text, page?, button?, project_id?, run_id?, warn?}
+func next_steps() -> Array:
+	var steps: Array = []
+	var pitches := int(client.query({"kind": "pitches", "role": "pending", "limit": 1}).get("total", 0))
+	if pitches > 0:
+		steps.append({"text": "%d director pitch(es) are waiting for an answer." % pitches, "page": "Productions", "button": "See Pitches"})
+	var runs: Array = client.query({"kind": "releases", "role": "mine_active", "limit": 20}).get("rows", [])
+	var releasing := {}
+	for r in runs:
+		releasing[int(r.get("project_id", 0))] = true
+		var status := String(r.get("status", ""))
+		var text := ""
+		match status:
+			"planned": text = "%s opens on %s; CineBook starts selling a week before." % [r.get("title", ""), String(r.get("release_at_date", ""))]
+			"booking": text = "CineBook is selling tickets for %s, opening %s." % [r.get("title", ""), String(r.get("release_at_date", ""))]
+			_: text = "%s is in cinemas: %s admissions so far." % [r.get("title", ""), PagedTable._group(int(r.get("admissions", 0)))]
+		steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
+	var projects: Array = client.query({"kind": "projects", "role": "", "limit": 100}).get("rows", [])
+	var in_works := 0
+	for p in projects:
+		var stage := String(p.get("stage", ""))
+		var pid := int(p.get("id", 0))
+		var title := String(p.get("title", ""))
+		match stage:
+			"development":
+				in_works += 1
+				if int(p.get("required_open", 0)) > 0:
+					var waiting := int(p.get("offers_pending", 0))
+					steps.append({"text": "%s needs its director, writer and lead signed%s." % [title, " (%d offer(s) awaiting replies)" % waiting if waiting > 0 else ""],
+						"page": "Productions", "button": "Cast", "project_id": pid})
+				elif int(p.get("drafts", 0)) == 0 or int(p.get("draft_due", 0)) == 1:
+					steps.append({"text": "The writer is drafting %s." % title, "page": "Productions", "button": "Open", "project_id": pid})
+				else:
+					steps.append({"text": "%s has a script and a team: it can be greenlit." % title, "page": "Productions", "button": "Greenlight", "project_id": pid})
+			"preproduction", "shooting", "postproduction":
+				in_works += 1
+				steps.append({"text": "%s is in %s until %s." % [title, ProductionsPage.STAGE_LABELS.get(stage, stage).to_lower(), String(p.get("stage_ends_at_date", "-"))],
+					"page": "Productions", "button": "Open", "project_id": pid})
+			"suspended":
+				in_works += 1
+				steps.append({"text": "%s is suspended: it needs funds to resume." % title, "page": "Productions", "button": "Open", "project_id": pid, "warn": true})
+			"release_ready":
+				if not releasing.has(pid):
+					steps.append({"text": "%s is finished: plan its release%s." % [title, "" if p.get("trailer_at") != null else " (a trailer first builds interest)"],
+						"page": "Productions", "button": "Plan Release", "project_id": pid})
+	if in_works == 0 and runs.is_empty():
+		steps.append({"text": "Nothing is in production. Start a new project or develop a director's pitch.", "page": "Productions", "button": "New Project"})
+	var micro := _cheapest_budget_minor()
+	if micro > 0 and int(_summary().get("available_minor", 0)) < micro and in_works == 0:
+		steps.append({"text": "Available cash no longer covers even a micro-budget film (about %s). Receipts from films in cinemas arrive each Thursday." % _home_money(micro), "warn": true})
+	return steps
+
+
+func _follow_step(st: Dictionary) -> void:
+	if int(st.get("project_id", 0)) > 0:
+		selected_project_id = int(st.get("project_id", 0))
+	if int(st.get("run_id", 0)) > 0:
+		selected_run_id = int(st.get("run_id", 0))
+	show_page_named(String(st.get("page", "Home")))
+
+
+func _cheapest_budget_minor() -> int:
+	var tiers: Array = client.native.get_studio_catalogue().get("budget_tiers", [])
+	var price := 0
+	for m in _markets:
+		if int(m.get("id", 0)) == _home_market_id():
+			price = int(m.get("avg_ticket_price_minor", 0))
+	var cheapest := 0
+	for t in tiers:
+		var v := int(t.get("tickets_worth", 0)) * price
+		if v > 0 and (cheapest == 0 or v < cheapest):
+			cheapest = v
+	return cheapest
+
+
+func _home_money(minor: int) -> String:
+	var sm := _summary()
+	return client.native.format_money(minor, int(sm.get("minor_scale", 2)), String(sm.get("currency_symbol", "")))
 
 
 func _card(grid: GridContainer, title: String, value: String, note: String) -> void:
@@ -464,6 +577,23 @@ func _page_productions(page: VBoxContainer) -> void:
 	_productions.setup(self, selected_project_id)
 
 
+func _page_box_office(page: VBoxContainer) -> void:
+	_box_office = BoxOfficePage.new()
+	page.add_child(_box_office)
+	_box_office.setup(self)
+	if selected_run_id > 0:
+		_box_office.select_run(selected_run_id)
+
+
+func open_release(run_id: int) -> void:
+	selected_run_id = run_id
+	show_page_named("Box Office")
+
+
+func box_office():
+	return _box_office
+
+
 func _page_industry(page: VBoxContainer) -> void:
 	page.add_child(CareerTheme.heading("Industry Slate", 24))
 	page.add_child(CareerTheme.muted("What the trade press knows: films rival studios have announced or put into production. Budgets and quality stay private.", 13))
@@ -478,7 +608,7 @@ func _page_industry(page: VBoxContainer) -> void:
 		{"key": "greenlit_at", "title": "Greenlit", "fmt": "date", "sort": "greenlit", "width": 105, "expand": false},
 	], "greenlit", false)
 	_option(filters, [["All stages", ""], ["Development", "development"], ["Pre-production", "preproduction"], ["Shooting", "shooting"],
-		["Post-production", "postproduction"], ["Ready for release", "release_ready"]], func(v) -> void: table.set_filter("role", v))
+		["Post-production", "postproduction"], ["Ready for release", "release_ready"], ["In cinemas", "released"]], func(v) -> void: table.set_filter("role", v))
 	_search(filters, table)
 
 
@@ -581,14 +711,17 @@ func _page_films(page: VBoxContainer) -> void:
 		{"key": "audience_score", "title": "Score", "fmt": "int", "sort": "score", "width": 60},
 		{"key": "director", "title": "Director", "width": 150},
 	], "released", false)
+	_option(filters, [["All studios", 0], ["Your films", int(_summary().get("player_company_id", 0))]],
+		func(v) -> void: table.set_filter("entity_id", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_search(filters, table)
+	page.add_child(CareerTheme.muted("Figures are each film's headline market: the producer's home market where it played. Simulated releases join the record when their run ends.", 12))
 
 
 func _page_finances(page: VBoxContainer) -> void:
 	var sm := _summary()
 	page.add_child(CareerTheme.heading("Finances", 24))
-	page.add_child(CareerTheme.muted("Double-entry books in %s. Opening capital is owner's equity; talent fees, production, marketing and development costs post here as they are paid. Box-office income arrives with releases (next milestone)." % sm.get("currency_code", ""), 13))
+	page.add_child(CareerTheme.muted("Double-entry books in %s. Opening capital is owner's equity; talent fees, production, marketing and development costs post here as they are paid. Theatrical receipts arrive weekly when distributors settle (TEST-ONLY settlement terms for now)." % sm.get("currency_code", ""), 13))
 	_table(page, {"kind": "accounts"}, [
 		{"key": "code", "title": "Account", "sort": "code", "width": 80, "expand": false},
 		{"key": "name", "title": "Name", "width": 200},
@@ -607,6 +740,7 @@ func _advance(kind: String) -> void:
 	var cur := int(sm.get("current_minute", 0))
 	var target := cur
 	match kind:
+		"hour": target = cur + 60
 		"day": target = native.add_days(cur, 1)
 		"week": target = native.add_days(cur, 7)
 		"month": target = native.add_months(cur, 1)

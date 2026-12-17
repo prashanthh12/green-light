@@ -2,6 +2,7 @@
 #define GREENLIGHT_APPLICATION_CAREER_CAREER_RUNTIME_H
 
 #include "career_service.h"
+#include "release_operations.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -94,6 +95,9 @@ namespace greenlight::application::career
         /** Asking fee the player would be quoted for `person_id` in `role_kind` (read connection, never blocks the writer). */
         bool talent_quote_for_player(std::int64_t person_id, const std::string& role_kind, std::int64_t& out_fee_minor,
                                      std::string& error);
+        /** Whether a distributor would take the player's film in a market, from public forecasts (read connection). */
+        bool distribution_quote_for_player(std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,
+                                           DistributionQuote& out, std::string& error);
         const std::filesystem::path& careers_root() const noexcept { return root_; }
 
         /** Test seam: runs `fn` on the worker with exclusive access to the service. */

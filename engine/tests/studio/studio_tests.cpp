@@ -295,22 +295,22 @@ namespace
               "instalments add up to each fee");
         CHECK(scalar(c, "SELECT count(*) FROM talent_contract k JOIN project_role r ON r.id=k.project_role_id WHERE r.project_id<>k.project_id;") == 0,
               "contracts belong to their project's roles");
-        CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE status='active' AND project_id IN(SELECT id FROM project WHERE stage IN('cancelled','release_ready'));") == 0,
+        CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE status='active' AND project_id IN(SELECT id FROM project WHERE stage IN('cancelled','release_ready','released','catalogue'));") == 0,
               "finished and cancelled projects hold no active contracts");
-        CHECK(scalar(c, "SELECT count(*) FROM resource_reservation WHERE state='active' AND project_id IN(SELECT id FROM project WHERE stage IN('cancelled','release_ready'));") == 0,
+        CHECK(scalar(c, "SELECT count(*) FROM resource_reservation WHERE state='active' AND project_id IN(SELECT id FROM project WHERE stage IN('cancelled','release_ready','released','catalogue'));") == 0,
               "finished and cancelled projects hold no reservations");
         CHECK(scalar(c, "SELECT count(*) FROM commitment m JOIN project p ON p.id=m.project_id WHERE m.status='open' "
-                        "AND p.stage IN('cancelled','release_ready') AND m.source_key NOT LIKE 'campaign:%';") == 0,
+                        "AND p.stage IN('cancelled','release_ready','released','catalogue') AND m.source_key NOT LIKE 'campaign:%';") == 0,
               "finished and cancelled projects hold no reserved cash");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM project p WHERE p.origin='career' AND p.stage='release_ready' AND NOT ("
+                  "SELECT count(*) FROM project p WHERE p.origin='career' AND p.stage IN('release_ready','released','catalogue') AND NOT ("
                   "EXISTS(SELECT 1 FROM movie m JOIN movie_version v ON v.movie_id=m.id WHERE m.project_id=p.id) AND "
                   "(SELECT count(*) FROM movie_credit mc JOIN movie m ON m.id=mc.movie_id WHERE m.project_id=p.id) >= 3 AND "
                   "(SELECT count(*) FROM quality_component qc JOIN quality_assessment qa ON qa.id=qc.assessment_id JOIN movie m ON m.id=qa.movie_id "
                   " WHERE m.project_id=p.id AND qa.visibility='hidden') = 4 AND "
                   "EXISTS(SELECT 1 FROM screening_report s JOIN movie m ON m.id=s.movie_id WHERE m.project_id=p.id));") == 0,
               "every finished film has a version, credits, hidden quality components and a screening report");
-        CHECK(scalar(c, "SELECT count(*) FROM payment_obligation WHERE status='due' AND project_id IN(SELECT id FROM project WHERE stage IN('cancelled','release_ready'));") == 0,
+        CHECK(scalar(c, "SELECT count(*) FROM payment_obligation WHERE status='due' AND project_id IN(SELECT id FROM project WHERE stage IN('cancelled','release_ready','released','catalogue'));") == 0,
               "no fees left due on finished or cancelled projects");
         CHECK(scalar(c, "SELECT count(*) FROM pragma_foreign_key_check;") == 0, "foreign keys valid");
         return true;
@@ -329,7 +329,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 4, "migration 004 is the latest");
+            CHECK(pc::latest_career_schema_version() == 6, "migration 006 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -371,7 +371,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 4, "upgraded to schema 4");
+        CHECK(scalar(c, "PRAGMA user_version;") == 6, "upgraded to schema 6");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");
@@ -502,9 +502,9 @@ namespace
             if (month % 6 == 5) REQUIRE(check_invariants(c, why));
         }
         const std::int64_t finished = scalar(c,
-            "SELECT count(*) FROM project p JOIN company co ON co.id=p.lead_company_id WHERE co.is_player=0 AND p.origin='career' AND p.stage='release_ready';");
+            "SELECT count(*) FROM project p JOIN company co ON co.id=p.lead_company_id WHERE co.is_player=0 AND p.origin='career' AND p.stage IN('release_ready','released','catalogue');");
         const std::int64_t studios = scalar(c,
-            "SELECT count(DISTINCT p.lead_company_id) FROM project p JOIN company co ON co.id=p.lead_company_id WHERE co.is_player=0 AND p.origin='career' AND p.stage='release_ready';");
+            "SELECT count(DISTINCT p.lead_company_id) FROM project p JOIN company co ON co.id=p.lead_company_id WHERE co.is_player=0 AND p.origin='career' AND p.stage IN('release_ready','released','catalogue');");
         std::printf("       NPC films finished in 2 years: %lld by %lld studios; in production %lld; cancelled %lld; pitches %lld; incidents %lld\n",
                     static_cast<long long>(finished), static_cast<long long>(studios),
                     static_cast<long long>(scalar(c, "SELECT count(*) FROM project WHERE origin='career' AND stage IN('preproduction','shooting','postproduction');")),

@@ -1,5 +1,7 @@
 #include "studio_operations.h"
 
+#include "release_operations.h"
+
 #include "../../core/calendar/civil_calendar.h"
 #include "../../persistence/career/career_ledger.h"
 #include "../../persistence/career/sql_query.h"
@@ -333,7 +335,7 @@ namespace greenlight::application::career
             {
                 Sql q(conn,
                     "SELECT mc.person_id,count(*),sum(h.audience_score) FROM movie_credit mc "
-                    "JOIN historical_release h ON h.movie_id=mc.movie_id GROUP BY mc.person_id;");
+                    "JOIN public_release h ON h.movie_id=mc.movie_id GROUP BY mc.person_id;");
                 while (q.next()) m.track[q.col_i(0)] = track_from(q.col_i(1), q.col_i(2));
                 if (!q.ok()) return q.fail_into(e);
             }
@@ -624,9 +626,12 @@ namespace greenlight::application::career
                     (void)apply_studio_action(ctx, company_id, StudioAction::CancelProject, args);
                 }
             }
-            else if (!market_project(ctx, c, *prof, p, e))
+            else
             {
-                return false;
+                // Finished films: announce, then a trailer; once the trailer is out the studio books a
+                // theatrical release (T4) about a month ahead and runs its campaign into the opening.
+                if (p.trailer_at.has_value() && !npc_plan_release(ctx, company_id, id, prof->risk, e)) return false;
+                if (!market_project(ctx, c, *prof, p, e)) return false;
             }
         }
 

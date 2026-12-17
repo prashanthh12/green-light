@@ -126,7 +126,7 @@ These are proposed targets, not achieved benchmarks. Track p95 frame time near/b
 - [x] Review `database/reference/schema_core.sql` against DDD; treat it as reference, not a production migration. (Reviewed migrations `001_career_core`, `002_finance_ledger`, `003_film_library` in `database/migrations/` derive from it.)
 - [x] Implement versioned migrations, repositories, transaction boundaries and parameterized queries for career/world groups. (Embedded FNV-1a-checksummed migrations, `BEGIN IMMEDIATE` per migration and per due minute, whitelisted paged read models; CR-001–CR-004, CR-023.)
 - [x] Implement one database per career, stable entity IDs, seed/rule versions, persisted RNG state, event queue and processed-command identifiers. (`<uuid>/career.sqlite3`, `WAL+FULL`; RNG persisted as a derivation scheme + event sequence, ADR 0002.)
-- [ ] Define a durable operation identity lifecycle across T2 career persistence and T4 booking and settlement. Retire in-memory deduplication state only when durable state or a verified replay boundary still prevents duplicate financial effects. (T2 side done: `processed_command` with request hash, replay and conflict rejection, expected revision — ADR 0004. T4 adoption pending.)
+- [x] Define a durable operation identity lifecycle across T2 career persistence and T4 booking and settlement. Retire in-memory deduplication state only when durable state or a verified replay boundary still prevents duplicate financial effects. (T2: `processed_command` with request hash, replay and conflict rejection, expected revision — ADR 0004. T4: release commands use the same path; bookings live in durable `show_day`/`booking_day` rows inside the calendar transaction; recognised days are frozen by trigger and carry their settlement id; settlements and journal entries have unique source keys, so a replayed day or Thursday cannot post twice — ADR 0008 §4–§5. The career slice keeps no in-memory deduplication state.)
 - [x] Provide safe save/load, backup/export/import and migration tests. Test interrupted writes and malformed imports. (CR-004, CR-010, CR-014, CR-019–CR-021: 12 malformed import cases.)
 
 ### T2.2 Career creation and procedural world
@@ -186,40 +186,44 @@ OTT companies may exist as generated background entities before OTT gameplay is 
 
 This is the main commercial simulation vertical slice. Resolve design details in dependency order rather than waiting to implement every possible contract type.
 
+**Status (2026-12-17):** implemented and verified on Windows x86_64 MSVC; Android ARM64 binaries build, on-device run pending (Pixel 7 not attached). Report: `docs/development/T4_DISTRIBUTION_EXHIBITION_BOX_OFFICE.md`; decision `docs/decisions/0008`. Demand, exhibition and release values are provisional; **the settlement split is a TEST-ONLY fixture awaiting approval of the real policy.**
+
 ### T4.1 Distribution and settlement policy
-- [ ] Discuss and approve contract scope, nonexclusive collaboration, assignment ownership, revenue basis, fees/tax/expense order, settlement timing, and sleeper-hit protection before final balancing.
-- [ ] Preserve confirmed rules: producer retains theatrical rights; no outright purchase, no state-wise rights sales, multiple distributors permitted, same rules for NPCs.
-- [ ] Implement versioned signed terms and prospective amendments; assign each screening uniquely or use an explicitly validated allocation if approved.
-- [ ] Implement a clearly labelled test-only settlement policy if final percentages remain unresolved. It must not silently become a release default.
-- [ ] Verify allocation sums, nonduplication, rounding, idempotent settlement and balanced journal postings.
+- [ ] Discuss and approve contract scope, nonexclusive collaboration, assignment ownership, revenue basis, fees/tax/expense order, settlement timing, and sleeper-hit protection before final balancing. (**Open — needs sign-off.** T4 runs on the TEST-ONLY fixture below.)
+- [x] Preserve confirmed rules: producer retains theatrical rights; no outright purchase, no state-wise rights sales, multiple distributors permitted, same rules for NPCs. (One distributor per market per release; different markets may use different distributors; player and NPCs plan through the same `plan_release` operation — ADR 0008 §1.)
+- [x] Implement versioned signed terms and prospective amendments; assign each screening uniquely or use an explicitly validated allocation if approved. (Immutable `distribution_terms` revisions; amendments apply only after the latest settled day; each recognised show day is consumed by exactly one settlement.)
+- [x] Implement a clearly labelled test-only settlement policy if final percentages remain unresolved. It must not silently become a release default. (`test_fixed_45_5_50`, stored `test_only = 1` on every revision and labelled TEST-ONLY in every UI surface; RL invariants and GD-T4-005 fail if a non-test policy appears.)
+- [x] Verify allocation sums, nonduplication, rounding, idempotent settlement and balanced journal postings. (Exact 128-bit multiply-divide, largest-remainder apportionment; invariant checker runs in every RL test.)
 
 ### T4.2 Exhibition and release planning
-- [ ] Generate cinemas/screens, standard 2D capabilities, capacities and schedules; support compatible movie versions.
-- [ ] Implement distributor/exhibitor negotiations, release runs and show allocation. Prevent overlapping shows, including turnaround time.
-- [ ] Support multiple markets and competing films using shared capacity; start with a small standard-format network.
-- [ ] Add release planner and theatre availability views; reserve advanced premium formats for T6.
+- [x] Generate cinemas/screens, standard 2D capabilities, capacities and schedules; support compatible movie versions. (Aggregated circuits per exhibitor and market, sized from annual admissions; five 180-minute or four 225-minute slots with 20-minute turnaround.)
+- [x] Implement distributor/exhibitor negotiations, release runs and show allocation. Prevent overlapping shows, including turnaround time. (Distributor acceptance by forecast share; weekly Friday–Thursday programmes with a sold-ticket floor.)
+- [x] Support multiple markets and competing films using shared capacity; start with a small standard-format network. (RL-005 three markets, RL-008 same-day clash, RL-010 sold-out capacity.)
+- [x] Add release planner and theatre availability views; reserve advanced premium formats for T6. (Plan Release dialog with live distributor quotes; Box Office page: weekly chart, your releases, release calendar, cinemas.)
 
 ### T4.3 CineBook and audience demand
-- [ ] Approve provisional demand model and inputs: awareness, talent appeal, genre fit, price, available seats, competition and word of mouth.
-- [ ] Implement aggregated inventory, booking/cancellation buckets and hourly booking statistics. Enforce capacity; derive seat-map presentation without simulating every customer worldwide.
-- [ ] Implement live simulated clock, opening-day booking dashboard and daily reports. No real-world ticket integration required.
-- [ ] Ensure advance bookings are not recognized again as extra box office receipts.
+- [ ] Approve provisional demand model and inputs: awareness, talent appeal, genre fit, price, available seats, competition and word of mouth. (**Implemented provisionally** as `t4-demand-1`, ADR 0008 §4; approval pending.)
+- [x] Implement aggregated inventory, booking/cancellation buckets and hourly booking statistics. Enforce capacity; derive seat-map presentation without simulating every customer worldwide.
+- [x] Implement live simulated clock, opening-day booking dashboard and daily reports. No real-world ticket integration required. (`+1 Hour` time control; CineBook reveals each hour once passed; opening-weekend report in the inbox.)
+- [x] Ensure advance bookings are not recognized again as extra box office receipts. (Recognition once per show day, frozen by trigger; settlement reads recognised days only.)
 
 ### T4.4 Box office, word of mouth and finance
-- [ ] Calculate screening receipts, gross/net, audience response and demand updates; record currency and rate snapshots as required.
-- [ ] Implement adaptive scheduling, repeat viewing and growth/decline driven by actual simulated demand.
-- [ ] Allocate revenue through agreed policy; separate gross, producer receipts, costs and profit. Generate settlement reports and corrections without mutating posted history.
-- [ ] Test opening blockbuster, flop, sleeper hit, same-day clash, multiple distributors, refunds and insufficient capacity. Use deterministic fixtures for rare outcomes, not scripted normal careers.
+- [x] Calculate screening receipts, gross/net, audience response and demand updates; record currency and rate snapshots as required. (Ticket tax per market; FX numerator/denominator stored on each settlement.)
+- [x] Implement adaptive scheduling, repeat viewing and growth/decline driven by actual simulated demand. (RL-007 sleeper grows week over week on word of mouth.)
+- [x] Allocate revenue through agreed policy; separate gross, producer receipts, costs and profit. Generate settlement reports and corrections without mutating posted history. (Through the TEST-ONLY policy until one is agreed; immutable settlements; prospective amendments.)
+- [x] Test opening blockbuster, flop, sleeper hit, same-day clash, multiple distributors, refunds and insufficient capacity. Use deterministic fixtures for rare outcomes, not scripted normal careers. (RL-001–RL-017.)
 
-**Exit gate:** a released movie has valid screenings, bookings, receipts, audience feedback and a reconciled ledger. No duplicate revenue or oversold seats. Test-only contracts remain explicitly labelled; production balancing requires approval of the real policy.
+**Exit gate:** a released movie has valid screenings, bookings, receipts, audience feedback and a reconciled ledger. No duplicate revenue or oversold seats. Test-only contracts remain explicitly labelled; production balancing requires approval of the real policy. — **Met on Windows; Android on-device run pending.** Windows: `16/16` RL, `17/17` ST, `27/27` CR (goldens after migration 006: `35cf046a6b8156aa` / `6a2f2d1cea04f580`), Godot smoke `32/32` (GD-T4-001–007: the player's own film from script to settled receipts). Production balancing still requires approval of the real settlement policy.
 
 ## 9. T5 — First playable version (MVP)
 
-- [ ] Connect all previous slices into one uninterrupted career flow: career creation → proposal → development → production → marketing → distribution → release → financial results → next project.
-- [ ] Add functional landscape navigation, inbox, movie/talent profiles, studio finance view, live box office, CineBook and time controls. Use Blue Eclipse basics, scalable fonts and touch targets; defer final art polish.
-- [ ] Ensure other studios continue acting throughout the career; player may decline opportunities, run out of money or succeed according to rules.
-- [ ] Provide autosave/manual save, safe reload, clear error messages and versioned save metadata.
-- [ ] Run full loop on Windows and physical Android; test different seeds/choices and pause/resume. Re-run actual simulation benchmarks.
+**Status (2026-12-17): in progress.** Career outcomes (ADR 0009, `t5-outcome-1`) close the loop; the Home dashboard guides the player. Verified on Windows (RL-015, GD-T5-001–005); Android on-device run pending.
+
+- [x] Connect all previous slices into one uninterrupted career flow: career creation → proposal → development → production → marketing → distribution → release → financial results → next project. (Godot smoke drives one career through all of it and starts a second film; completed runs write a public `film_result`, move studio reputation and talent popularity, and feed track records, fees and NPC casting.)
+- [ ] Add functional landscape navigation, inbox, movie/talent profiles, studio finance view, live box office, CineBook and time controls. Use Blue Eclipse basics, scalable fonts and touch targets; defer final art polish. (Done: navigation, inbox, filmographies, finances, Box Office, CineBook, `+1 Hour`…`+1 Month`, Home next steps. Open: dedicated movie and talent profile screens, font scaling and touch-target review on the phone.)
+- [x] Ensure other studios continue acting throughout the career; player may decline opportunities, run out of money or succeed according to rules. (NPCs release and are judged by the same outcome rule — GD-T5-004, RL-017; funds checks and suspension prevent overspending, Home warns when cash cannot cover a micro film. A hard game-over rule awaits approval — ADR 0009.)
+- [x] Provide autosave/manual save, safe reload, clear error messages and versioned save metadata. (Every command commits to the career database — effectively continuous autosave; Export Save, versioned schema 6 with forward-only migrations; GD-T5-005 reopen.)
+- [ ] Run full loop on Windows and physical Android; test different seeds/choices and pause/resume. Re-run actual simulation benchmarks. (Windows done: smoke 32/32, ST-016 day p95 14.9 ms / worst month 190 ms with releases. Pixel 7 pending.)
 
 **MVP definition of done:** player completes one movie and can begin another; NPCs complete projects independently; financial records reconcile; saves survive restart; release-day interface is usable and benchmark gaps are documented. If settlement remains provisional, label the build a technical prototype rather than a balanced public alpha.
 
