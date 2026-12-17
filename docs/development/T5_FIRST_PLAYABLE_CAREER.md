@@ -86,23 +86,27 @@ All runs are within the ST-016 budgets. The busy-machine runs had other heavy pr
 
 RL-017 (MVP world, two years, NPC releases) advances 24 months in about 20 s, including invariant checks every six months.
 
-### Android
+### Android (Pixel 7, ARM64, NDK 28.1): verified 2026-12-17
 
-The ARM64 binaries, including the release suite with RL-018 and the profile checks, build with NDK 28.1. On-device runs on the Pixel 7 are **pending**: the phone was not connected. The next device session should:
-
-1. run `tools/android/run_native_tests.ps1` and confirm the CR goldens match Windows;
-2. install a debug APK under `com.greenlight.game.t2smoke` and run the career smoke;
-3. check the default Large interface size by hand for legibility and touch targets.
+| Check | Result |
+|---|---|
+| Native suites (`run_native_tests.ps1 -SkipExpensiveBenchmarks`) | Release **17/17**, studio **17/17**, career **27/27**, plus the T1 suites and the bidirectional RNG/WAL checks. All passed. |
+| Career goldens | created `35cf046a6b8156aa`, one year `6a2f2d1cea04f580`. These are **identical to Windows**. |
+| RL-018 on device | Same worlds as on Windows. Seed 7: 11 runs, 6 completed. Seed 99: 78 runs, 41 completed. Seed 31337: 59 runs, 33 completed. Two years per MVP world takes 7–8 s. |
+| ST-016 on device | Day p95 12.2 ms (max 33.9), worst month 143 ms, one year 1.06 s with 894 events. |
+| RL-017 on device | 24 months in 8.6 s. |
+| Godot smoke (debug APK `com.greenlight.game.t2smoke`) | **35/35** in 12.6 s, GD-T5-006…008 included. The release package `com.greenlight.game` was not touched. |
+| Visual check | Screenshots from the device were reviewed: the movie and talent profiles, Home at 130%, and the Box Office chart all fit the 2400×1080 screen. Dialog title bars now use the palette as well. |
 
 ## 3. Roadmap status (T5)
 
 | Roadmap item | Status |
 |---|---|
 | One uninterrupted career flow | ✔ |
-| Landscape navigation, inbox, profiles, finance, box office, CineBook, time controls; scalable fonts and touch targets | ✔ on Windows. The phone review is pending. |
+| Landscape navigation, inbox, profiles, finance, box office, CineBook, time controls; scalable fonts and touch targets | ✔ on Windows and the Pixel 7 |
 | NPCs keep acting; decline, run out of money, succeed | ✔ There is no hard game-over rule yet; that needs approval (ADR 0009). |
 | Autosave and manual save, safe reload, clear errors, versioned saves | ✔ Every command commits. Saves can be exported, the schema is at version 6, and migrations only go forward. |
-| Full loop on Windows and Android; seeds, choices, pause/resume; benchmarks | ✔ on Windows. Android on-device is pending. |
+| Full loop on Windows and Android; seeds, choices, pause/resume; benchmarks | ✔ on Windows and the Pixel 7 |
 
 ## 4. Open decisions (owner approval needed)
 

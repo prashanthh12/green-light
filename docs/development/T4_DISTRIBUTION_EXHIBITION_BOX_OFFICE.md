@@ -17,7 +17,7 @@ T4 puts finished films into cinemas. A studio, whether the player or an NPC, pla
 | Area | Result |
 |---|---|
 | Windows x86_64 (MSVC) | Implemented and verified: RL 16/16 (RL-015 is T5), ST 17/17, CR 27/27, Godot smoke 32/32 (GD-T2 ×12, GD-T3 ×8, GD-T4 ×7, GD-T5 ×5) |
-| Android ARM64 | The NDK build of all native suites, including `greenlight_release_tests`, succeeds. **The on-device run is pending:** the Pixel 7 was not attached. |
+| Android ARM64 | Verified on the Pixel 7 on 2026-12-17 together with T5: RL 17/17, ST 17/17, CR 27/27 with the same goldens as Windows, Godot smoke 35/35 (see the T5 report). |
 
 Demand, exhibition and release values are **provisional**. The settlement split is a **TEST-ONLY fixture** (`test_fixed_45_5_50`: cinemas 45% and distributor 5% of net, producer the rest). It is stored `test_only = 1` and labelled TEST-ONLY on every surface. The real policy needs approval (ADR 0008). The 70% / 50% splits remain unapproved and are not implemented.
 
