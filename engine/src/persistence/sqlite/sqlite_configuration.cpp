@@ -1,5 +1,7 @@
 #include "sqlite_configuration.h"
 
+#include "../../core/platform/utf8_path.h"
+
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -256,16 +258,16 @@ namespace greenlight::persistence::sqlite
         {
             std::error_code ec;
             std::filesystem::remove(p, ec);
-            std::filesystem::remove(p.string() + "-wal", ec);
-            std::filesystem::remove(p.string() + "-shm", ec);
-            std::filesystem::remove(p.string() + "-journal", ec);
+            std::filesystem::remove(core::platform::with_suffix(p, "-wal"), ec);
+            std::filesystem::remove(core::platform::with_suffix(p, "-shm"), ec);
+            std::filesystem::remove(core::platform::with_suffix(p, "-journal"), ec);
         };
 
-        const std::filesystem::path final_path(destination_path);
+        const std::filesystem::path final_path = core::platform::path_from_utf8(destination_path);
         const char* raw_src_filename = sqlite3_db_filename(source.handle(), "main");
         if (raw_src_filename != nullptr && raw_src_filename[0] != '\0')
         {
-            const std::filesystem::path src_path(raw_src_filename);
+            const std::filesystem::path src_path = core::platform::path_from_utf8(raw_src_filename);
             std::error_code cmp_ec;
             const auto canon_src = std::filesystem::weakly_canonical(src_path, cmp_ec);
             std::error_code dst_ec;
@@ -279,7 +281,7 @@ namespace greenlight::persistence::sqlite
             const char* suffixes[] = {"-wal", "-shm", "-journal"};
             for (const char* sfx : suffixes)
             {
-                const std::filesystem::path sidecar_p(src_path.string() + sfx);
+                const std::filesystem::path sidecar_p = core::platform::with_suffix(src_path, sfx);
                 std::error_code s_ec;
                 const auto canon_side = std::filesystem::weakly_canonical(sidecar_p, s_ec);
                 if ((!s_ec && !dst_ec && canon_side == canon_dst) ||
@@ -295,7 +297,7 @@ namespace greenlight::persistence::sqlite
         for (int attempt = 0; attempt < 32; ++attempt)
         {
             const std::uint64_t seq = backup_temp_seq.fetch_add(1, std::memory_order_relaxed) + 1ULL;
-            std::filesystem::path candidate(destination_path + ".backup_tmp." + std::to_string(seq));
+            std::filesystem::path candidate = core::platform::path_from_utf8(destination_path + ".backup_tmp." + std::to_string(seq));
             std::error_code ex_ec;
             if (!std::filesystem::exists(candidate, ex_ec))
             {
@@ -327,7 +329,7 @@ namespace greenlight::persistence::sqlite
         StagingCleanupGuard staging_guard{staging_path, false, remove_db_and_sidecars};
 
         SqliteConnection dest;
-        if (!dest.open(staging_path.string(), true))
+        if (!dest.open(core::platform::utf8_from_path(staging_path), true))
         {
             return fail("Failed to open staging backup destination: " + dest.last_error(), SQLITE_CANTOPEN);
         }
@@ -419,9 +421,9 @@ namespace greenlight::persistence::sqlite
         dest.close();
 
         std::error_code ec;
-        std::filesystem::remove(staging_path.string() + "-wal", ec);
-        std::filesystem::remove(staging_path.string() + "-shm", ec);
-        std::filesystem::remove(staging_path.string() + "-journal", ec);
+        std::filesystem::remove(core::platform::with_suffix(staging_path, "-wal"), ec);
+        std::filesystem::remove(core::platform::with_suffix(staging_path, "-shm"), ec);
+        std::filesystem::remove(core::platform::with_suffix(staging_path, "-journal"), ec);
 
         if (options.fail_after_staging_before_replace)
         {
@@ -429,9 +431,9 @@ namespace greenlight::persistence::sqlite
         }
 
         // Clean any stale destination sidecars only after the staging DB is completely closed and valid.
-        std::filesystem::remove(final_path.string() + "-wal", ec);
-        std::filesystem::remove(final_path.string() + "-shm", ec);
-        std::filesystem::remove(final_path.string() + "-journal", ec);
+        std::filesystem::remove(core::platform::with_suffix(final_path, "-wal"), ec);
+        std::filesystem::remove(core::platform::with_suffix(final_path, "-shm"), ec);
+        std::filesystem::remove(core::platform::with_suffix(final_path, "-journal"), ec);
 
         std::filesystem::rename(staging_path, final_path, ec);
         if (ec)

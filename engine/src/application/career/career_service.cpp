@@ -1,0 +1,602 @@
+#include "career_service.h"
+
+#include "../../core/calendar/civil_calendar.h"
+#include "../../core/hash/fnv1a.h"
+#include "../../core/platform/utf8_path.h"
+#include "../../persistence/career/career_schema.h"
+#include "../../persistence/sqlite/sqlite_configuration.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <random>
+
+namespace greenlight::application::career
+{
+    namespace
+    {
+        namespace fs = std::filesystem;
+        namespace pc = persistence::career;
+        namespace plat = core::platform;
+        using persistence::sqlite::SqliteConnection;
+        using persistence::sqlite::SqliteDatabaseConfig;
+
+        constexpr const char* kCareerFile = "career.sqlite3";
+
+        bool fail(std::string* error_message, std::string msg)
+        {
+            if (error_message != nullptr) *error_message = std::move(msg);
+            return false;
+        }
+
+        void remove_db_files(const fs::path& p) noexcept
+        {
+            std::error_code ec;
+            fs::remove(p, ec);
+            fs::remove(plat::with_suffix(p, "-wal"), ec);
+            fs::remove(plat::with_suffix(p, "-shm"), ec);
+            fs::remove(plat::with_suffix(p, "-journal"), ec);
+        }
+
+        std::string file_stamp()
+        {
+            std::string s = pc::utc_timestamp_now();
+            for (char& c : s)
+            {
+                if (c == ':' || c == '-') c = '_';
+            }
+            return s;
+        }
+
+        bool valid_command_id(const std::string& id)
+        {
+            if (id.empty() || id.size() > 64U) return false;
+            for (char c : id)
+            {
+                const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                                c == '-' || c == '_' || c == '.' || c == ':';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        std::string json_status_field(const std::string& json)
+        {
+            const std::string key = "\"status\":\"";
+            const auto at = json.find(key);
+            if (at == std::string::npos) return {};
+            const auto start = at + key.size();
+            const auto end = json.find('"', start);
+            return end == std::string::npos ? std::string() : json.substr(start, end - start);
+        }
+
+        CommandResult rejected(const char* code, std::string why)
+        {
+            CommandResult r;
+            r.ok = false;
+            r.status = "rejected";
+            r.error_code = code;
+            r.error = std::move(why);
+            return r;
+        }
+
+        bool pre_check_file(const fs::path& p, std::string* error_message)
+        {
+            std::error_code ec;
+            if (!fs::is_regular_file(p, ec)) return fail(error_message, "Save file not found or not a regular file.");
+            const auto size = fs::file_size(p, ec);
+            if (ec || size < 512U) return fail(error_message, "Save file is too small to be a career database.");
+            if (static_cast<std::uint64_t>(size) > pc::kMaxCareerFileBytes) return fail(error_message, "Save file exceeds the maximum supported size.");
+            std::ifstream in(p, std::ios::binary);
+            char header[16] = {};
+            in.read(header, 16);
+            if (!in || std::string(header, 16) != std::string("SQLite format 3\0", 16))
+            {
+                return fail(error_message, "Save file is not a SQLite database.");
+            }
+            return true;
+        }
+    }
+
+    const char* command_kind_name(CommandKind kind) noexcept
+    {
+        switch (kind)
+        {
+        case CommandKind::ResolveDecision: return "resolve_decision";
+        case CommandKind::MarkInboxRead: return "mark_inbox_read";
+        case CommandKind::AdvanceTo:
+        default: return "advance_to";
+        }
+    }
+
+    CareerService::CareerService(fs::path careers_root) : root_(std::move(careers_root)) {}
+
+    CareerService::~CareerService() { close_career(); }
+
+    bool CareerService::is_safe_uuid(const std::string& s)
+    {
+        if (s.size() != 36U) return false;
+        for (std::size_t i = 0; i < s.size(); ++i)
+        {
+            const char c = s[i];
+            if (i == 8U || i == 13U || i == 18U || i == 23U)
+            {
+                if (c != '-') return false;
+            }
+            else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::string CareerService::generate_uuid()
+    {
+        std::random_device rd;
+        const auto now = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
+        std::uint64_t hi = (static_cast<std::uint64_t>(rd()) << 32U) ^ rd();
+        std::uint64_t lo = (static_cast<std::uint64_t>(rd()) << 32U) ^ rd();
+        hi = core::hash::splitmix64(hi ^ now);
+        lo = core::hash::splitmix64(lo ^ (now << 1U));
+        hi = (hi & 0xFFFFFFFFFFFF0FFFULL) | 0x0000000000004000ULL; // version 4
+        lo = (lo & 0x3FFFFFFFFFFFFFFFULL) | 0x8000000000000000ULL; // RFC 4122 variant
+        char buf[40] = {};
+        std::snprintf(buf, sizeof(buf), "%08llx-%04llx-%04llx-%04llx-%012llx",
+                      static_cast<unsigned long long>(hi >> 32U),
+                      static_cast<unsigned long long>((hi >> 16U) & 0xFFFFULL),
+                      static_cast<unsigned long long>(hi & 0xFFFFULL),
+                      static_cast<unsigned long long>(lo >> 48U),
+                      static_cast<unsigned long long>(lo & 0xFFFFFFFFFFFFULL));
+        return std::string(buf);
+    }
+
+    fs::path CareerService::career_path(const std::string& uuid) const
+    {
+        return root_ / uuid / kCareerFile;
+    }
+
+    std::vector<CareerListing> CareerService::list_careers(const fs::path& root)
+    {
+        std::vector<CareerListing> out;
+        std::error_code ec;
+        if (!fs::is_directory(root, ec)) return out;
+        for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+        {
+            const std::string name = plat::utf8_from_path(it->path().filename());
+            if (!it->is_directory(ec) || !is_safe_uuid(name)) continue;
+            const fs::path db = it->path() / kCareerFile;
+            if (!fs::is_regular_file(db, ec)) continue;
+
+            CareerListing l;
+            l.uuid = name;
+            std::error_code tec;
+            auto t = fs::last_write_time(db, tec);
+            const fs::path wal = plat::with_suffix(db, "-wal");
+            if (fs::exists(wal, tec))
+            {
+                const auto tw = fs::last_write_time(wal, tec);
+                if (!tec && tw > t) t = tw;
+            }
+            l.modified_unix = std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count();
+
+            SqliteConnection conn;
+            if (conn.open(plat::utf8_from_path(db)) && conn.execute("PRAGMA query_only=1;"))
+            {
+                auto st = conn.prepare("SELECT display_name,founder_name,world_preset,current_minute,uuid FROM career WHERE id=1;");
+                bool has_row = false;
+                bool done = false;
+                if (st.is_valid() && st.step(has_row, done) && has_row && st.column_text(4) == name)
+                {
+                    l.studio_name = st.column_text(0);
+                    l.founder_name = st.column_text(1);
+                    l.world_preset = st.column_text(2);
+                    l.current_minute = st.column_int64(3);
+                    l.current_date = core::calendar::format_date(core::calendar::date_from_minute(l.current_minute));
+                    l.readable = true;
+                }
+                else
+                {
+                    l.error = "Career record unreadable.";
+                }
+            }
+            else
+            {
+                l.error = conn.last_error();
+            }
+            out.push_back(std::move(l));
+        }
+        std::sort(out.begin(), out.end(), [](const CareerListing& a, const CareerListing& b)
+        {
+            if (a.modified_unix != b.modified_unix) return a.modified_unix > b.modified_unix;
+            return a.uuid < b.uuid;
+        });
+        return out;
+    }
+
+    bool CareerService::create_career(const domain::career::CareerSetup& setup, std::string& out_uuid,
+                                      std::string* error_message, const CreateOptions& options)
+    {
+        WorldBuildResult built = build_career_world(setup);
+        if (!built.ok) return fail(error_message, built.error);
+
+        std::string uuid;
+        std::error_code ec;
+        for (int attempt = 0; attempt < 8; ++attempt)
+        {
+            uuid = generate_uuid();
+            if (!fs::exists(root_ / uuid, ec)) break;
+        }
+        const fs::path dir = root_ / uuid;
+        if (!fs::create_directories(dir, ec) || ec) return fail(error_message, "Unable to create career directory: " + ec.message());
+
+        const fs::path staging = dir / "career.sqlite3.creating";
+        auto discard = [&](std::string why)
+        {
+            remove_db_files(staging);
+            std::error_code rec;
+            fs::remove_all(dir, rec);
+            return fail(error_message, std::move(why));
+        };
+
+        // The connection must be closed before any cleanup: Windows cannot delete an open file.
+        const std::string failure = [&]() -> std::string
+        {
+            SqliteConnection conn;
+            std::string e;
+            if (!conn.open(plat::utf8_from_path(staging))) return "Unable to create career database: " + conn.last_error();
+            if (!persistence::sqlite::apply_sqlite_configuration(conn, SqliteDatabaseConfig::delete_full(), nullptr, &e)) return e;
+            if (!pc::migrate_career_database(conn, pc::career_migrations(), std::string(), nullptr, &e)) return e;
+            if (!pc::write_new_world(conn, built.world, uuid, pc::utc_timestamp_now(), &e)) return e;
+            std::int64_t violations = 0;
+            if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
+            {
+                return "Generated career failed foreign key validation.";
+            }
+            if (options.fail_before_publish) return "Injected failure before publish (test).";
+            return std::string();
+        }();
+        if (!failure.empty()) return discard(failure);
+
+        fs::rename(staging, dir / kCareerFile, ec);
+        if (ec) return discard("Unable to publish career database: " + ec.message());
+
+        out_uuid = uuid;
+        return open_career(uuid, error_message);
+    }
+
+    bool CareerService::open_reader(std::string* error_message)
+    {
+        reader_.close();
+        if (!reader_.open(plat::utf8_from_path(career_path(open_uuid_)), false) ||
+            !reader_.execute("PRAGMA query_only=1;") ||
+            !reader_.execute("PRAGMA busy_timeout=2000;"))
+        {
+            return fail(error_message, "Unable to open read connection: " + reader_.last_error());
+        }
+        return true;
+    }
+
+    bool CareerService::open_career(const std::string& uuid, std::string* error_message)
+    {
+        close_career();
+        if (!is_safe_uuid(uuid)) return fail(error_message, "Invalid career identifier.");
+        const fs::path db = career_path(uuid);
+        std::error_code ec;
+        if (!fs::is_regular_file(db, ec)) return fail(error_message, "Career not found.");
+
+        std::string e;
+        if (!writer_.open(plat::utf8_from_path(db)))
+        {
+            return fail(error_message, "Unable to open career: " + writer_.last_error());
+        }
+        if (!persistence::sqlite::apply_sqlite_configuration(writer_, SqliteDatabaseConfig::wal_full(), nullptr, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        fs::create_directories(root_ / uuid / "backups", ec);
+        const fs::path backup = root_ / uuid / "backups" / ("pre_migration_" + file_stamp() + ".sqlite3");
+        pc::MigrationReport report;
+        if (!pc::migrate_career_database(writer_, pc::career_migrations(), plat::utf8_from_path(backup), &report, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        pc::CareerState state;
+        if (!pc::read_career_state(writer_, state, &e) || state.uuid != uuid)
+        {
+            close_career();
+            return fail(error_message, e.empty() ? "Career identity does not match its directory." : e);
+        }
+        open_uuid_ = uuid;
+        if (!open_reader(error_message))
+        {
+            close_career();
+            return false;
+        }
+        return true;
+    }
+
+    void CareerService::close_career() noexcept
+    {
+        reader_.close();
+        if (writer_.is_open())
+        {
+            // Fold the WAL back so the file on disk is self-contained after close.
+            writer_.execute("PRAGMA wal_checkpoint(TRUNCATE);");
+            writer_.close();
+        }
+        open_uuid_.clear();
+    }
+
+    bool CareerService::read_state(pc::CareerState& out, std::string* error_message)
+    {
+        if (!is_open()) return fail(error_message, "No career is open.");
+        return pc::read_career_state(writer_, out, error_message);
+    }
+
+    bool CareerService::summary(pc::CareerSummary& out, std::string* error_message)
+    {
+        if (!is_open()) return fail(error_message, "No career is open.");
+        return pc::read_career_summary(reader_, out, error_message);
+    }
+
+    pc::QueryPage CareerService::page(const pc::PageRequest& request)
+    {
+        if (!is_open())
+        {
+            pc::QueryPage p;
+            p.error = "No career is open.";
+            return p;
+        }
+        return pc::query_page(reader_, request);
+    }
+
+    bool CareerService::fingerprint(std::uint64_t& out, std::string* error_message)
+    {
+        if (!is_open()) return fail(error_message, "No career is open.");
+        pc::FingerprintReport report;
+        if (!pc::compute_career_fingerprint(writer_, pc::FingerprintOptions::world_state(), report, error_message)) return false;
+        out = report.fingerprint;
+        return true;
+    }
+
+    CommandResult CareerService::execute(const CareerCommand& cmd, const std::atomic<bool>* cancel_requested,
+                                         const AdvanceProgress& progress)
+    {
+        if (!is_open()) return rejected("no_career", "No career is open.");
+        if (!valid_command_id(cmd.command_id)) return rejected("invalid_command", "Command id must be 1-64 characters [A-Za-z0-9._:-].");
+
+        const std::string canonical =
+            std::string(command_kind_name(cmd.kind)) + "|" + std::to_string(cmd.target_minute) + "|" +
+            (cmd.stop_on_inbox ? "1" : "0") + "|" + std::to_string(cmd.entity_id) + "|" + cmd.option_key;
+        const std::string request_hash = core::hash::to_hex64(core::hash::fnv1a64(canonical));
+
+        std::string e;
+        std::optional<pc::ProcessedCommand> previous;
+        if (!pc::find_processed_command(writer_, cmd.command_id, previous, &e))
+        {
+            CommandResult r;
+            r.status = "failed";
+            r.error = e;
+            return r;
+        }
+        pc::CareerState state;
+        if (!pc::read_career_state(writer_, state, &e))
+        {
+            CommandResult r;
+            r.status = "failed";
+            r.error = e;
+            return r;
+        }
+        if (previous.has_value())
+        {
+            if (previous->request_hash != request_hash)
+            {
+                return rejected("command_conflict", "Command id was already used for a different request.");
+            }
+            CommandResult r;
+            r.ok = true;
+            r.duplicate = true;
+            r.result_json = previous->result_json;
+            r.status = json_status_field(previous->result_json);
+            r.revision = state.revision;
+            r.current_minute = state.current_minute;
+            return r;
+        }
+        if (cmd.expected_revision >= 0 && cmd.expected_revision != state.revision)
+        {
+            CommandResult r = rejected("stale_revision", "The career changed since this command was prepared.");
+            r.revision = state.revision;
+            r.current_minute = state.current_minute;
+            return r;
+        }
+
+        CommandResult r;
+        auto record = [&](bool in_transaction) -> bool
+        {
+            r.result_json = "{\"status\":\"" + r.status + "\",\"revision\":" + std::to_string(r.revision) +
+                            ",\"minute\":" + std::to_string(r.current_minute) +
+                            ",\"events\":" + std::to_string(r.events_processed) + "}";
+            pc::ProcessedCommand pcmd;
+            pcmd.command_id = cmd.command_id;
+            pcmd.kind = command_kind_name(cmd.kind);
+            pcmd.request_hash = request_hash;
+            pcmd.result_json = r.result_json;
+            pcmd.revision = r.revision;
+            pcmd.at_minute = r.current_minute;
+            if (!in_transaction && !writer_.execute("BEGIN IMMEDIATE;")) return fail(&e, writer_.last_error());
+            if (!pc::insert_processed_command(writer_, pcmd, &e))
+            {
+                writer_.execute("ROLLBACK;");
+                return false;
+            }
+            if (!writer_.execute("COMMIT;"))
+            {
+                e = writer_.last_error();
+                writer_.execute("ROLLBACK;");
+                return false;
+            }
+            return true;
+        };
+
+        switch (cmd.kind)
+        {
+        case CommandKind::AdvanceTo:
+        {
+            if (cmd.target_minute < state.current_minute)
+            {
+                return rejected("invalid_command", "Advance target is before the current time.");
+            }
+            PausePolicy policy;
+            policy.stop_on_inbox = cmd.stop_on_inbox;
+            const AdvanceOutcome outcome = calendar_.advance_until(writer_, cmd.target_minute, policy, cancel_requested, progress);
+            pc::CareerState after;
+            pc::read_career_state(writer_, after, nullptr);
+            r.revision = after.revision;
+            r.current_minute = after.current_minute;
+            r.events_processed = outcome.events_processed;
+            r.status = advance_status_name(outcome.status);
+            if (outcome.status == AdvanceStatus::Failed)
+            {
+                r.ok = false;
+                r.error_code = "advance_failed";
+                r.error = outcome.error;
+                return r; // not recorded: the same command may be retried
+            }
+            r.ok = true;
+            if (!record(false))
+            {
+                r.ok = false;
+                r.status = "failed";
+                r.error = "Advance applied but its command record failed: " + e;
+            }
+            return r;
+        }
+        case CommandKind::ResolveDecision:
+        case CommandKind::MarkInboxRead:
+        {
+            if (!writer_.execute("BEGIN IMMEDIATE;"))
+            {
+                r.status = "failed";
+                r.error = writer_.last_error();
+                return r;
+            }
+            const bool applied = cmd.kind == CommandKind::ResolveDecision
+                ? pc::resolve_decision(writer_, cmd.entity_id, cmd.option_key, state.current_minute, cmd.command_id, &e)
+                : pc::mark_inbox_read(writer_, cmd.entity_id, state.player_company_id, state.current_minute, &e);
+            if (!applied)
+            {
+                writer_.execute("ROLLBACK;");
+                return rejected("invalid_command", e);
+            }
+            ++state.revision;
+            if (!pc::write_career_progress(writer_, state, &e))
+            {
+                writer_.execute("ROLLBACK;");
+                r.status = "failed";
+                r.error = e;
+                return r;
+            }
+            r.ok = true;
+            r.status = "completed";
+            r.revision = state.revision;
+            r.current_minute = state.current_minute;
+            if (!record(true))
+            {
+                r.ok = false;
+                r.status = "failed";
+                r.error = e;
+            }
+            return r;
+        }
+        }
+        return rejected("invalid_command", "Unknown command kind.");
+    }
+
+    bool CareerService::export_career(const std::string& destination_path, std::string* error_message)
+    {
+        if (!is_open()) return fail(error_message, "No career is open.");
+        if (destination_path.empty()) return fail(error_message, "Export path is empty.");
+        std::string e;
+        if (!persistence::sqlite::backup_sqlite_database(writer_, destination_path, &e)) return fail(error_message, "Export failed: " + e);
+        std::string finalise_error;
+        {
+            SqliteConnection out;
+            if (!out.open(destination_path) || !out.execute("PRAGMA journal_mode=DELETE;"))
+            {
+                finalise_error = out.last_error();
+            }
+        }
+        if (!finalise_error.empty())
+        {
+            remove_db_files(plat::path_from_utf8(destination_path));
+            return fail(error_message, "Export finalisation failed: " + finalise_error);
+        }
+        const pc::CareerFileCheck check = pc::validate_career_file(destination_path);
+        if (!check.ok)
+        {
+            remove_db_files(plat::path_from_utf8(destination_path));
+            return fail(error_message, "Exported file failed validation: " + check.error);
+        }
+        return true;
+    }
+
+    ImportResult CareerService::import_career(const std::string& source_path, bool replace_existing)
+    {
+        ImportResult result;
+        if (!pre_check_file(plat::path_from_utf8(source_path), &result.error)) return result;
+
+        std::error_code ec;
+        fs::create_directories(root_, ec);
+        const fs::path staging = root_ / (".import-" + generate_uuid() + ".sqlite3");
+        auto reject = [&](std::string why)
+        {
+            remove_db_files(staging);
+            result.ok = false;
+            result.error = std::move(why);
+            return result;
+        };
+
+        // Work on a private copy: the source file is never written to.
+        fs::copy_file(plat::path_from_utf8(source_path), staging, fs::copy_options::overwrite_existing, ec);
+        if (ec) return reject("Unable to read save file: " + ec.message());
+        bool opened = false;
+        {
+            // Scoped so the handle is released before any cleanup (Windows cannot delete open files).
+            SqliteConnection c;
+            opened = c.open(plat::utf8_from_path(staging)) && c.execute("PRAGMA trusted_schema=OFF;") &&
+                     c.execute("PRAGMA journal_mode=DELETE;");
+        }
+        if (!opened) return reject("Save file could not be opened as a database.");
+        const pc::CareerFileCheck check = pc::validate_career_file(plat::utf8_from_path(staging));
+        if (!check.ok) return reject(check.error);
+        if (check.career_uuid == open_uuid_) return reject("Close this career before importing a copy over it.");
+
+        const fs::path dir = root_ / check.career_uuid;
+        const fs::path final_path = dir / kCareerFile;
+        if (fs::exists(final_path, ec))
+        {
+            if (!replace_existing) return reject("A career with this identity already exists.");
+            fs::create_directories(dir / "backups", ec);
+            const fs::path keep = dir / "backups" / ("replaced_" + file_stamp() + ".sqlite3");
+            std::string e;
+            bool backed_up = false;
+            {
+                SqliteConnection existing;
+                backed_up = existing.open(plat::utf8_from_path(final_path)) &&
+                            persistence::sqlite::backup_sqlite_database(existing, plat::utf8_from_path(keep), &e);
+            }
+            if (!backed_up) return reject("Unable to back up the career being replaced: " + e);
+            remove_db_files(final_path);
+        }
+        fs::create_directories(dir, ec);
+        fs::rename(staging, final_path, ec);
+        if (ec) return reject("Unable to install imported career: " + ec.message());
+        result.ok = true;
+        result.uuid = check.career_uuid;
+        return result;
+    }
+}

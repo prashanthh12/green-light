@@ -393,7 +393,8 @@ namespace greenlight::application::dashboard
             return cancelled_pending + (active_job_id_ != 0ULL ? 1U : 0U);
         }
 
-        void DashboardRuntime::on_app_paused()
+    void DashboardRuntime::on_app_paused()
+    {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             paused_ = true;
@@ -415,6 +416,13 @@ namespace greenlight::application::dashboard
                 pending_queue_.pop_front();
             }
         }
+        {
+            std::lock_guard<std::mutex> klock(sort_cache_mutex_);
+            std::vector<std::uint32_t>().swap(sort_cache_.indices);
+            sort_cache_.generation = 0ULL;
+            sort_cache_.state_revision = 0ULL;
+        }
+    }
 
         void DashboardRuntime::push_completed_result_locked(JobResult&& res)
         {
@@ -464,8 +472,11 @@ namespace greenlight::application::dashboard
     void DashboardRuntime::clear_all_worker_state() noexcept
     {
         worker_box_office_.reset();
+        worker_bo_movies_snap_.reset();
+        std::vector<BoxOfficeMovieRankView>().swap(worker_top_movies_);
         worker_box_office_fp_ = 0ULL;
         worker_booking_.reset();
+        worker_booking_screenings_snap_.reset();
         worker_booking_fp_ = 0ULL;
         worker_booking_reqs_ = 0U;
         worker_sim_.reset();
@@ -703,7 +714,10 @@ namespace greenlight::application::dashboard
                     break;
                 }
                 worker_booking_.reset();
+                worker_booking_screenings_snap_.reset();
                 worker_box_office_.reset();
+                worker_bo_movies_snap_.reset();
+                std::vector<BoxOfficeMovieRankView>().swap(worker_top_movies_);
                 worker_box_office_fp_ = 0ULL;
 
                 const std::uint32_t part_screens =
@@ -715,7 +729,7 @@ namespace greenlight::application::dashboard
                 bcfg.retain_booking_records = !cmd.request.compact_mode;
                 bcfg.expected_operation_capacity_hint = reqs_target;
 
-                const auto sched = booking::generate_screening_schedule(
+                auto sched = booking::generate_screening_schedule(
                     *worker_world_, bcfg,
                     booking::ScheduleFixtureSpec{part_screens, horizon, worker_seed_, false});
 
@@ -737,7 +751,7 @@ namespace greenlight::application::dashboard
                     break;
                 }
 
-                const auto reqs = booking::generate_booking_requests(
+                auto reqs = booking::generate_booking_requests(
                     *worker_world_, sched.screenings, bcfg,
                     booking::DemandFixtureSpec{
                         reqs_target,
@@ -746,6 +760,9 @@ namespace greenlight::application::dashboard
                         horizon > 1U,
                         static_cast<std::int64_t>(horizon),
                         0U});
+                {
+                    decltype(sched.screenings)().swap(sched.screenings);
+                }
 
                 bool cancelled = false;
                 for (std::size_t i = 0U; i < reqs.size(); ++i)
@@ -757,6 +774,9 @@ namespace greenlight::application::dashboard
                     }
                     (void)b_eng->process_request(reqs[i]);
                 }
+                {
+                    decltype(reqs)().swap(reqs);
+                }
                 if (cancelled)
                 {
                     res.status = JobStatus::Cancelled;
@@ -766,6 +786,8 @@ namespace greenlight::application::dashboard
                     break;
                 }
                 worker_booking_ = std::move(b_eng);
+                worker_booking_screenings_snap_ = std::make_shared<const std::vector<domain::exhibition::Screening>>(
+                    worker_booking_->state().screenings);
                 worker_booking_horizon_days_ = horizon;
                 worker_booking_reqs_ = reqs_target;
                 worker_booking_fp_ = booking::compute_booking_fingerprint(*worker_booking_);
@@ -783,6 +805,8 @@ namespace greenlight::application::dashboard
                     publish_snapshot = false;
                     break;
                 }
+                worker_bo_movies_snap_.reset();
+                std::vector<BoxOfficeMovieRankView>().swap(worker_top_movies_);
                 std::vector<domain::box_office::FinalizedScreeningInput> inputs;
                 std::int64_t cutoff_min = 0LL;
                 std::uint32_t horizon = std::max<std::uint32_t>(1U, cmd.request.horizon_days);
@@ -842,6 +866,9 @@ namespace greenlight::application::dashboard
                     }
                     (void)bo_eng->settle_screening(inputs[i]);
                 }
+                {
+                    decltype(inputs)().swap(inputs);
+                }
                 if (cancelled)
                 {
                     res.status = JobStatus::Cancelled;
@@ -852,6 +879,49 @@ namespace greenlight::application::dashboard
                 }
                 worker_box_office_ = std::move(bo_eng);
                 worker_box_office_fp_ = box_office::compute_box_office_fingerprint(*worker_box_office_);
+
+                // Build zero-copy box_office_movies + top-16 leaderboards once per settlement.
+                const auto lifetimes = box_office::retrieve_movie_lifetime_collections(
+                    worker_box_office_->state(), domain::box_office::CurrencyCode::SYN_USD);
+                auto bo_movies = std::make_shared<std::vector<BoxOfficeMovieRankView>>();
+                bo_movies->reserve(lifetimes.size());
+                for (const auto& lt : lifetimes)
+                {
+                    bo_movies->push_back(BoxOfficeMovieRankView{
+                        lt.movie_id,
+                        static_cast<std::uint32_t>(lt.settled_screenings),
+                        lt.seat_capacity,
+                        lt.tickets_sold,
+                        box_office::compute_capacity_weighted_occupancy(lt.tickets_sold, lt.seat_capacity),
+                        lt.recognized_gross_minor,
+                        lt.opening_day_gross_minor,
+                        lt.opening_3_day_gross_minor,
+                        lt.release_day
+                    });
+                }
+                std::sort(bo_movies->begin(), bo_movies->end(),
+                    [](const BoxOfficeMovieRankView& a, const BoxOfficeMovieRankView& b) noexcept
+                    {
+                        return a.movie_id < b.movie_id;
+                    });
+                worker_top_movies_ = *bo_movies;
+                const std::size_t top_k = std::min<std::size_t>(16U, worker_top_movies_.size());
+                if (top_k > 0U)
+                {
+                    std::partial_sort(
+                        worker_top_movies_.begin(),
+                        worker_top_movies_.begin() + static_cast<std::ptrdiff_t>(top_k),
+                        worker_top_movies_.end(),
+                        [](const BoxOfficeMovieRankView& a, const BoxOfficeMovieRankView& b) noexcept
+                        {
+                            if (a.recognized_gross_minor != b.recognized_gross_minor)
+                                return a.recognized_gross_minor > b.recognized_gross_minor;
+                            return a.movie_id < b.movie_id;
+                        });
+                    worker_top_movies_.resize(top_k);
+                }
+                worker_bo_movies_snap_ = std::move(bo_movies);
+
                 res.output_fingerprint = worker_box_office_fp_;
                 res.status = JobStatus::Succeeded;
                 res.native_compute_ms = elapsed_ms(t_start, std::chrono::steady_clock::now());
@@ -1045,7 +1115,12 @@ namespace greenlight::application::dashboard
             case CommandType::AsyncTableQuery:
             {
                 publish_snapshot = false;
-                auto page = query_table_page(cmd.request.query_spec);
+                auto qspec = cmd.request.query_spec;
+                if (!qspec.prefer_sqlite_path)
+                {
+                    qspec.build_full_sort_cache = true;
+                }
+                auto page = query_table_page(qspec);
                 res.has_table_page = true;
                 res.table_page = std::move(page);
                 if (!res.table_page.ok)
@@ -1067,8 +1142,25 @@ namespace greenlight::application::dashboard
             double snap_ms = 0.0;
             rebuild_and_publish_snapshot(&snap_ms);
             res.snapshot_ms = snap_ms;
+            res.summary = get_summary_snapshot();
         }
-        res.summary = get_summary_snapshot();
+        else
+        {
+            // Keep scalar status without cloning multi-thousand-point chart series into completed_queue_
+            res.summary = get_summary_snapshot();
+            res.summary.hourly_booking_series.clear();
+            res.summary.hourly_booking_series.shrink_to_fit();
+            res.summary.daily_booking_series.clear();
+            res.summary.daily_booking_series.shrink_to_fit();
+            res.summary.daily_box_office_series.clear();
+            res.summary.daily_box_office_series.shrink_to_fit();
+            res.summary.sim_perf_history.clear();
+            res.summary.sim_perf_history.shrink_to_fit();
+            res.summary.studio_cash_histogram.clear();
+            res.summary.studio_cash_histogram.shrink_to_fit();
+            res.summary.top_movies.clear();
+            res.summary.top_movies.shrink_to_fit();
+        }
         res.total_ms = elapsed_ms(t_start, std::chrono::steady_clock::now());
         return res;
     }
@@ -1197,7 +1289,7 @@ namespace greenlight::application::dashboard
             snap->summary.advance_gross_booked_minor = bs.totals.gross_booked_minor;
             snap->summary.booking_occupancy_ratio = booking::compute_capacity_weighted_occupancy(
                 bs.totals.tickets_accepted, bs.totals.total_capacity);
-            snap->booking_screenings = bs.screenings;
+            snap->booking_screenings = worker_booking_screenings_snap_;
 
             const auto hourly = booking::retrieve_hourly_aggregates(bs);
             for (const auto& h : hourly)
@@ -1271,36 +1363,8 @@ namespace greenlight::application::dashboard
                     ChartPoint2D{da.day, da.gross, da.tickets});
             }
 
-            const auto lifetimes = box_office::retrieve_movie_lifetime_collections(
-                bos, domain::box_office::CurrencyCode::SYN_USD);
-            snap->box_office_movies.reserve(lifetimes.size());
-            for (const auto& lt : lifetimes)
-            {
-                snap->box_office_movies.push_back(BoxOfficeMovieRankView{
-                    lt.movie_id,
-                    static_cast<std::uint32_t>(lt.settled_screenings),
-                    lt.seat_capacity,
-                    lt.tickets_sold,
-                    box_office::compute_capacity_weighted_occupancy(lt.tickets_sold, lt.seat_capacity),
-                    lt.recognized_gross_minor,
-                    lt.opening_day_gross_minor,
-                    lt.opening_3_day_gross_minor,
-                    lt.release_day
-                });
-            }
-            std::sort(snap->box_office_movies.begin(), snap->box_office_movies.end(),
-                [](const BoxOfficeMovieRankView& a, const BoxOfficeMovieRankView& b) noexcept
-                {
-                    return a.movie_id < b.movie_id;
-                });
-            std::vector<BoxOfficeMovieRankView> top_copy = snap->box_office_movies;
-            std::sort(top_copy.begin(), top_copy.end(), [](const auto& a, const auto& b) {
-                if (a.recognized_gross_minor != b.recognized_gross_minor)
-                    return a.recognized_gross_minor > b.recognized_gross_minor;
-                return a.movie_id < b.movie_id;
-            });
-            if (top_copy.size() > 16U) top_copy.resize(16U);
-            snap->summary.top_movies = std::move(top_copy);
+            snap->box_office_movies = worker_bo_movies_snap_;
+            snap->summary.top_movies = worker_top_movies_;
         }
 
         if (worker_fin_records_)
@@ -1464,6 +1528,72 @@ namespace greenlight::application::dashboard
         return query_native_snapshot(snap, spec);
     }
 
+    bool DashboardRuntime::should_route_query_async(const TableQuerySpec& spec) const
+    {
+        std::shared_ptr<const ImmutableDatasetSnapshot> snap;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            snap = published_snapshot_;
+        }
+        if (!snap || !snap->summary.has_world)
+        {
+            return false;
+        }
+        std::size_t total_raw = 0U;
+        switch (spec.table_kind)
+        {
+            case EntityTableKind::Studios: total_raw = snap->studios.size(); break;
+            case EntityTableKind::Movies: total_raw = snap->world->movies.size(); break;
+            case EntityTableKind::Actors: total_raw = snap->world->actors.size(); break;
+            case EntityTableKind::Directors: total_raw = snap->world->directors.size(); break;
+            case EntityTableKind::CinemaScreens: total_raw = snap->world->screens.size(); break;
+            case EntityTableKind::CineBookScreenings:
+                total_raw = snap->booking_screenings ? snap->booking_screenings->size() : 0U;
+                break;
+            case EntityTableKind::BoxOfficeMovies:
+                total_raw = snap->box_office_movies ? snap->box_office_movies->size() : 0U;
+                break;
+            case EntityTableKind::FinancialRecords:
+                total_raw = snap->financial_records ? snap->financial_records->size() : 0U;
+                break;
+            case EntityTableKind::Markets: total_raw = snap->world->markets.size(); break;
+        }
+        if (total_raw <= 50000U)
+        {
+            return false;
+        }
+        const std::string filter_lower = to_lower_copy(spec.filter_text);
+        const bool no_filters = (spec.filter_min_value <= 0LL) &&
+                                (spec.filter_parent_id == 0LL) &&
+                                filter_lower.empty();
+        if (no_filters && spec.sort_col == SortColumn::Id && spec.sort_ascending)
+        {
+            return false;
+        }
+        if (spec.prefer_sqlite_path && !snap->sqlite_db_path.empty())
+        {
+            return true;
+        }
+        {
+            std::lock_guard<std::mutex> lock(sort_cache_mutex_);
+            if (sort_cache_.generation == snap->summary.dataset_generation &&
+                sort_cache_.state_revision == snap->summary.state_revision &&
+                sort_cache_.table_kind == spec.table_kind &&
+                sort_cache_.sort_col == spec.sort_col &&
+                sort_cache_.sort_ascending == spec.sort_ascending &&
+                sort_cache_.filter_min == spec.filter_min_value &&
+                sort_cache_.filter_parent_id == spec.filter_parent_id &&
+                sort_cache_.filter_text == filter_lower)
+            {
+                return false;
+            }
+        }
+        const std::uint64_t end_off =
+            static_cast<std::uint64_t>(std::max<std::int64_t>(0LL, spec.offset)) +
+            static_cast<std::uint64_t>(std::max<std::int32_t>(1, spec.page_size));
+        return end_off > 512ULL;
+    }
+
     TablePageResult DashboardRuntime::query_native_snapshot(
         const std::shared_ptr<const ImmutableDatasetSnapshot>& snap,
         const TableQuerySpec& spec
@@ -1548,8 +1678,8 @@ namespace greenlight::application::dashboard
                 }
                 case EntityTableKind::CineBookScreenings:
                 {
-                    if (idx >= snap->booking_screenings.size()) return false;
-                    const auto& sh = snap->booking_screenings[idx];
+                    if (!snap->booking_screenings || idx >= snap->booking_screenings->size()) return false;
+                    const auto& sh = (*snap->booking_screenings)[idx];
                     id = static_cast<std::int64_t>(sh.id);
                     a = sh.tickets_sold; b = sh.movie_id;
                     c = sh.ticket_price_minor; d = sh.gross_booked_minor;
@@ -1560,8 +1690,8 @@ namespace greenlight::application::dashboard
                 }
                 case EntityTableKind::BoxOfficeMovies:
                 {
-                    if (idx >= snap->box_office_movies.size()) return false;
-                    const auto& bm = snap->box_office_movies[idx];
+                    if (!snap->box_office_movies || idx >= snap->box_office_movies->size()) return false;
+                    const auto& bm = (*snap->box_office_movies)[idx];
                     id = bm.movie_id;
                     a = bm.recognized_gross_minor;
                     b = static_cast<std::int64_t>(bm.tickets_sold);
@@ -1604,8 +1734,12 @@ namespace greenlight::application::dashboard
             case EntityTableKind::Actors: total_raw = snap->world->actors.size(); break;
             case EntityTableKind::Directors: total_raw = snap->world->directors.size(); break;
             case EntityTableKind::CinemaScreens: total_raw = snap->world->screens.size(); break;
-            case EntityTableKind::CineBookScreenings: total_raw = snap->booking_screenings.size(); break;
-            case EntityTableKind::BoxOfficeMovies: total_raw = snap->box_office_movies.size(); break;
+            case EntityTableKind::CineBookScreenings:
+                total_raw = snap->booking_screenings ? snap->booking_screenings->size() : 0U;
+                break;
+            case EntityTableKind::BoxOfficeMovies:
+                total_raw = snap->box_office_movies ? snap->box_office_movies->size() : 0U;
+                break;
             case EntityTableKind::FinancialRecords:
                 total_raw = snap->financial_records ? snap->financial_records->size() : 0U;
                 break;
@@ -1619,7 +1753,6 @@ namespace greenlight::application::dashboard
         std::vector<std::uint32_t> page_indices;
         if (no_filters && spec.sort_col == SortColumn::Id && spec.sort_ascending)
         {
-            // Fast O(page_size) identity slice (canonical generation order is id ASC).
             out.total_matching = total_raw;
             const std::size_t start_idx =
                 (static_cast<std::size_t>(spec.offset) < total_raw)
@@ -1660,94 +1793,212 @@ namespace greenlight::application::dashboard
 
             if (!cache_hit)
             {
-                auto extract_sort_key = [&](std::uint32_t idx) noexcept -> std::pair<std::int64_t, std::int64_t>
+                struct SortPair
                 {
-                    std::int64_t id = 0LL, a = 0LL, b = 0LL, c = 0LL, d = 0LL;
-                    (void)get_row_fields(idx, id, a, b, c, d, nullptr);
+                    std::int64_t key = 0LL;
+                    std::int64_t id = 0LL;
+                    std::uint32_t idx = 0U;
+                };
+                const bool asc = spec.sort_ascending;
+                auto pair_before = [asc](const SortPair& lhs, const SortPair& rhs) noexcept
+                {
+                    if (lhs.key != rhs.key)
+                    {
+                        return asc ? (lhs.key < rhs.key) : (lhs.key > rhs.key);
+                    }
+                    return lhs.id < rhs.id;
+                };
+                auto extract_key_from_fields = [&](std::int64_t id, std::int64_t a,
+                                                   std::int64_t b, std::int64_t c,
+                                                   std::int64_t d) noexcept -> std::int64_t
+                {
                     switch (spec.sort_col)
                     {
-                        case SortColumn::Id: return {id, id};
-                        case SortColumn::PrimaryMetric: return {a, id};
-                        case SortColumn::SecondaryMetric: return {b, id};
-                        case SortColumn::TertiaryMetric: return {c, id};
-                        case SortColumn::QuaternaryMetric: return {d, id};
-                        default: return {id, id};
+                        case SortColumn::Id: return id;
+                        case SortColumn::PrimaryMetric: return a;
+                        case SortColumn::SecondaryMetric: return b;
+                        case SortColumn::TertiaryMetric: return c;
+                        case SortColumn::QuaternaryMetric: return d;
+                        default: return id;
                     }
                 };
 
-                std::vector<std::uint32_t> sorted_indices;
-                if (no_filters)
+                const std::uint64_t req_end =
+                    static_cast<std::uint64_t>(std::max<std::int64_t>(0LL, spec.offset)) +
+                    static_cast<std::uint64_t>(std::max<std::int32_t>(1, spec.page_size));
+
+                // Path 3: Bounded L1-cache K-Heap for cold prefix queries on large tables (<= 12 KB)
+                if (!spec.build_full_sort_cache && total_raw > 2048U && req_end <= 512ULL)
                 {
-                    sorted_indices.resize(total_raw);
-                    std::iota(sorted_indices.begin(), sorted_indices.end(), 0U);
-                }
-                else
-                {
-                    sorted_indices.reserve(std::min<std::size_t>(total_raw, 1024U));
-                    std::int64_t id, a, b, c, d;
-                    for (std::size_t i = 0U; i < total_raw; ++i)
+                    const std::size_t k = static_cast<std::size_t>(req_end);
+                    std::vector<SortPair> heap;
+                    heap.reserve(k + 1U);
+                    std::size_t total_matched = 0U;
+
+                    if (no_filters && spec.table_kind == EntityTableKind::FinancialRecords &&
+                        snap->financial_records && spec.sort_col == SortColumn::PrimaryMetric)
                     {
-                        if (get_row_fields(i, id, a, b, c, d, nullptr))
+                        // Ultra-tight zero-abstraction scan on 1M FinancialRecord structs
+                        const auto& recs = *snap->financial_records;
+                        total_matched = recs.size();
+                        for (std::size_t i = 0U; i < recs.size(); ++i)
                         {
-                            sorted_indices.push_back(static_cast<std::uint32_t>(i));
+                            const SortPair cur{recs[i].amount_minor, recs[i].id, static_cast<std::uint32_t>(i)};
+                            if (heap.size() < k)
+                            {
+                                heap.push_back(cur);
+                                if (heap.size() == k) std::make_heap(heap.begin(), heap.end(), pair_before);
+                            }
+                            else if (pair_before(cur, heap.front()))
+                            {
+                                std::pop_heap(heap.begin(), heap.end(), pair_before);
+                                heap.back() = cur;
+                                std::push_heap(heap.begin(), heap.end(), pair_before);
+                            }
                         }
                     }
-                }
-
-                if (!(spec.sort_col == SortColumn::Id && spec.sort_ascending))
-                {
-                    struct SortPair
+                    else
                     {
-                        std::int64_t key = 0LL;
-                        std::int64_t id = 0LL;
-                        std::uint32_t idx = 0U;
-                    };
-                    std::vector<SortPair> pairs;
-                    pairs.reserve(sorted_indices.size());
-                    for (std::uint32_t idx : sorted_indices)
-                    {
-                        const auto k = extract_sort_key(idx);
-                        pairs.push_back(SortPair{k.first, k.second, idx});
-                    }
-                    const bool asc = spec.sort_ascending;
-                    std::sort(pairs.begin(), pairs.end(),
-                        [asc](const SortPair& lhs, const SortPair& rhs) noexcept
+                        std::int64_t id = 0LL, a = 0LL, b = 0LL, c = 0LL, d = 0LL;
+                        for (std::size_t i = 0U; i < total_raw; ++i)
                         {
-                            if (lhs.key != rhs.key)
+                            if (!get_row_fields(i, id, a, b, c, d, nullptr))
                             {
-                                return asc ? (lhs.key < rhs.key) : (lhs.key > rhs.key);
+                                continue;
                             }
-                            return lhs.id < rhs.id;
-                        });
-                    for (std::size_t i = 0U; i < pairs.size(); ++i)
+                            ++total_matched;
+                            const std::int64_t key = extract_key_from_fields(id, a, b, c, d);
+                            const SortPair cur{key, id, static_cast<std::uint32_t>(i)};
+                            if (heap.size() < k)
+                            {
+                                heap.push_back(cur);
+                                if (heap.size() == k) std::make_heap(heap.begin(), heap.end(), pair_before);
+                            }
+                            else if (pair_before(cur, heap.front()))
+                            {
+                                std::pop_heap(heap.begin(), heap.end(), pair_before);
+                                heap.back() = cur;
+                                std::push_heap(heap.begin(), heap.end(), pair_before);
+                            }
+                        }
+                    }
+
+                    std::sort(heap.begin(), heap.end(), pair_before);
+                    out.total_matching = total_matched;
+                    const std::size_t start_idx =
+                        std::min<std::size_t>(static_cast<std::size_t>(spec.offset), heap.size());
+                    const std::size_t take =
+                        std::min<std::size_t>(static_cast<std::size_t>(spec.page_size), heap.size() - start_idx);
+                    page_indices.reserve(take);
+                    for (std::size_t i = start_idx; i < start_idx + take; ++i)
                     {
-                        sorted_indices[i] = pairs[i].idx;
+                        page_indices.push_back(heap[i].idx);
                     }
                 }
-
-                out.total_matching = sorted_indices.size();
-                const std::size_t start_idx =
-                    (static_cast<std::size_t>(spec.offset) < sorted_indices.size())
-                        ? static_cast<std::size_t>(spec.offset)
-                        : sorted_indices.size();
-                const std::size_t take = std::min<std::size_t>(
-                    static_cast<std::size_t>(spec.page_size), sorted_indices.size() - start_idx);
-                page_indices.assign(
-                    sorted_indices.begin() + static_cast<std::ptrdiff_t>(start_idx),
-                    sorted_indices.begin() + static_cast<std::ptrdiff_t>(start_idx + take));
-
-                if (sorted_indices.size() <= 1000000U)
+                // Path 4: Deep uncached O(N) nth_element + partial_sort slice on >50k tables
+                else if (!spec.build_full_sort_cache && total_raw > 50000U)
                 {
-                    std::lock_guard<std::mutex> lock(sort_cache_mutex_);
-                    sort_cache_.generation = snap->summary.dataset_generation;
-                    sort_cache_.state_revision = snap->summary.state_revision;
-                    sort_cache_.table_kind = spec.table_kind;
-                    sort_cache_.sort_col = spec.sort_col;
-                    sort_cache_.sort_ascending = spec.sort_ascending;
-                    sort_cache_.filter_min = spec.filter_min_value;
-                    sort_cache_.filter_parent_id = spec.filter_parent_id;
-                    sort_cache_.filter_text = filter_lower;
-                    sort_cache_.indices = std::move(sorted_indices);
+                    std::vector<SortPair> pairs;
+                    if (no_filters) pairs.reserve(total_raw);
+                    else pairs.reserve(std::min<std::size_t>(total_raw, 1024U));
+
+                    std::int64_t id = 0LL, a = 0LL, b = 0LL, c = 0LL, d = 0LL;
+                    for (std::size_t i = 0U; i < total_raw; ++i)
+                    {
+                        if (!get_row_fields(i, id, a, b, c, d, nullptr)) continue;
+                        pairs.push_back(SortPair{
+                            extract_key_from_fields(id, a, b, c, d),
+                            id,
+                            static_cast<std::uint32_t>(i)
+                        });
+                    }
+                    out.total_matching = pairs.size();
+                    const std::size_t start_idx =
+                        std::min<std::size_t>(static_cast<std::size_t>(spec.offset), pairs.size());
+                    const std::size_t take =
+                        std::min<std::size_t>(static_cast<std::size_t>(spec.page_size), pairs.size() - start_idx);
+                    if (take > 0U && !(spec.sort_col == SortColumn::Id && spec.sort_ascending))
+                    {
+                        if (start_idx > 0U)
+                        {
+                            std::nth_element(
+                                pairs.begin(),
+                                pairs.begin() + static_cast<std::ptrdiff_t>(start_idx),
+                                pairs.end(),
+                                pair_before);
+                        }
+                        std::partial_sort(
+                            pairs.begin() + static_cast<std::ptrdiff_t>(start_idx),
+                            pairs.begin() + static_cast<std::ptrdiff_t>(start_idx + take),
+                            pairs.end(),
+                            pair_before);
+                    }
+                    page_indices.reserve(take);
+                    for (std::size_t i = start_idx; i < start_idx + take; ++i)
+                    {
+                        page_indices.push_back(pairs[i].idx);
+                    }
+                }
+                // Path 5: Full sort & SortCache warm (total_raw <= 50k or async pre-warm)
+                else
+                {
+                    std::vector<std::uint32_t> sorted_indices;
+                    if (spec.sort_col == SortColumn::Id && spec.sort_ascending)
+                    {
+                        sorted_indices.reserve(no_filters ? total_raw : std::min<std::size_t>(total_raw, 1024U));
+                        std::int64_t id = 0LL, a = 0LL, b = 0LL, c = 0LL, d = 0LL;
+                        for (std::size_t i = 0U; i < total_raw; ++i)
+                        {
+                            if (get_row_fields(i, id, a, b, c, d, nullptr))
+                            {
+                                sorted_indices.push_back(static_cast<std::uint32_t>(i));
+                            }
+                        }
+                    }
+                    else
+                    {
+                        std::vector<SortPair> pairs;
+                        pairs.reserve(no_filters ? total_raw : std::min<std::size_t>(total_raw, 1024U));
+                        std::int64_t id = 0LL, a = 0LL, b = 0LL, c = 0LL, d = 0LL;
+                        for (std::size_t i = 0U; i < total_raw; ++i)
+                        {
+                            if (!get_row_fields(i, id, a, b, c, d, nullptr)) continue;
+                            pairs.push_back(SortPair{
+                                extract_key_from_fields(id, a, b, c, d),
+                                id,
+                                static_cast<std::uint32_t>(i)
+                            });
+                        }
+                        std::sort(pairs.begin(), pairs.end(), pair_before);
+                        sorted_indices.resize(pairs.size());
+                        for (std::size_t i = 0U; i < pairs.size(); ++i)
+                        {
+                            sorted_indices[i] = pairs[i].idx;
+                        }
+                    }
+
+                    out.total_matching = sorted_indices.size();
+                    const std::size_t start_idx =
+                        std::min<std::size_t>(static_cast<std::size_t>(spec.offset), sorted_indices.size());
+                    const std::size_t take = std::min<std::size_t>(
+                        static_cast<std::size_t>(spec.page_size), sorted_indices.size() - start_idx);
+                    page_indices.assign(
+                        sorted_indices.begin() + static_cast<std::ptrdiff_t>(start_idx),
+                        sorted_indices.begin() + static_cast<std::ptrdiff_t>(start_idx + take));
+
+                    if (sorted_indices.size() <= 1000000U)
+                    {
+                        std::lock_guard<std::mutex> lock(sort_cache_mutex_);
+                        sort_cache_.generation = snap->summary.dataset_generation;
+                        sort_cache_.state_revision = snap->summary.state_revision;
+                        sort_cache_.table_kind = spec.table_kind;
+                        sort_cache_.sort_col = spec.sort_col;
+                        sort_cache_.sort_ascending = spec.sort_ascending;
+                        sort_cache_.filter_min = spec.filter_min_value;
+                        sort_cache_.filter_parent_id = spec.filter_parent_id;
+                        sort_cache_.filter_text = filter_lower;
+                        sort_cache_.indices = std::move(sorted_indices);
+                    }
                 }
             }
         }

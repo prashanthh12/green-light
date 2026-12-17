@@ -1,0 +1,86 @@
+extends Control
+
+const CareerTheme = preload("res://themes/career_theme.gd")
+
+var app = null
+var _list: VBoxContainer
+var _busy: bool = false
+
+
+func setup(p_app) -> void:
+	app = p_app
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 28)
+	add_child(margin)
+
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", 12)
+	margin.add_child(root)
+	root.add_child(CareerTheme.heading("Load Career", 30))
+	root.add_child(CareerTheme.muted("Careers are saved automatically after every step of time. Most recently played first.", 14))
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root.add_child(scroll)
+	_list = VBoxContainer.new()
+	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_list.add_theme_constant_override("separation", 8)
+	scroll.add_child(_list)
+
+	var back := Button.new()
+	back.text = "Back"
+	back.custom_minimum_size = Vector2(140, 44)
+	back.pressed.connect(func() -> void: app.show_main_menu())
+	root.add_child(back)
+	_populate()
+
+
+func _populate() -> void:
+	for c in _list.get_children():
+		c.queue_free()
+	var careers: Array = app.client.list_careers()
+	if careers.is_empty():
+		_list.add_child(CareerTheme.muted("No careers yet. Start one from New Career.", 15))
+		return
+	for c in careers:
+		var card := CareerTheme.panel()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 16)
+		card.add_child(row)
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(info)
+		if bool(c.get("readable", false)):
+			info.add_child(CareerTheme.heading(String(c.get("studio_name", "")), 19))
+			var played := Time.get_datetime_string_from_unix_time(int(c.get("modified_unix", 0)), true)
+			info.add_child(CareerTheme.muted("Founder %s · in-game date %s · world %s · last played %s" % [
+				c.get("founder_name", ""), c.get("current_date", ""), c.get("world_preset", ""), played], 13))
+		else:
+			info.add_child(CareerTheme.heading("Unreadable save", 19, CareerTheme.CORAL_ERR))
+			info.add_child(CareerTheme.muted("%s · %s" % [c.get("uuid", ""), c.get("error", "")], 12))
+		var open := Button.new()
+		open.text = "Open"
+		open.custom_minimum_size = Vector2(120, 40)
+		open.disabled = not bool(c.get("readable", false))
+		var uuid := String(c.get("uuid", ""))
+		open.pressed.connect(func() -> void: _open(uuid, open))
+		row.add_child(open)
+		_list.add_child(card)
+
+
+func _open(uuid: String, button: Button) -> void:
+	if _busy:
+		return
+	_busy = true
+	button.text = "Opening…"
+	app.client.open_career(uuid, func(r: Dictionary) -> void:
+		_busy = false
+		if bool(r.get("ok", false)):
+			app.show_hq()
+		else:
+			button.text = "Open"
+			app.toast("Could not open career: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 6.0))

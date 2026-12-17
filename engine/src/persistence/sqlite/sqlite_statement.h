@@ -49,6 +49,14 @@ namespace greenlight::persistence::sqlite
         bool try_column_nonneg_int64(int col, std::int64_t& out_value) const noexcept;
         std::string column_text(int col) const;
 
+        // SQLITE_INTEGER / SQLITE_FLOAT / SQLITE_TEXT / SQLITE_BLOB / SQLITE_NULL
+        int column_type(int col) const noexcept;
+        bool column_is_null(int col) const noexcept;
+        std::string column_blob(int col) const;
+        bool bind_blob(int index, const void* data, int size) noexcept;
+        int column_count() const noexcept;
+        std::string column_name(int col) const;
+
     private:
         void finalize() noexcept;
         bool capture_sqlite_error(int rc) noexcept;

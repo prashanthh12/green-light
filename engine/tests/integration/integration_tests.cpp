@@ -60,6 +60,37 @@ namespace
         return false;
     }
 
+    bool wait_for_many_jobs(
+        DashboardRuntime& rt,
+        const std::vector<std::uint64_t>& job_ids,
+        std::vector<JobResult>& out_results,
+        int timeout_ms = 30000
+    )
+    {
+        out_results.clear();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (out_results.size() < job_ids.size() && std::chrono::steady_clock::now() < deadline)
+        {
+            const auto batch = rt.poll_completed_jobs(64U);
+            for (const auto& r : batch)
+            {
+                for (const auto target_id : job_ids)
+                {
+                    if (r.job_id == target_id)
+                    {
+                        out_results.push_back(r);
+                        break;
+                    }
+                }
+            }
+            if (out_results.size() < job_ids.size())
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        }
+        return out_results.size() == job_ids.size();
+    }
+
     CommandRequest make_world_cmd(WorldPreset preset, std::uint64_t cmd_id = 0ULL)
     {
         CommandRequest req;
@@ -731,6 +762,304 @@ int main(int argc, char* argv[])
         ok = ok && !psync.ok && psync.is_stale &&
              rt.get_summary_snapshot().studio_count == 25U;
         tr.record("IT-021", "Overlapping dataset replacement rejects stale commands and queries", ok);
+    }
+
+    // IT-022: T1.9 bounded K-heap, deep nth_element, SQLite parity, async routing & cache invalidation
+    {
+        DashboardRuntime rt;
+        rt.set_benchmark_db_directory(work_dir);
+        auto sub_w = rt.submit_command(make_world_cmd(WorldPreset::Medium));
+        JobResult jw;
+        bool ok = sub_w.accepted && wait_for_job(rt, sub_w.job_id, jw, 30000) &&
+                  jw.status == JobStatus::Succeeded;
+
+        CommandRequest pop;
+        pop.type = CommandType::PopulateSqliteBenchmark;
+        pop.sqlite_financial_count = 100000U;
+        pop.sqlite_indexed = true;
+        pop.sqlite_wal_mode = true;
+        auto sub_p = rt.submit_command(pop);
+        JobResult jp;
+        ok = ok && sub_p.accepted && wait_for_job(rt, sub_p.job_id, jp, 45000) &&
+             jp.status == JobStatus::Succeeded && jp.summary.sqlite_financial_rows == 100000ULL;
+
+        const std::uint64_t gen1 = jp.summary.dataset_generation;
+        for (const std::int32_t ps : {25, 50, 100, 250})
+        {
+            for (const bool asc : {false, true})
+            {
+                TableQuerySpec q;
+                q.table_kind = EntityTableKind::FinancialRecords;
+                q.sort_col = SortColumn::PrimaryMetric;
+                q.sort_ascending = asc;
+                q.offset = 0;
+                q.page_size = ps;
+                q.expected_generation = gen1;
+                if (rt.should_route_query_async(q)) ok = false; // Prefix <= 512 uses sync K-heap
+                const auto parity = rt.verify_native_sqlite_parity(q);
+                if (!parity.ok || !parity.exact_match || parity.native_page.row_count != ps)
+                {
+                    ok = false;
+                }
+            }
+        }
+
+        // Prefix window tail (200..450 <= 512) + filtered prefix + empty filter
+        TableQuerySpec qtail;
+        qtail.table_kind = EntityTableKind::FinancialRecords;
+        qtail.sort_col = SortColumn::PrimaryMetric;
+        qtail.sort_ascending = false;
+        qtail.offset = 200;
+        qtail.page_size = 250;
+        if (rt.should_route_query_async(qtail) || !rt.verify_native_sqlite_parity(qtail).exact_match)
+        {
+            ok = false;
+        }
+
+        TableQuerySpec qfilt = qtail;
+        qfilt.offset = 0;
+        qfilt.page_size = 50;
+        qfilt.filter_parent_id = 3;
+        qfilt.filter_min_value = 1000;
+        if (rt.should_route_query_async(qfilt) || !rt.verify_native_sqlite_parity(qfilt).exact_match)
+        {
+            ok = false;
+        }
+
+        TableQuerySpec qempty;
+        qempty.table_kind = EntityTableKind::FinancialRecords;
+        qempty.sort_col = SortColumn::PrimaryMetric;
+        qempty.filter_min_value = 9000000000000LL;
+        qempty.page_size = 50;
+        const auto p_empty = rt.query_table_page(qempty);
+        if (!p_empty.ok || p_empty.total_matching != 0ULL || p_empty.row_count != 0) ok = false;
+
+        // Deep slice (>512 on >50k table): should route async, matches Path 4 (nth_element), Path 5 (Async cache), SQLite
+        TableQuerySpec qdeep;
+        qdeep.table_kind = EntityTableKind::FinancialRecords;
+        qdeep.sort_col = SortColumn::PrimaryMetric;
+        qdeep.sort_ascending = false;
+        qdeep.offset = 50000;
+        qdeep.page_size = 50;
+        qdeep.expected_generation = gen1;
+        if (!rt.should_route_query_async(qdeep)) ok = false;
+
+        TableQuerySpec qsqlite = qdeep;
+        qsqlite.prefer_sqlite_path = true;
+        if (!rt.should_route_query_async(qsqlite)) ok = false;
+
+        const auto p_nth = rt.query_table_page(qdeep);
+        ok = ok && p_nth.ok && p_nth.row_count == 50 && p_nth.total_matching == 100000ULL;
+
+        CommandRequest async_req;
+        async_req.type = CommandType::AsyncTableQuery;
+        async_req.expected_generation = gen1;
+        async_req.query_spec = qdeep;
+        async_req.query_spec.query_token = 555ULL;
+        auto sub_a = rt.submit_command(async_req);
+        JobResult ja;
+        ok = ok && sub_a.accepted && wait_for_job(rt, sub_a.job_id, ja, 30000) &&
+             ja.status == JobStatus::Succeeded && ja.has_table_page && ja.table_page.ok;
+
+        ok = ok && (p_nth.col_ids == ja.table_page.col_ids) &&
+             (p_nth.col_a == ja.table_page.col_a) &&
+             (p_nth.col_d == ja.table_page.col_d);
+
+        // Cache populated by AsyncTableQuery -> routing policy now serves deep slice synchronously
+        if (rt.should_route_query_async(qdeep)) ok = false;
+        const auto p_cached = rt.query_table_page(qdeep);
+        ok = ok && p_cached.ok && (p_cached.col_ids == ja.table_page.col_ids);
+
+        const auto deep_parity = rt.verify_native_sqlite_parity(qdeep);
+        ok = ok && deep_parity.ok && deep_parity.exact_match;
+
+        // Advancing simulation invalidates sort_cache revision -> routes async again for uncached deep slice
+        CommandRequest sim;
+        sim.type = CommandType::AdvanceSimulation;
+        sim.sim_days = 1ULL;
+        sim.expected_generation = gen1;
+        auto sub_s = rt.submit_command(sim);
+        JobResult js;
+        ok = ok && sub_s.accepted && wait_for_job(rt, sub_s.job_id, js, 30000) &&
+             js.status == JobStatus::Succeeded;
+        ok = ok && rt.should_route_query_async(qdeep);
+
+        tr.record("IT-022", "Bounded K-heap, deep nth_element, async cache & routing policy parity", ok);
+    }
+
+    // IT-023: Pause cache eviction, resume recovery, and async query generation superseding
+    {
+        DashboardRuntime rt;
+        rt.set_benchmark_db_directory(work_dir);
+        auto sw = rt.submit_command(make_world_cmd(WorldPreset::Medium));
+        JobResult jw;
+        bool ok = sw.accepted && wait_for_job(rt, sw.job_id, jw, 30000);
+
+        CommandRequest pop;
+        pop.type = CommandType::PopulateSqliteBenchmark;
+        pop.sqlite_financial_count = 100000U;
+        pop.sqlite_indexed = false;
+        pop.sqlite_wal_mode = true;
+        auto sp = rt.submit_command(pop);
+        JobResult jp;
+        ok = ok && sp.accepted && wait_for_job(rt, sp.job_id, jp, 30000);
+        const std::uint64_t gen1 = jp.summary.dataset_generation;
+
+        // Warm sort cache then trigger pause eviction
+        CommandRequest aq;
+        aq.type = CommandType::AsyncTableQuery;
+        aq.expected_generation = gen1;
+        aq.query_spec.table_kind = EntityTableKind::FinancialRecords;
+        aq.query_spec.sort_col = SortColumn::PrimaryMetric;
+        aq.query_spec.offset = 40000;
+        aq.query_spec.page_size = 50;
+        aq.query_spec.expected_generation = gen1;
+        aq.query_spec.query_token = 701ULL;
+        auto sa = rt.submit_command(aq);
+        JobResult ja;
+        ok = ok && sa.accepted && wait_for_job(rt, sa.job_id, ja, 30000) &&
+             !rt.should_route_query_async(aq.query_spec);
+
+        rt.on_app_paused();
+        ok = ok && rt.get_queue_stats().paused && rt.should_route_query_async(aq.query_spec);
+        rt.on_app_resumed();
+        ok = ok && !rt.get_queue_stats().paused;
+
+        // Supersede generation during queued async query
+        CommandRequest aq2 = aq;
+        aq2.query_spec.query_token = 702ULL;
+        auto s_replace = rt.submit_command(make_world_cmd(WorldPreset::MVP));
+        auto s_old_aq = rt.submit_command(aq2);
+        std::vector<JobResult> pair_res;
+        ok = ok && s_replace.accepted && s_old_aq.accepted &&
+             wait_for_many_jobs(rt, {s_replace.job_id, s_old_aq.job_id}, pair_res, 30000);
+        JobResult jr_old;
+        JobResult jr_new;
+        bool saw_new = false, saw_old = false;
+        for (const auto& r : pair_res)
+        {
+            if (r.job_id == s_replace.job_id) { jr_new = r; saw_new = true; }
+            if (r.job_id == s_old_aq.job_id) { jr_old = r; saw_old = true; }
+        }
+        ok = ok && saw_new && saw_old &&
+             jr_new.status == JobStatus::Succeeded &&
+             jr_old.status == JobStatus::RejectedStale;
+
+        tr.record("IT-023", "Pause cache eviction and async query superseding on world switch", ok);
+    }
+
+    // IT-024: Queue stress cancellation + clean shutdown during active SQLite ingestion
+    {
+        DashboardRuntime rt(16U, 32U);
+        rt.set_benchmark_db_directory(work_dir);
+        auto sw = rt.submit_command(make_world_cmd(WorldPreset::MVP));
+        JobResult jw;
+        bool ok = sw.accepted && wait_for_job(rt, sw.job_id, jw, 20000);
+
+        std::vector<std::uint64_t> burst_ids;
+        for (int i = 0; i < 10; ++i)
+        {
+            CommandRequest burst;
+            burst.type = CommandType::RunConcurrentWriteBurst;
+            burst.concurrent_batches = 12U;
+            burst.concurrent_batch_size = 50U;
+            burst.concurrent_sleep_ms = 2U;
+            auto sb = rt.submit_command(burst);
+            if (sb.accepted) burst_ids.push_back(sb.job_id);
+        }
+        const std::size_t cancelled_n = rt.cancel_all_jobs();
+        ok = ok && !burst_ids.empty() && cancelled_n > 0U;
+
+        const auto drain_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20000);
+        while (std::chrono::steady_clock::now() < drain_deadline)
+        {
+            (void)rt.poll_completed_jobs(64U);
+            const auto qs = rt.get_queue_stats();
+            if (!qs.worker_busy && qs.pending_count == 0U) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const auto qs_after = rt.get_queue_stats();
+        ok = ok && !qs_after.worker_busy && qs_after.pending_count == 0U && qs_after.active_job_id == 0ULL;
+
+        // Shutdown while PopulateSqliteBenchmark is running
+        DashboardRuntime rt_shut;
+        rt_shut.set_benchmark_db_directory(work_dir);
+        auto sw2 = rt_shut.submit_command(make_world_cmd(WorldPreset::Medium));
+        JobResult jw2;
+        ok = ok && sw2.accepted && wait_for_job(rt_shut, sw2.job_id, jw2, 30000);
+
+        CommandRequest pop;
+        pop.type = CommandType::PopulateSqliteBenchmark;
+        pop.sqlite_financial_count = 100000U;
+        pop.sqlite_indexed = true;
+        pop.sqlite_wal_mode = true;
+        auto sp_shut = rt_shut.submit_command(pop);
+        ok = ok && sp_shut.accepted;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        rt_shut.shutdown();
+
+        const auto after_shut = rt_shut.submit_command(make_world_cmd(WorldPreset::MVP));
+        ok = ok && !after_shut.accepted && after_shut.reject_reason == RejectReason::ShuttingDown &&
+             rt_shut.get_queue_stats().shutting_down;
+
+        tr.record("IT-024", "Worker burst cancellation and safe shutdown during SQLite write", ok);
+    }
+
+    // IT-025: 100-command lifecycle churn stability & clean destruction without leak
+    {
+        DashboardRuntime rt;
+        rt.set_benchmark_db_directory(work_dir);
+        bool ok = true;
+        for (int round = 0; round < 20 && ok; ++round)
+        {
+            auto s1 = rt.submit_command(make_world_cmd(WorldPreset::MVP));
+            JobResult j1;
+            if (!s1.accepted || !wait_for_job(rt, s1.job_id, j1, 20000) || j1.status != JobStatus::Succeeded)
+            {
+                ok = false; break;
+            }
+            CommandRequest sim;
+            sim.type = CommandType::AdvanceSimulation;
+            sim.sim_days = 3ULL;
+            auto s2 = rt.submit_command(sim);
+
+            CommandRequest bk;
+            bk.type = CommandType::RunBookingWorkload;
+            bk.booking_requests = 2000U;
+            auto s3 = rt.submit_command(bk);
+
+            CommandRequest bo;
+            bo.type = CommandType::RunBoxOfficeSettlement;
+            auto s4 = rt.submit_command(bo);
+
+            std::vector<JobResult> trio_res;
+            if (!s2.accepted || !s3.accepted || !s4.accepted ||
+                !wait_for_many_jobs(rt, {s2.job_id, s3.job_id, s4.job_id}, trio_res, 20000))
+            {
+                ok = false; break;
+            }
+            for (const auto& r : trio_res)
+            {
+                if (r.status != JobStatus::Succeeded) ok = false;
+            }
+            if (!ok) break;
+            const auto p = rt.query_table_page(TableQuerySpec{});
+            if (!p.ok) { ok = false; break; }
+
+            CommandRequest dw;
+            dw.type = CommandType::DestroyWorld;
+            auto s5 = rt.submit_command(dw);
+            JobResult j5;
+            if (!s5.accepted || !wait_for_job(rt, s5.job_id, j5, 20000) ||
+                j5.summary.has_world)
+            {
+                ok = false; break;
+            }
+        }
+        const auto qs = rt.get_queue_stats();
+        const auto snap = rt.get_summary_snapshot();
+        ok = ok && !snap.has_world && !qs.worker_busy && qs.pending_count == 0U;
+        tr.record("IT-025", "100-command create/sim/book/settle/destroy churn stability", ok);
     }
 
     std::filesystem::remove_all(work_dir, ec);

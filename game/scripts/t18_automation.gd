@@ -84,6 +84,11 @@ static func run_all(dash: Node, run_benchmarks: bool = true, stability_cycles: i
 		int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
 	])
 
+	var pause_ms: int = int(dash.get("_stage_pause_ms")) if dash.get("_stage_pause_ms") != null else 0
+	if pause_ms > 0:
+		print("[T19_STAGE_HOLD] stage=T18_Dashboard_Idle ms=%d" % pause_ms)
+		await tree.create_timer(float(pause_ms) / 1000.0).timeout
+
 	# ================================================================
 	# PART 1: AUTOMATED INTEGRATION CORRECTNESS TESTS (GD-001..GD-010)
 	# ================================================================
@@ -246,6 +251,9 @@ static func run_all(dash: Node, run_benchmarks: bool = true, stability_cycles: i
 			j_cr.get("native_compute_ms", 0.0),
 			m_world.get("rss_mib", 0.0), m_world.get("peak_rss_mib", 0.0), m_world.get("private_mib", 0.0)
 		])
+		if preset_idx < 2 and pause_ms > 0:
+			print("[T19_STAGE_HOLD] stage=%s_World ms=%d" % [pname, pause_ms])
+			await tree.create_timer(float(pause_ms) / 1000.0).timeout
 
 	# Now run full Integrated Stress Workloads + UI Frame-Time Suite on Stress (preset=2)
 	log_line(lines, "--- STRESS INTEGRATED WORKLOADS & FRAME TIMES ---")
@@ -255,6 +263,9 @@ static func run_all(dash: Node, run_benchmarks: bool = true, stability_cycles: i
 		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
 		int(Performance.get_monitor(Performance.OBJECT_COUNT))
 	])
+	if pause_ms > 0:
+		print("[T19_STAGE_HOLD] stage=Stress_World_Live ms=%d" % pause_ms)
+		await tree.create_timer(float(pause_ms) / 1000.0).timeout
 
 	# 1. Idle frame timing (120 frames)
 	dash.call("navigate_to_page", 0)
@@ -321,6 +332,67 @@ static func run_all(dash: Node, run_benchmarks: bool = true, stability_cycles: i
 			qlbl, qn.get("total_matching", 0), qn.get("backend_query_ms", 0.0),
 			qn_p2.get("backend_query_ms", 0.0), qn.get("bridge_pack_ms", 0.0),
 			qs.get("backend_query_ms", 0.0), par_ok, par_note
+		])
+
+	# 3B. T1.9 Top-N Prefix (Bounded K-Heap) + Deep Async Routing + Warm Cache Validation (1M FinancialRecords)
+	for top_n in [25, 50, 100, 250]:
+		var t_vis0 := Time.get_ticks_usec()
+		var r_async := bool(engine.call("should_route_query_async", 7, 1, false, 0, top_n, 0, 0, "", false))
+		var q_top: Dictionary = engine.call("query_table_page", 7, 1, false, 0, top_n, 0, 0, "", 400 + top_n, false, 0)
+		var vis_ms := float(Time.get_ticks_usec() - t_vis0) / 1000.0
+		log_line(lines, "[T19_TOP_N] n=%d route_async=%s back_ms=%.3f bridge_ms=%.3f visible_ms=%.3f total=%d" % [
+			top_n, str(r_async), q_top.get("backend_query_ms", 0.0),
+			q_top.get("bridge_pack_ms", 0.0), vis_ms, q_top.get("total_matching", 0)
+		])
+
+	var deep_needs_async := bool(engine.call("should_route_query_async", 7, 1, false, 500000, 50, 0, 0, "", false))
+	var deep_frames := PackedFloat64Array()
+	var d_submit_us := Time.get_ticks_usec()
+	var s_deep: Dictionary = engine.call("submit_async_table_query", 7, 1, false, 500000, 50, 0, 0, "", 9901, false, 0, 0)
+	var deep_jid := int(s_deep.get("job_id", 0))
+	var d_prev_us := Time.get_ticks_usec()
+	var j_deep: Dictionary = {}
+	while j_deep.is_empty():
+		for item in dash.call("drain_jobs_once"):
+			if int(item.get("job_id", -1)) == deep_jid:
+				j_deep = item
+		if not j_deep.is_empty():
+			break
+		await tree.process_frame
+		var d_now_us := Time.get_ticks_usec()
+		deep_frames.append(float(d_now_us - d_prev_us) / 1000.0)
+		d_prev_us = d_now_us
+	var deep_vis_ms := float(Time.get_ticks_usec() - d_submit_us) / 1000.0
+	var ft_deep := calc_stats(deep_frames)
+	var q_warm: Dictionary = engine.call("query_table_page", 7, 1, false, 500050, 50, 0, 0, "", 9902, false, 0)
+	var warm_needs_async := bool(engine.call("should_route_query_async", 7, 1, false, 500050, 50, 0, 0, "", false))
+	log_line(lines, "[T19_ASYNC_DEEP] deep_route_async=%s warm_route_async=%s status=%s queue_ms=%.3f native_ms=%.3f bridge_ms=%.3f visible_ms=%.3f warm_hit_ms=%.3f ui_fps=%.2f ui_p95=%.3f" % [
+		str(deep_needs_async), str(warm_needs_async), j_deep.get("status", ""),
+		j_deep.get("queue_wait_ms", 0.0), j_deep.get("native_compute_ms", 0.0),
+		j_deep.get("bridge_transfer_ms", 0.0), deep_vis_ms,
+		q_warm.get("backend_query_ms", 0.0), ft_deep["fps_med"], ft_deep["p95"]
+	])
+
+	# 3C. T1.9 UI Table Panel Auto-Async Dispatch & Stale Token Drop Test (Page 7 FinTx, col=2 deep offset)
+	dash.call("navigate_to_page", 7)
+	await tree.process_frame
+	var fin_tbl: Node = dash.call("get_active_table_panel")
+	if fin_tbl:
+		fin_tbl.set("auto_async_routing", true)
+		fin_tbl.set("_sort_col", 2)
+		fin_tbl.set("_sort_ascending", false)
+		fin_tbl.set("_current_offset", 500000)
+		var r1_async: Dictionary = fin_tbl.call("refresh_table")
+		fin_tbl.set("_current_offset", 500100)
+		var r2_async: Dictionary = fin_tbl.call("refresh_table")
+		var ui_wait_deadline := Time.get_ticks_msec() + 15000
+		while int(fin_tbl.get("_active_async_job_id")) != 0 and Time.get_ticks_msec() < ui_wait_deadline:
+			dash.call("drain_jobs_once")
+			await tree.process_frame
+		log_line(lines, "[T19_UI_ASYNC] r1_dispatched=%s r2_dispatched=%s total_dispatches=%d stale_drops=%d final_matching=%d active_id=%d" % [
+			str(r1_async.get("async_dispatched", false)), str(r2_async.get("async_dispatched", false)),
+			int(fin_tbl.get("async_dispatches")), int(fin_tbl.get("stale_async_drops")),
+			int(fin_tbl.get("_total_matching")), int(fin_tbl.get("_active_async_job_id"))
 		])
 
 	# 4. Concurrent WAL Read/Write + Frame Time Impact
@@ -413,6 +485,9 @@ static func run_all(dash: Node, run_benchmarks: bool = true, stability_cycles: i
 		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
 		int(Performance.get_monitor(Performance.OBJECT_COUNT))
 	])
+	if pause_ms > 0:
+		print("[T19_STAGE_HOLD] stage=Stress_Full_Active ms=%d" % pause_ms)
+		await tree.create_timer(float(pause_ms) / 1000.0).timeout
 
 	# 7. Chart rendering performance at 24, 168, 365, 3650 data points
 	dash.call("navigate_to_page", 8) # Diagnostics page (or chart benchmark)
@@ -463,6 +538,9 @@ static func run_all(dash: Node, run_benchmarks: bool = true, stability_cycles: i
 		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
 		int(Performance.get_monitor(Performance.OBJECT_COUNT))
 	])
+	if pause_ms > 0:
+		print("[T19_STAGE_HOLD] stage=Post_Stress_Destroy ms=%d" % pause_ms)
+		await tree.create_timer(float(pause_ms) / 1000.0).timeout
 
 	for cyc in range(stability_cycles):
 		var sc0: Dictionary = engine.call("submit_create_world", cyc % 3, 2026, 0)
@@ -482,4 +560,10 @@ static func run_all(dash: Node, run_benchmarks: bool = true, stability_cycles: i
 	if f:
 		f.store_string("\n".join(lines))
 		f.close()
+	if OS.get_name() == "Android":
+		var nlines := lines.size()
+		for i in range(nlines):
+			print("[T19_DUMP] %d/%d | %s" % [i + 1, nlines, lines[i]])
+			if (i + 1) % 4 == 0:
+				await tree.create_timer(0.02).timeout
 	return {"passed": int(counts["passed"]), "total": int(counts["total"]), "lines": lines}

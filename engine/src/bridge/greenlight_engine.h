@@ -115,6 +115,18 @@ namespace godot
             int64_t expected_generation = 0
         ) const;
 
+        bool should_route_query_async(
+            int table_kind,
+            int sort_col,
+            bool ascending,
+            int64_t offset,
+            int32_t page_size,
+            int64_t filter_min = 0,
+            int64_t filter_parent_id = 0,
+            const String &filter_text = String(),
+            bool prefer_sqlite = false
+        ) const;
+
         Dictionary verify_table_parity(
             int table_kind,
             int sort_col,

@@ -42,7 +42,7 @@ python -m SCons platform=android arch=arm64 target=template_debug -j8
 python -m SCons platform=android arch=arm64 target=template_release -j8
 ```
 
-This builds all 18 standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` (9 benchmarks + 9 test suites) using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`. Use `-SkipExpensiveBenchmarks` with `run_native_tests.ps1` for rapid regression + T1.6/T1.7/T1.8 verification without re-running the multi-minute T1.4/T1.5 Stress batch matrices.
+This builds all standalone ARM64 PIE executables under `builds/benchmarks/android/arm64/` (10 benchmarks + 10 test suites, including the T2 career suite `greenlight_career_tests`) using Android NDK LLVM Clang (`-std=c++20 -O2 -static-libstdc++`) and runs tests, benchmarks, bidirectional RNG/SQLite/WAL-backup verification, and memory scenarios via ADB under `/data/local/tmp/greenlight/`. Use `-SkipExpensiveBenchmarks` with `run_native_tests.ps1` for rapid regression + T1.6/T1.7/T1.8 verification without re-running the multi-minute T1.4/T1.5 Stress batch matrices.
 
 ## Run
 
@@ -105,11 +105,16 @@ cd E:\GreenLight\builds\benchmarks
 
 - Integrates all T1.2–T1.7 C++20 engines via `DashboardRuntime` (single dedicated worker thread, bounded pending queue `cap=16`, completed ring `cap=32` with `dropped_completed_count` overflow tracking, `512`-entry bounded dedup rollover, `state_revision` invalidation & SQLite static-fixture guards, immutable `shared_ptr` snapshots, and short-lived WAL reader connections) exposed through `GreenlightEngine` GDExtension (`game/native/greenlight.gdextension`), validated by **`21/21` C++ integration tests (`IT-001`–`IT-021`)** and **`10/10` Godot GUI integration tests (`GD-001`–`GD-010`)** across Windows x86_64 and Pixel 7 ARM64.
 - Benchmarks the 9-page Blue Eclipse dashboard (`game/scenes/dashboard_benchmark.tscn`): Table Architecture A (`CONVENTIONAL`) vs. B (`PAGINATED`) vs. C (`VIRTUALIZED` `VISIBLE_POOL_ROWS = 14`), 0-child `CanvasItem` downsampled charting (`benchmark_chart.gd`), search/sort parity across `500` studios..`1,000,000` financial records, concurrent WAL reads during writes, background Stress `365d` sim / `1M` booking / `200k` BO settlement, HUD throttling (`100`–`1000 ms`), Windows `--stability-mins=1` (`144` cycles), and Android `dumpsys meminfo -d` rendering memory breakdown.
-- Automated CLI flags for `Greenlight.exe`: `--auto-tests`, `--auto-bench`, `--stability-mins=N`, `--auto-quit`, and `--t0` (switches to preserved T0 `8/8` checks).
+- Automated CLI flags for `Greenlight.exe`: `--auto-tests`, `--auto-bench`, `--stability-mins=N`, `--idle-probe-ms=N`, `--low-power`, `--max-fps=N`, `--stage-pause-ms=N`, `--auto-quit`, and `--t0` (switches to preserved T0 `8/8` checks); Android Release APK keyboard shortcuts: `F7` (T0), `F8` (`--auto-bench` w/ `4.5s` stage holds), `F9` (`--auto-bench`), `F10` (`--auto-tests`).
+
+### T1.9 — Cross-Platform Financial Sort Comparison & Extended Optimization (`greenlight_financial_sort_benchmark` + `T1_9_CROSS_PLATFORM_PERFORMANCE.md`)
+
+- Evaluates `FinRec_1M_AmtDESC` (`1,000,000` `FinancialRecord` structs) across Strategies `A` (Full `24 B` sort), `B` (`partial_sort` `16 B`), `C1` (L1 Bounded K-Heap `<=512`), `C2` (`nth_element + partial_sort` deep slices), `D` (cached sorted index), `E` (`SQLite C4-Covering-9`), `F` (Candidate `idx_fin_amount_id` — rejected for `+15.98 MB` DB growth & `+41–92%` write cost), and `G` (`DashboardRuntime` `AsyncTableQuery`).
+- Extends `greenlight_integration_tests` with `IT-022`–`IT-025` (`25/25`, `187/187` native tests per platform), automatic async query routing (`should_route_query_async`), zero-copy `shared_ptr` snapshots, Android full-stage `dumpsys meminfo -d` profiling, renderer (`gl_compatibility` vs `mobile`/`forward_plus` vs `viewport`) & idle-power (`low_processor_usage_mode`) comparisons, official template ELF analysis, and 30-minute Windows & Pixel 7 mixed-workload stability soaks (`--stability-mins=30`).
 
 ## Limitations
 
 - Synthetic workloads, provisional booking/box-office parameters, synthetic denominations (`SYN_USD`..`SYN_GBP`), and benchmark basis-point allocations only; does not represent final CineBook/distribution contracts, ticket taxes, refunds, word-of-mouth propagation, full 500-studio 10-year scale, or complete career save/load persistence.
 - Process-termination crash recovery (`TerminateProcess` / `SIGKILL`) verifies SQLite atomic transaction rollback/recovery on abnormal app exit, not OS kernel crash or physical power-loss storage-cache durability.
-- Integrated Godot T1.8 dashboard execution verified on Windows Debug/Release and Pixel 7 Debug/Release; extended multi-hour Android soak, thermal throttling, custom stripped export templates, and cross-platform comparative reporting remain T1.9 / T1.10 scope.
+- Integrated Godot T1.9 comparisons verified on Windows 11 (`i5-11400F` / GTX 1650) and one physical flagship Android device (`Google Pixel 7`); low-end/mid-range Android 4 GB hardware remains unverified until T5 device testing, and bare Godot `4.7.2` + Mali-G710 keeps Android idle PSS (`269.29–295.36 MiB`) above the preliminary `200 MiB` budget.
 - Total RSS / Working Set / Private memory / Android PSS are OS-measured process metrics and remain distinct from estimated raw entity / allocated vector capacity bytes and on-disk `.db` / `-wal` / `-journal` file sizes.

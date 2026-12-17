@@ -1,0 +1,88 @@
+#ifndef GREENLIGHT_PERSISTENCE_CAREER_CAREER_QUERIES_H
+#define GREENLIGHT_PERSISTENCE_CAREER_CAREER_QUERIES_H
+
+#include "../sqlite/sqlite_connection.h"
+
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace greenlight::persistence::career
+{
+    /**
+     * Public read models for the presentation layer. Queries run on a separate
+     * read-only connection and only ever select information the player is
+     * allowed to see: hidden talent attributes, hidden quality scores and other
+     * companies' finances are never part of a result.
+     */
+
+    struct QueryValue
+    {
+        enum class Kind : std::uint8_t { Null = 0, Int = 1, Text = 2 };
+        Kind kind = Kind::Null;
+        std::int64_t i = 0;
+        std::string s;
+    };
+
+    using QueryRow = std::vector<std::pair<std::string, QueryValue>>;
+
+    struct PageRequest
+    {
+        std::string kind;           // markets, companies, people, movies, inbox, events, market_history, filmography, accounts
+        std::int64_t offset = 0;
+        std::int32_t limit = 50;    // 1..500
+        std::string sort;           // whitelisted per kind; empty = default
+        bool ascending = true;
+        std::int64_t market_id = 0; // 0 = any
+        std::string role;           // companies: studio/distributor/exhibitor/ott; people: actor/director/writer
+        std::string text;           // name/title contains (case-insensitive ASCII)
+        std::int64_t entity_id = 0; // market_history: market; filmography: person; movies: studio
+    };
+
+    struct QueryPage
+    {
+        bool ok = false;
+        std::string error;
+        std::int64_t total = 0;
+        std::int64_t offset = 0;
+        std::vector<QueryRow> rows;
+    };
+
+    QueryPage query_page(sqlite::SqliteConnection& reader, const PageRequest& request);
+
+    struct CareerSummary
+    {
+        std::string uuid;
+        std::string studio_name;
+        std::string founder_name;
+        std::int64_t start_minute = 0;
+        std::int64_t current_minute = 0;
+        std::int64_t revision = 0;
+        std::int64_t player_company_id = 0;
+        std::int64_t home_market_id = 0;
+        std::string home_market_name;
+        std::string currency_code;
+        std::string currency_symbol;
+        std::int64_t minor_scale = 2;
+        std::int64_t cash_minor = 0;
+        std::int64_t unread_inbox = 0;
+        std::int64_t pending_decisions = 0;
+        std::int64_t blocking_decisions = 0;
+        std::int64_t next_event_minute = -1;
+        std::string next_event_kind;
+        std::int64_t markets = 0;
+        std::int64_t companies = 0;
+        std::int64_t people = 0;
+        std::int64_t movies = 0;
+        std::string world_preset;
+        std::int64_t seed = 0;
+    };
+
+    bool read_career_summary(sqlite::SqliteConnection& reader, CareerSummary& out, std::string* error_message);
+
+    /** Balance of the player's cash account: posted debits minus credits. */
+    bool read_company_cash(sqlite::SqliteConnection& reader, std::int64_t company_id, std::int64_t& out_minor, std::string* error_message);
+}
+
+#endif

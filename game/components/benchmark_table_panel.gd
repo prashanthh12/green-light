@@ -22,6 +22,11 @@ var _selected_entity_id: int = -1
 var _query_token: int = 1
 var _loading: bool = false
 var _use_sqlite: bool = false
+var auto_async_routing: bool = true
+var async_dispatches: int = 0
+var stale_async_drops: int = 0
+var _active_async_job_id: int = 0
+var _async_submit_usec: int = 0
 
 # Reusable metrics for Section 9 & 10
 var last_backend_query_ms: float = 0.0
@@ -83,6 +88,7 @@ func configure(native_engine: Object, table_kind: int, col_titles: PackedStringA
 	_engine = native_engine
 	_table_kind = table_kind
 	_columns = col_titles
+	_active_async_job_id = 0
 	for i in range(mini(5, _header_buttons.size())):
 		_header_buttons[i].text = _columns[i] if i < _columns.size() else ("Col %d" % i)
 	if _chk_sqlite:
@@ -120,6 +126,8 @@ func get_metrics() -> Dictionary:
 		"ui_apply_ms": last_ui_apply_ms,
 		"total_response_ms": last_total_response_ms,
 		"used_sqlite": _last_page_data.get("used_sqlite", false),
+		"async_dispatches": async_dispatches,
+		"stale_async_drops": stale_async_drops,
 	}
 
 func set_architecture_mode(mode: int) -> void:
@@ -422,6 +430,30 @@ func refresh_table() -> Dictionary:
 	if _arch_mode == TableArchitectureMode.CONVENTIONAL:
 		fetch_size = mini(fetch_size, CONVENTIONAL_CAP)
 
+	if auto_async_routing and _engine.has_method("should_route_query_async"):
+		var use_async: bool = bool(_engine.call(
+			"should_route_query_async",
+			_table_kind, _sort_col, _sort_ascending,
+			_current_offset, fetch_size, fmin, 0, ftxt, _use_sqlite
+		))
+		if use_async and _engine.has_method("submit_async_table_query"):
+			var sub: Dictionary = _engine.call(
+				"submit_async_table_query",
+				_table_kind, _sort_col, _sort_ascending,
+				_current_offset, fetch_size, fmin, 0, ftxt, req_token, _use_sqlite, 0, 0
+			)
+			if bool(sub.get("accepted", false)):
+				async_dispatches += 1
+				_active_async_job_id = int(sub.get("job_id", 0))
+				_async_submit_usec = t_total0
+				if _lbl_meta:
+					_lbl_meta.text = "Status: Loading async query #%d (token=%d)..." % [_active_async_job_id, req_token]
+				return {
+					"async_dispatched": true,
+					"job_id": _active_async_job_id,
+					"query_token": req_token,
+				}
+
 	var res: Dictionary = _engine.call(
 		"query_table_page",
 		_table_kind, _sort_col, _sort_ascending,
@@ -444,6 +476,30 @@ func refresh_table() -> Dictionary:
 	var metrics := get_metrics()
 	table_queried.emit(metrics)
 	return metrics
+
+func handle_async_query_result(job: Dictionary) -> bool:
+	if not bool(job.get("has_table_page", false)):
+		return false
+	var res: Dictionary = job.get("table_page", {})
+	var res_kind := int(res.get("table_kind", -1))
+	var res_token := int(res.get("query_token", job.get("query_token", -1)))
+	if res_kind != _table_kind or res_token != _query_token:
+		stale_async_drops += 1
+		return false
+	_loading = false
+	_active_async_job_id = 0
+	last_backend_query_ms = float(res.get("backend_query_ms", 0.0))
+	last_bridge_pack_ms = float(res.get("bridge_pack_ms", job.get("bridge_transfer_ms", 0.0)))
+	var t_ui0 := Time.get_ticks_usec()
+	_apply_page_result(res)
+	last_ui_apply_ms = float(Time.get_ticks_usec() - t_ui0) / 1000.0
+	last_total_response_ms = float(Time.get_ticks_usec() - _async_submit_usec) / 1000.0 if _async_submit_usec > 0 else float(job.get("total_ms", 0.0))
+	var metrics := get_metrics()
+	metrics["async_delivery"] = true
+	metrics["queue_wait_ms"] = float(job.get("queue_wait_ms", 0.0))
+	metrics["native_compute_ms"] = float(job.get("native_compute_ms", 0.0))
+	table_queried.emit(metrics)
+	return true
 
 func _apply_page_result(res: Dictionary) -> void:
 	_last_page_data = res

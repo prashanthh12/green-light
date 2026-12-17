@@ -1,0 +1,83 @@
+#ifndef GREENLIGHT_CAREER_BRIDGE_H
+#define GREENLIGHT_CAREER_BRIDGE_H
+
+#include "../application/career/career_runtime.h"
+
+#include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/array.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/string.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace godot
+{
+    /**
+     * T2 career bridge (TDD §18): the only surface Godot uses for careers.
+     *
+     * Every mutation is an asynchronous job executed by the native
+     * CareerRuntime worker (single SQLite writer). GDScript submits jobs,
+     * polls results each frame, renders immutable snapshots and reads
+     * paginated, whitelisted read models. No SQL, no hidden attributes and no
+     * file paths outside the careers directory cross this boundary.
+     */
+    class GreenlightCareer : public RefCounted
+    {
+        GDCLASS(GreenlightCareer, RefCounted)
+
+    protected:
+        static void _bind_methods();
+
+    public:
+        GreenlightCareer();
+        ~GreenlightCareer() override;
+
+        // Lifecycle
+        bool set_careers_dir(const String &dir_path);
+        String get_careers_dir() const;
+        void shutdown();
+
+        // Career library and setup (synchronous, read-only)
+        Array list_careers() const;
+        Array get_home_market_choices(int32_t start_year) const;
+        Dictionary get_setup_limits() const;
+        Dictionary validate_setup(const Dictionary &setup) const;
+
+        // Asynchronous jobs: each returns a job id, or 0 when not accepted.
+        int64_t submit_create_career(const Dictionary &setup);
+        int64_t submit_open_career(const String &uuid);
+        int64_t submit_close_career();
+        int64_t submit_advance(const String &command_id, int64_t target_minute, bool stop_on_inbox = false,
+                               int64_t expected_revision = -1);
+        int64_t submit_resolve_decision(const String &command_id, int64_t decision_id, const String &option_key,
+                                        int64_t expected_revision = -1);
+        int64_t submit_mark_inbox_read(const String &command_id, int64_t inbox_item_id);
+        int64_t submit_export(const String &destination_path);
+        int64_t submit_import(const String &source_path, bool replace_existing = false);
+        void request_cancel();
+        Array poll_completed_jobs(int32_t max_count = 16);
+
+        // Read side
+        Dictionary get_snapshot() const;
+        Dictionary query_page(const Dictionary &request);
+
+        // Helpers
+        String new_command_id(const String &prefix);
+        Dictionary describe_minute(int64_t minute) const;
+        int64_t add_days(int64_t minute, int64_t days) const;
+        int64_t add_months(int64_t minute, int32_t months) const;
+        int64_t start_of_next_month(int64_t minute) const;
+        String format_money(int64_t amount_minor, int32_t minor_scale, const String &symbol) const;
+
+    private:
+        int64_t submit(greenlight::application::career::CareerJob job);
+
+        std::unique_ptr<greenlight::application::career::CareerRuntime> runtime_;
+        String careers_dir_;
+        uint64_t command_counter_ = 0ULL;
+    };
+}
+
+#endif
