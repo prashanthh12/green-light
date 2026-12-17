@@ -2,6 +2,7 @@ extends Control
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const EXPORTS_DIR := "user://exports"
+const UiSettings = preload("res://scripts/career/ui_settings.gd")
 
 var app = null
 var _continue_btn: Button
@@ -10,6 +11,8 @@ var _status: Label
 var _import_dialog: FileDialog
 var _replace_dialog: ConfirmationDialog
 var _pending_import: String = ""
+var _settings_dialog: AcceptDialog
+var size_option: OptionButton
 
 
 func setup(p_app) -> void:
@@ -40,6 +43,8 @@ func setup(p_app) -> void:
 	_button(box, "New Career", func() -> void: app.show_new_career())
 	_button(box, "Load Career", func() -> void: app.show_load())
 	_button(box, "Import Save…", _on_import)
+	var settings := _button(box, "Settings…", _open_settings)
+	settings.disabled = false
 	box.add_child(HSeparator.new())
 	_button(box, "Engine Benchmarks (T1)", func() -> void: app.open_benchmarks())
 	_button(box, "Exit", func() -> void: app.quit_app())
@@ -48,14 +53,47 @@ func setup(p_app) -> void:
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(_status)
 
-	var foot := CareerTheme.muted("Milestone T2 · world rules, presets and currencies are provisional", 12)
+	var foot := CareerTheme.muted("Technical prototype (T5) · rules and settlement terms are provisional", 12)
 	foot.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	foot.offset_top = -30
 	foot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(foot)
 
 	_build_import_dialogs()
+	_build_settings_dialog()
 	_refresh_continue()
+
+
+func _build_settings_dialog() -> void:
+	_settings_dialog = AcceptDialog.new()
+	_settings_dialog.title = "Settings"
+	_settings_dialog.ok_button_text = "Done"
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	v.custom_minimum_size = Vector2(420, 0)
+	_settings_dialog.add_child(v)
+	v.add_child(CareerTheme.heading("Interface size", 18))
+	size_option = OptionButton.new()
+	size_option.custom_minimum_size = Vector2(0, 44)
+	for i in UiSettings.SIZES.size():
+		size_option.add_item(String(UiSettings.SIZES[i][0]), i)
+	size_option.select(UiSettings.size_index(get_tree().root.content_scale_factor if is_inside_tree() else UiSettings.load_scale()))
+	size_option.item_selected.connect(set_interface_size)
+	v.add_child(size_option)
+	v.add_child(CareerTheme.muted("Scales text and buttons on every screen. Larger sizes suit phones and tablets; long pages scroll. Saved on this device only.", 13))
+	add_child(_settings_dialog)
+
+
+func _open_settings() -> void:
+	size_option.select(UiSettings.size_index(get_tree().root.content_scale_factor))
+	_settings_dialog.popup_centered()
+
+
+func set_interface_size(index: int) -> void:
+	var value := float(UiSettings.SIZES[clampi(index, 0, UiSettings.SIZES.size() - 1)][1])
+	UiSettings.apply_scale(get_tree(), value)
+	if not UiSettings.save_scale(value):
+		app.toast("Could not save the setting.", CareerTheme.AMBER_WARN)
 
 
 func _button(parent: Control, text: String, cb: Callable) -> Button:

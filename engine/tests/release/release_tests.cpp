@@ -1129,6 +1129,12 @@ namespace
         return nullptr;
     }
 
+    std::string text_of(const pc::QueryRow& row, const std::string& name)
+    {
+        const pc::QueryValue* v = field(row, name);
+        return v != nullptr && v->kind == pc::QueryValue::Kind::Text ? v->s : std::string();
+    }
+
     bool rl014_read_models(std::string& why)
     {
         ac::CareerService svc(fresh_dir("rl014"));
@@ -1309,6 +1315,62 @@ namespace
         }
         CHECK(page.ok && found, "film library shows the release's public figures: " + page.error);
 
+        // Movie and talent profiles: public facts only, consistent with the record.
+        auto profile = [&](const std::string& kind, std::int64_t entity) {
+            pc::PageRequest req;
+            req.kind = kind;
+            req.entity_id = entity;
+            req.limit = 100;
+            pc::QueryPage p = pc::query_page(c, req);
+            for (const pc::QueryRow& row : p.rows)
+            {
+                for (const auto& [k, v] : row)
+                {
+                    for (const char* bad : {"quality", "overall", "wom", "satisfaction", "hidden", "craft", "receipts", "costs", "verdict"})
+                    {
+                        if (k.find(bad) != std::string::npos) p.error = kind + " exposes " + k;
+                    }
+                }
+            }
+            return p;
+        };
+        const pc::QueryPage mp = profile("movie_profile", movie);
+        CHECK(mp.ok && mp.error.empty() && mp.rows.size() == 1U, "movie profile: " + mp.error);
+        CHECK(text_of(mp.rows[0], "origin") == "release" && field(mp.rows[0], "is_mine")->i == 1, "profile marks a simulated release of the player");
+        CHECK(field(mp.rows[0], "audience_score")->i == score && field(mp.rows[0], "result_markets")->i == 1 &&
+                  text_of(mp.rows[0], "run_status") == "completed",
+              "profile carries the public result");
+        const pc::QueryPage credits = profile("movie_credits", movie);
+        CHECK(credits.ok && credits.error.empty() &&
+                  static_cast<std::int64_t>(credits.rows.size()) == scalar(c, "SELECT count(*) FROM movie_credit WHERE movie_id=" + n(movie) + ";"),
+              "credits listed: " + credits.error);
+        CHECK(text_of(credits.rows[0], "role_kind") == "director", "director billed first");
+        const pc::QueryPage mm = profile("movie_markets", movie);
+        CHECK(mm.ok && mm.error.empty() && mm.rows.size() == 1U &&
+                  field(mm.rows[0], "admissions_total")->i == scalar(c, "SELECT admissions FROM film_result WHERE run_id=" + n(run) + ";"),
+              "box office by market: " + mm.error);
+        const pc::QueryPage pp = profile("person_profile", lead);
+        CHECK(pp.ok && pp.error.empty() && pp.rows.size() == 1U, "person profile: " + pp.error);
+        CHECK(field(pp.rows[0], "released_films")->i == credits_after && field(pp.rows[0], "popularity")->i == pop_after,
+              "person profile counts released films and current popularity");
+        const pc::QueryPage pop = profile("person_popularity", lead);
+        bool home_row = false;
+        for (const pc::QueryRow& row : pop.rows)
+        {
+            if (field(row, "market_id")->i == home)
+            {
+                home_row = field(row, "rating")->i == pop_after && field(row, "change")->i == pop_after - pop_before;
+            }
+        }
+        CHECK(pop.ok && pop.error.empty() && home_row, "popularity by market shows the latest change: " + pop.error);
+        const std::int64_t old_movie = scalar(c, "SELECT movie_id FROM historical_release ORDER BY movie_id LIMIT 1;");
+        const pc::QueryPage hist = profile("movie_profile", old_movie);
+        CHECK(hist.ok && hist.rows.size() == 1U && text_of(hist.rows[0], "origin") == "history" &&
+                  field(hist.rows[0], "run_id")->kind == pc::QueryValue::Kind::Null,
+              "generated history has a profile without a run");
+        CHECK(profile("movie_markets", old_movie).rows.empty(), "generated history has no market breakdown");
+        CHECK(!profile("movie_profile", 0).ok && !profile("person_profile", 0).ok, "profiles require an id");
+
         // Idempotent: re-applying the outcome changes nothing.
         ac::ReleaseOutcome again;
         std::string e;
@@ -1320,6 +1382,57 @@ namespace
         std::printf("       %s, score %lld: reputation %lld -> %lld, lead popularity %lld -> %lld\n", verdict.c_str(), (long long)score,
                     (long long)rep_before, (long long)rep_after, (long long)pop_before, (long long)pop_after);
         REQUIRE(check_release_invariants(c, why));
+        return true;
+    }
+
+    bool rl018_seeds_and_worlds(std::string& why)
+    {
+        // Different seeds, world sizes, capital tiers and home markets: every world keeps releasing,
+        // judging and reconciling films for two years, and no two seeds produce the same world.
+        struct Config
+        {
+            dc::WorldSize size;
+            dc::CapitalTier capital;
+            std::uint32_t seed;
+            const char* home;
+        };
+        const Config configs[] = {
+            {dc::WorldSize::Tiny, dc::CapitalTier::Indie, 7U, "NVT"},
+            {dc::WorldSize::Mvp, dc::CapitalTier::Major, 99U, "TNK"},
+            {dc::WorldSize::Mvp, dc::CapitalTier::Established, 31337U, "VRD"},
+        };
+        std::vector<std::uint64_t> prints;
+        std::int64_t completed_all = 0;
+        int index = 0;
+        for (const Config& cfg : configs)
+        {
+            ac::CareerService svc(fresh_dir("rl018_" + n(index++)));
+            dc::CareerSetup s = setup(cfg.size, cfg.capital, cfg.seed);
+            s.home_market_code = cfg.home;
+            REQUIRE(create(svc, s, why));
+            SqliteConnection& c = svc.writer();
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int month = 0; month < 24; ++month) REQUIRE(advance_days(svc, 30, why));
+            const double ms = elapsed_ms(t0);
+            REQUIRE(check_release_invariants(c, why));
+            const std::int64_t completed = scalar(c, "SELECT count(*) FROM release_run WHERE status='completed';");
+            const std::int64_t results = scalar(c, "SELECT count(*) FROM film_result;");
+            const std::int64_t rep_rows = scalar(c, "SELECT count(*) FROM reputation_history;");
+            const std::int64_t runs = scalar(c, "SELECT count(*) FROM release_run;");
+            CHECK(results == completed && rep_rows == completed, "seed " + n(cfg.seed) + ": every completed run judged once (" + n(completed) + "/" +
+                                                                      n(results) + "/" + n(rep_rows) + ")");
+            CHECK(runs > 0, "seed " + n(cfg.seed) + ": NPC studios planned releases");
+            CHECK(scalar(c, "SELECT count(*) FROM company WHERE reputation<0 OR reputation>10000;") == 0, "reputation in range");
+            CHECK(scalar(c, "SELECT count(*) FROM person_popularity WHERE rating<0 OR rating>10000;") == 0, "popularity in range");
+            completed_all += completed;
+            const std::uint64_t fp = fingerprint_of(svc);
+            CHECK(fp != 0ULL, "fingerprint");
+            for (std::uint64_t other : prints) CHECK(other != fp, "different seeds give different worlds");
+            prints.push_back(fp);
+            std::printf("       seed %-5u %-4s %s: %lld runs, %lld completed, 24 months in %.0f ms\n", cfg.seed, cfg.home,
+                        cfg.size == dc::WorldSize::Tiny ? "tiny" : "mvp ", (long long)runs, (long long)completed, ms);
+        }
+        CHECK(completed_all >= 10, "films complete their runs across the seeds: " + n(completed_all));
         return true;
     }
 
@@ -1397,6 +1510,7 @@ namespace
         {"RL-014", "box office read models: public figures only, never hidden quality", rl014_read_models},
         {"RL-015", "a finished run updates the public record, reputation and talent popularity", rl015_outcomes},
         {"RL-017", "NPC studios release films for two years: outcomes and reconciliation", rl017_npc_two_years},
+        {"RL-018", "different seeds, world sizes and home markets stay consistent for two years", rl018_seeds_and_worlds},
     };
 }
 

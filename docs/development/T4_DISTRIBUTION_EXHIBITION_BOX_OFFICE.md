@@ -156,3 +156,5 @@ powershell -File tools/android/run_native_tests.ps1
 ## 8. T5 follow-on (same branch)
 
 Completed runs now feed the world (ADR 0009, migration 006): an immutable public `film_result`, studio reputation (`reputation_history`) and talent popularity move by verdict, audience score and reach; track records, fees, NPC casting, the Film Library and filmographies read the combined `public_release` view. RL-015 covers the rule; the invariant checker requires a result and a reputation change for every completed run and forbids a poorly received flop from raising reputation. The Home page became a studio dashboard with reputation and actionable next steps (GD-T5-001–005).
+
+T5 continues in `docs/development/T5_FIRST_PLAYABLE_CAREER.md` (profiles, interface size, RL-018 seeds, smoke 35/35).

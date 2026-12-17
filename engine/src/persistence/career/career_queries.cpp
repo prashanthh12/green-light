@@ -570,7 +570,7 @@ namespace greenlight::persistence::career
                 const std::string window = "s.run_id=rm.run_id AND s.market_id=rm.market_id AND s.recognized_at IS NOT NULL AND s.day BETWEEN " + from_day +
                                            " AND " + to_day;
                 q.select =
-                    "rm.run_id,r.project_id,mv.title,co.name AS producer_name,(" + own_run + ") AS is_mine,d.name AS distributor_name,rm.market_id,"
+                    "rm.run_id,r.project_id,r.movie_id,mv.title,co.name AS producer_name,(" + own_run + ") AS is_mine,d.name AS distributor_name,rm.market_id,"
                     "(SELECT x.currency_code FROM market x WHERE x.id=rm.market_id) AS currency_code,"
                     "r.release_at," + from_day + " AS week_from," + to_day + " AS week_until,(" + to_day + "-r.release_at)/1440+1 AS days_in_release,"
                     "(SELECT COALESCE(sum(s.gross_minor),0) FROM show_day s WHERE " + window + ") AS week_gross_minor,"
@@ -655,7 +655,7 @@ namespace greenlight::persistence::career
             if (r.kind == "release_calendar")
             {
                 q.select =
-                    "rm.run_id,r.project_id,r.release_at,r.booking_opens_at,mv.title,g.name AS genre_name,co.name AS studio_name,(" + own_run + ") AS is_mine,"
+                    "rm.run_id,r.project_id,r.movie_id,r.release_at,r.booking_opens_at,mv.title,g.name AS genre_name,co.name AS studio_name,(" + own_run + ") AS is_mine,"
                     "rm.market_id,mk.code AS market_code,mk.name AS market_name,rm.status,d.name AS distributor_name";
                 q.from = "release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie mv ON mv.id=r.movie_id JOIN genre g ON g.code=mv.genre_code "
                          "JOIN company co ON co.id=r.producer_id JOIN market mk ON mk.id=rm.market_id JOIN distribution_contract k ON k.id=rm.contract_id "
@@ -682,6 +682,110 @@ namespace greenlight::persistence::career
                 q.default_sort = "at";
                 q.default_ascending = false;
                 q.tiebreak = "h.id DESC";
+                return true;
+            }
+            // ---------------------------------------------------------------- T5 profiles (public facts only)
+            if (r.kind == "movie_profile")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "movie_profile requires entity_id (movie).");
+                const std::string latest_run =
+                    "(SELECT r2.id FROM release_run r2 WHERE r2.movie_id=mv.id AND r2.status<>'cancelled' ORDER BY r2.id DESC LIMIT 1)";
+                q.select =
+                    "mv.id,mv.title,mv.genre_code AS genre,g.name AS genre_name,l.name AS language_name,mv.runtime_minutes,"
+                    "co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,pr.stage,"
+                    "hr.origin,mk.code AS market_code,mk.name AS market_name,hr.released_at,hr.gross_minor,hr.currency_code,"
+                    "hr.admissions,hr.audience_score,f.markets AS result_markets,f.total_admissions,f.completed_at," +
+                    latest_run + " AS run_id,(SELECT r3.status FROM release_run r3 WHERE r3.id=" + latest_run + ") AS run_status,"
+                    "(SELECT r3.release_at FROM release_run r3 WHERE r3.id=" + latest_run + ") AS release_at";
+                q.from =
+                    "movie mv JOIN project pr ON pr.id=mv.project_id JOIN company co ON co.id=pr.lead_company_id "
+                    "JOIN genre g ON g.code=mv.genre_code JOIN language l ON l.code=mv.language_code "
+                    "LEFT JOIN public_release hr ON hr.movie_id=mv.id LEFT JOIN market mk ON mk.id=hr.market_id "
+                    "LEFT JOIN film_result f ON f.movie_id=mv.id";
+                add_int_filter(q, "mv.id=?", r.entity_id);
+                q.sorts = {{"id", "mv.id"}};
+                q.default_sort = "id";
+                q.tiebreak = "mv.id";
+                return true;
+            }
+            if (r.kind == "movie_credits")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "movie_credits requires entity_id (movie).");
+                std::int64_t home = 0;
+                if (!player_home_market(conn, home)) return fail(error_message, conn.last_error());
+                q.select =
+                    "mc.id,mc.person_id,p.name,mc.role_kind,mc.billing_order,mk.code AS market_code,"
+                    "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + std::to_string(home) +
+                    " ORDER BY pp.at_minute DESC LIMIT 1) AS popularity";
+                q.from = "movie_credit mc JOIN person p ON p.id=mc.person_id JOIN market mk ON mk.id=p.home_market_id";
+                add_int_filter(q, "mc.movie_id=?", r.entity_id);
+                q.sorts = {{"billing", "CASE mc.role_kind WHEN 'director' THEN 0 WHEN 'lead_actor' THEN 1 WHEN 'writer' THEN 2 ELSE 3 END,mc.billing_order"}};
+                q.default_sort = "billing";
+                q.tiebreak = "mc.id";
+                return true;
+            }
+            if (r.kind == "movie_markets")
+            {
+                // Box office by market is public; terms and receipts stay on the Box Office page for own runs.
+                if (r.entity_id <= 0) return fail(error_message, "movie_markets requires entity_id (movie).");
+                q.select =
+                    "rm.run_id,rm.market_id,mk.code AS market_code,mk.name AS market_name,mk.currency_code,d.name AS distributor_name,"
+                    "rm.status,r.release_at,rm.ended_at,rm.admissions_total,rm.gross_total_minor,"
+                    "CASE WHEN rm.wom IS NULL THEN NULL ELSE rm.wom/100 END AS audience_score";
+                q.from = "release_market rm JOIN release_run r ON r.id=rm.run_id JOIN market mk ON mk.id=rm.market_id "
+                         "JOIN distribution_contract k ON k.id=rm.contract_id JOIN company d ON d.id=k.distributor_id";
+                add_int_filter(q, "r.movie_id=?", r.entity_id);
+                q.where.push_back("rm.status<>'cancelled'");
+                q.sorts = {{"admissions", "rm.admissions_total"}, {"market", "mk.id"}};
+                q.default_sort = "admissions";
+                q.default_ascending = false;
+                q.tiebreak = "rm.market_id";
+                return true;
+            }
+            if (r.kind == "person_profile")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "person_profile requires entity_id (person).");
+                std::int64_t home = 0;
+                if (!player_home_market(conn, home)) return fail(error_message, conn.last_error());
+                const std::string films =
+                    "FROM movie_credit mc JOIN public_release hr ON hr.movie_id=mc.movie_id WHERE mc.person_id=p.id";
+                q.select =
+                    "p.id,p.name,p.status,p.born_at,p.debut_at,mk.id AS market_id,mk.code AS market_code,mk.name AS market_name,"
+                    "(SELECT pf.profession FROM person_profession pf WHERE pf.person_id=p.id AND pf.is_primary=1) AS primary_profession,"
+                    "(SELECT group_concat(pf.profession, ',' ORDER BY pf.is_primary DESC, pf.profession) FROM person_profession pf WHERE pf.person_id=p.id) AS professions,"
+                    "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + std::to_string(home) +
+                    " ORDER BY pp.at_minute DESC LIMIT 1) AS popularity,"
+                    "(SELECT count(*) FROM movie_credit mc WHERE mc.person_id=p.id) AS credits,"
+                    "(SELECT count(DISTINCT mc.movie_id) " + films + ") AS released_films,"
+                    "(SELECT CAST(round(avg(hr.audience_score)) AS INTEGER) " + films + ") AS avg_score,"
+                    "(SELECT max(hr.audience_score) " + films + ") AS best_score,"
+                    "(SELECT max(hr.released_at) " + films + ") AS last_release_at,"
+                    "(SELECT count(*) FROM talent_contract tc WHERE tc.person_id=p.id AND tc.status='active') AS active_contracts";
+                q.from = "person p JOIN market mk ON mk.id=p.home_market_id";
+                add_int_filter(q, "p.id=?", r.entity_id);
+                q.sorts = {{"id", "p.id"}};
+                q.default_sort = "id";
+                q.tiebreak = "p.id";
+                return true;
+            }
+            if (r.kind == "person_popularity")
+            {
+                // Latest rating in each market with the change from the snapshot before it.
+                if (r.entity_id <= 0) return fail(error_message, "person_popularity requires entity_id (person).");
+                const std::string latest =
+                    "(SELECT max(x.at_minute) FROM person_popularity x WHERE x.person_id=pp.person_id AND x.market_id=pp.market_id)";
+                q.select =
+                    "pp.market_id,mk.code AS market_code,mk.name AS market_name,pp.rating,pp.at_minute AS changed_at,"
+                    "pp.rating-COALESCE((SELECT y.rating FROM person_popularity y WHERE y.person_id=pp.person_id AND y.market_id=pp.market_id "
+                    "AND y.at_minute<pp.at_minute ORDER BY y.at_minute DESC LIMIT 1),pp.rating) AS change,"
+                    "(SELECT count(*) FROM person_popularity z WHERE z.person_id=pp.person_id AND z.market_id=pp.market_id) AS snapshots";
+                q.from = "person_popularity pp JOIN market mk ON mk.id=pp.market_id";
+                add_int_filter(q, "pp.person_id=?", r.entity_id);
+                q.where.push_back("pp.at_minute=" + latest);
+                q.sorts = {{"rating", "pp.rating"}, {"market", "mk.id"}};
+                q.default_sort = "rating";
+                q.default_ascending = false;
+                q.tiebreak = "pp.market_id";
                 return true;
             }
             return fail(error_message, "Unknown query kind: " + r.kind);

@@ -20,6 +20,7 @@ var client = null
 var app = null
 
 var _market_id: int = 0
+var _market_opt: OptionButton
 var _tabs: TabContainer
 var _chart_table = null
 var _chart_note: Label
@@ -61,6 +62,7 @@ func _build() -> void:
 		_market_id = int(markets.get_item_metadata(i))
 		_apply_market())
 	head.add_child(markets)
+	_market_opt = markets
 
 	_tabs = TabContainer.new()
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -84,6 +86,7 @@ func _build() -> void:
 		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
 	], "week_gross", false, 25)
 	_chart_table.page_loaded.connect(func(_t: int) -> void: _update_chart_note())
+	_chart_table.row_activated.connect(func(r: Dictionary) -> void: hq.show_movie(int(r.get("movie_id", 0))))
 
 	# The player's releases, with a detail pane (markets, CineBook, daily grosses, settlements).
 	var mine := HSplitContainer.new()
@@ -123,6 +126,8 @@ func _build() -> void:
 		{"key": "distributor_name", "title": "Distributor", "width": 150},
 		{"key": "status", "title": "Status", "width": 110, "labels": RUN_LABELS},
 	], "release", true, 50)
+	_calendar_table.row_activated.connect(func(r: Dictionary) -> void: hq.show_movie(int(r.get("movie_id", 0))))
+	cal.add_child(CareerTheme.muted("Double-click a film for its profile.", 12))
 
 	var cinemas := VBoxContainer.new()
 	cinemas.name = TABS[3]
@@ -168,6 +173,20 @@ func select_run(run_id: int) -> void:
 	_selected_run = run_id
 	show_tab("Your Releases")
 	_render_run()
+
+
+# Shows the chart, calendar and cinemas for one market, keeping the selector in step.
+func select_market(market_id: int) -> void:
+	for i in _market_opt.item_count:
+		if int(_market_opt.get_item_metadata(i)) == market_id:
+			_market_opt.select(i)
+			_market_id = market_id
+			_apply_market()
+			return
+
+
+func market_id() -> int:
+	return _market_id
 
 
 func _apply_market() -> void:

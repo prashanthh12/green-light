@@ -58,6 +58,16 @@ static func build_theme() -> Theme:
 	th.set_color("font_color", "ProgressBar", BG_BASE)
 	th.set_stylebox("panel", "AcceptDialog", make_box(BG_PANEL, BORDER_SOFT, 1, 6, 14, 12))
 	th.set_stylebox("panel", "PopupPanel", make_box(BG_PANEL, BORDER_SOFT, 1, 6, 10, 10))
+	# Tabs (Box Office): palette only, selected tab joins the panel below it.
+	th.set_stylebox("panel", "TabContainer", make_box(BG_PANEL, BG_ACCENT, 1, 4, 8, 8))
+	th.set_stylebox("tabbar_background", "TabContainer", make_box(Color(0, 0, 0, 0)))
+	th.set_stylebox("tab_selected", "TabContainer", make_box(BG_PANEL, BORDER_SOFT, 1, 4, 14, 8))
+	th.set_stylebox("tab_unselected", "TabContainer", make_box(BG_DEEP, BG_ACCENT, 1, 4, 14, 8))
+	th.set_stylebox("tab_hovered", "TabContainer", make_box(BG_ACCENT, BORDER_SOFT, 1, 4, 14, 8))
+	th.set_stylebox("tab_focus", "TabContainer", make_box(Color(0, 0, 0, 0), BORDER_SOFT, 1, 4, 14, 8))
+	th.set_color("font_selected_color", "TabContainer", ICE_PASS)
+	th.set_color("font_unselected_color", "TabContainer", TEXT_MUTED)
+	th.set_color("font_hovered_color", "TabContainer", TEXT_PRIMARY)
 	return th
 
 static func heading(text: String, size: int = 22, color: Color = TEXT_PRIMARY) -> Label:

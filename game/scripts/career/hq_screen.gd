@@ -9,6 +9,7 @@ const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const ProductionsPage = preload("res://scripts/career/productions_page.gd")
 const BoxOfficePage = preload("res://scripts/career/box_office_page.gd")
+const ProfileDialog = preload("res://scripts/career/profile_dialog.gd")
 
 const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Box Office", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 const EVENT_LABELS := {
@@ -56,7 +57,7 @@ var selected_run_id: int = 0
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
 var _history_table = null
-var _filmography: AcceptDialog
+var _profile = null
 
 
 func setup(p_app) -> void:
@@ -89,20 +90,31 @@ func _build_layout() -> void:
 	var top := CareerTheme.panel()
 	root.add_child(top)
 	var top_row := HBoxContainer.new()
-	top_row.add_theme_constant_override("separation", 24)
+	top_row.add_theme_constant_override("separation", 16)
 	top.add_child(top_row)
 	var who := VBoxContainer.new()
 	who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_studio_lbl = CareerTheme.heading("", 22)
+	_studio_lbl.clip_text = true
+	_studio_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_founder_lbl = CareerTheme.muted("", 13)
 	_founder_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_founder_lbl.clip_text = true
+	_founder_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	who.custom_minimum_size = Vector2(120, 0)
 	who.add_child(_studio_lbl)
 	who.add_child(_founder_lbl)
 	top_row.add_child(who)
 	var when := VBoxContainer.new()
+	when.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	when.size_flags_stretch_ratio = 0.9
 	_date_lbl = CareerTheme.heading("", 20, CareerTheme.ICE_PASS)
+	_date_lbl.clip_text = true
+	_date_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_time_lbl = CareerTheme.muted("", 13)
 	_time_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_time_lbl.clip_text = true
+	_time_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	when.add_child(_date_lbl)
 	when.add_child(_time_lbl)
 	top_row.add_child(when)
@@ -112,12 +124,12 @@ func _build_layout() -> void:
 	money.add_child(_cash_lbl)
 	top_row.add_child(money)
 	_mail_btn = Button.new()
-	_mail_btn.custom_minimum_size = Vector2(120, 44)
+	_mail_btn.custom_minimum_size = Vector2(110, 44)
 	_mail_btn.pressed.connect(func() -> void: show_page(1))
 	top_row.add_child(_mail_btn)
 	_menu_btn = Button.new()
 	_menu_btn.text = "Main Menu"
-	_menu_btn.custom_minimum_size = Vector2(120, 44)
+	_menu_btn.custom_minimum_size = Vector2(110, 44)
 	_menu_btn.pressed.connect(_on_menu)
 	top_row.add_child(_menu_btn)
 
@@ -126,10 +138,15 @@ func _build_layout() -> void:
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body.add_theme_constant_override("separation", 10)
 	root.add_child(body)
+	# The navigation scrolls when a large interface size leaves too little height.
+	var nav_scroll := ScrollContainer.new()
+	nav_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	nav_scroll.custom_minimum_size = Vector2(176, 0)
+	body.add_child(nav_scroll)
 	var nav := VBoxContainer.new()
-	nav.custom_minimum_size = Vector2(170, 0)
+	nav.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nav.add_theme_constant_override("separation", 6)
-	body.add_child(nav)
+	nav_scroll.add_child(nav)
 	var group := ButtonGroup.new()
 	for i in PAGES.size():
 		var b := Button.new()
@@ -137,7 +154,7 @@ func _build_layout() -> void:
 		b.toggle_mode = true
 		b.button_group = group
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.custom_minimum_size = Vector2(0, 40)
+		b.custom_minimum_size = Vector2(0, 42)
 		var idx := i
 		b.pressed.connect(func() -> void: show_page(idx))
 		nav.add_child(b)
@@ -159,20 +176,21 @@ func _build_layout() -> void:
 	for spec in [["+1 Hour", "hour"], ["+1 Day", "day"], ["+1 Week", "week"], ["+1 Month", "month"], ["Next Event", "event"]]:
 		var b := Button.new()
 		b.text = spec[0]
-		b.custom_minimum_size = Vector2(110, 42)
+		b.custom_minimum_size = Vector2(92, 44)
 		var kind: String = spec[1]
 		b.pressed.connect(func() -> void: _advance(kind))
 		bar.add_child(b)
 		_advance_buttons.append(b)
 	_pause_mail = CheckBox.new()
-	_pause_mail.text = "Pause on new mail"
+	_pause_mail.text = "Pause on mail"
+	_pause_mail.tooltip_text = "Stop advancing time when new mail arrives"
 	_pause_mail.button_pressed = true
 	bar.add_child(_pause_mail)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar.add_child(spacer)
 	_progress_lbl = CareerTheme.muted("", 13)
 	_progress_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_progress_lbl.clip_text = true
+	_progress_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_progress_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.add_child(_progress_lbl)
 	_stop_btn = Button.new()
 	_stop_btn.text = "Stop"
@@ -182,14 +200,13 @@ func _build_layout() -> void:
 	bar.add_child(_stop_btn)
 	_export_btn = Button.new()
 	_export_btn.text = "Export Save"
-	_export_btn.custom_minimum_size = Vector2(130, 42)
+	_export_btn.custom_minimum_size = Vector2(120, 44)
 	_export_btn.pressed.connect(_on_export)
 	bar.add_child(_export_btn)
 
-	_filmography = AcceptDialog.new()
-	_filmography.title = "Filmography"
-	_filmography.min_size = Vector2i(860, 460)
-	add_child(_filmography)
+	_profile = ProfileDialog.new()
+	add_child(_profile)
+	_profile.setup(self)
 
 
 func _load_reference_data() -> void:
@@ -265,7 +282,7 @@ func show_page(idx: int) -> void:
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
 	match _page_idx:
-		0: _page_home(page)
+		0: _page_home(_scrolled(page))
 		1: _page_inbox(page)
 		2: _page_calendar(page)
 		3: _page_productions(page)
@@ -276,6 +293,31 @@ func show_page(idx: int) -> void:
 		8: _page_talent(page)
 		9: _page_films(page)
 		10: _page_finances(page)
+
+
+# Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
+func _scrolled(page: VBoxContainer) -> VBoxContainer:
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_child(scroll)
+	var inner := VBoxContainer.new()
+	inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inner.add_theme_constant_override("separation", 10)
+	scroll.add_child(inner)
+	return inner
+
+
+# True when the whole headquarters fits the visible window at the current
+# interface size (nothing pushed off-screen by minimum widths).
+func layout_fits() -> bool:
+	var need: Vector2 = get_child(0).get_combined_minimum_size()
+	var have: Vector2 = get_viewport_rect().size
+	return need.x <= have.x + 0.5 and need.y <= have.y + 0.5
+
+
+func layout_need() -> Vector2:
+	return get_child(0).get_combined_minimum_size()
 
 
 func current_page_name() -> String:
@@ -564,7 +606,7 @@ func _decide(decision_id: int, option_key: String) -> void:
 func _page_calendar(page: VBoxContainer) -> void:
 	var cur: Dictionary = _summary().get("current", {})
 	page.add_child(CareerTheme.heading("Calendar", 24))
-	page.add_child(CareerTheme.muted("Today is %s. Time only moves when you advance it, and it stops for any decision that needs you - and for new mail when 'Pause on new mail' is on." % cur.get("long_date", ""), 13))
+	page.add_child(CareerTheme.muted("Today is %s. Time only moves when you advance it, and it stops for any decision that needs you - and for new mail when 'Pause on mail' is on." % cur.get("long_date", ""), 13))
 	_table(page, {"kind": "events"}, [
 		{"key": "due_minute", "title": "When", "fmt": "datetime", "sort": "due", "width": 150, "expand": false},
 		{"key": "kind", "title": "Event", "labels": EVENT_LABELS, "width": 300},
@@ -674,27 +716,20 @@ func _page_talent(page: VBoxContainer) -> void:
 		func(v) -> void: table.set_filter("role", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_search(filters, table)
-	page.add_child(CareerTheme.muted("Popularity is shown for your home market unless you pick another. Double-click a person for their filmography.", 12))
-	table.row_activated.connect(_show_filmography)
+	page.add_child(CareerTheme.muted("Popularity is shown for your home market unless you pick another. Double-click a person for their profile.", 12))
+	table.row_activated.connect(func(r: Dictionary) -> void: show_person(int(r.get("id", 0))))
 
 
-func _show_filmography(r: Dictionary) -> void:
-	for c in _filmography.get_children():
-		if c is PagedTable:
-			c.queue_free()
-	_filmography.title = "Filmography - %s" % r.get("name", "")
-	var t = PagedTable.new()
-	t.money_lookup = _money_lookup
-	_filmography.add_child(t)
-	t.configure(client, {"kind": "filmography", "entity_id": int(r.get("id", 0))}, [
-		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 110, "expand": false},
-		{"key": "title", "title": "Title", "sort": "title", "width": 220},
-		{"key": "role_kind", "title": "Role", "width": 110, "labels": {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}},
-		{"key": "studio_name", "title": "Studio", "width": 180},
-		{"key": "gross_minor", "title": "Gross", "fmt": "money", "width": 140},
-		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
-	], "released", false, 50)
-	_filmography.popup_centered()
+func show_person(person_id: int) -> void:
+	_profile.show_person(person_id)
+
+
+func show_movie(movie_id: int) -> void:
+	_profile.show_movie(movie_id)
+
+
+func profile():
+	return _profile
 
 
 func _page_films(page: VBoxContainer) -> void:
@@ -715,7 +750,8 @@ func _page_films(page: VBoxContainer) -> void:
 		func(v) -> void: table.set_filter("entity_id", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_search(filters, table)
-	page.add_child(CareerTheme.muted("Figures are each film's headline market: the producer's home market where it played. Simulated releases join the record when their run ends.", 12))
+	table.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
+	page.add_child(CareerTheme.muted("Figures are each film's headline market: the producer's home market where it played. Simulated releases join the record when their run ends. Double-click a film for its profile.", 12))
 
 
 func _page_finances(page: VBoxContainer) -> void:

@@ -1,11 +1,12 @@
 extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-012, GD-T3-001 ..
-# GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-005): drives the real
+# GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Exit code = number of failed checks.
 
+const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const SMOKE_DIR := "user://careers_smoke"
 const EXPORT_PATH := "user://careers_smoke_exports/smoke.glcareer"
 const HIDDEN := ["craft", "potential", "professionalism", "ambition", "reliability", "screen_presence", "quality", "share_ppm"]
@@ -503,7 +504,7 @@ func _run_t4(uuid: String) -> void:
 	await _frames(3)
 	await _shot("42_box_office_run")
 	hq.box_office().show_tab("Weekly Chart")
-	hq.box_office()._chart_table.set_filter("market_id", int(client.query({"kind": "release_markets", "entity_id": run_id, "limit": 1}).get("rows", [{}])[0].get("market_id", 0)))
+	hq.box_office().select_market(int(client.query({"kind": "release_markets", "entity_id": run_id, "limit": 1}).get("rows", [{}])[0].get("market_id", 0)))
 	await _frames(3)
 	await _shot("43_box_office_chart")
 	_check("GD-T4-006", "weekly chart lists the film; no hidden quality or rival receipts in read models",
@@ -612,4 +613,83 @@ func _run_t5(uuid: String) -> void:
 	_check("GD-T5-005", "reputation, results and the next project survive a restart",
 		bool(r.get("ok", false)) and int(reopened.get("reputation", -1)) == at_rep and int(reopened.get("films_released", 0)) == 1
 		and int(still.get("total", 0)) == 1, str(r))
+
+	# Movie and talent profiles, opened the way the player does from HQ.
+	app.show_hq()
+	await _frames(2)
+	hq = app.current_screen()
+	var movie_id := int(run.get("movie_id", 0))
+	hq.show_page_named("Film Library")
+	await _frames(2)
+	hq.show_movie(movie_id)
+	await _frames(4)
+	var prof = hq.profile()
+	var credit_rows: Array = prof.tables()[0].rows() if prof.tables().size() > 0 else []
+	var market_rows: Array = prof.tables()[1].rows() if prof.tables().size() > 1 else []
+	var leak := _leaks(client.query({"kind": "movie_profile", "entity_id": movie_id, "limit": 1}))
+	for k in client.query({"kind": "movie_profile", "entity_id": movie_id, "limit": 1}).get("rows", [{}])[0].keys():
+		for f in HIDDEN:
+			if String(k).find(f) >= 0:
+				leak = String(k)
+	await _shot("52_movie_profile")
+	_check("GD-T5-006", "a film's profile shows its credits and box office by market, public facts only",
+		prof.visible and String(prof.current.get("kind", "")) == "movie" and String(prof.current.get("title", "")) == String(run.get("title", ""))
+		and credit_rows.size() >= 3 and String(credit_rows[0].get("role_kind", "")) == "director" and not market_rows.is_empty()
+		and int(market_rows[0].get("admissions_total", 0)) > 0 and leak == "",
+		"visible=%s current=%s credits=%d markets=%d leak=%s" % [prof.visible, str(prof.current), credit_rows.size(), market_rows.size(), leak])
+
+	prof.show_person(director)
+	await _frames(4)
+	var film_rows: Array = prof.tables()[0].rows() if prof.tables().size() > 0 else []
+	var in_film := false
+	for f in film_rows:
+		if int(f.get("id", 0)) == movie_id:
+			in_film = true
+	var person: Dictionary = client.query({"kind": "person_profile", "entity_id": director, "limit": 1}).get("rows", [{}])[0]
+	var person_leak := ""
+	for k in person.keys():
+		for f in HIDDEN:
+			if String(k).find(f) >= 0:
+				person_leak = String(k)
+	await _shot("53_talent_profile")
+	var on_person := String(prof.current.get("kind", "")) == "person" and int(prof.current.get("id", 0)) == director
+	prof.go_back()
+	await _frames(3)
+	var back_on_movie := String(prof.current.get("kind", "")) == "movie" and int(prof.current.get("id", 0)) == movie_id
+	_check("GD-T5-007", "credits lead to a talent profile with filmography and popularity; Back returns to the film",
+		on_person and in_film and int(person.get("released_films", 0)) >= 1 and person.get("popularity") != null and person_leak == "" and back_on_movie,
+		"person=%s film=%s released=%s leak=%s back=%s" % [on_person, in_film, str(person.get("released_films")), person_leak, back_on_movie])
+	prof.hide()
+
+	# Interface size: every screen scales with the root content scale and still lays out.
+	var tree := get_tree()
+	var base_size: Vector2 = tree.root.get_visible_rect().size
+	UiSettings.apply_scale(tree, 1.3)
+	hq.show_page_named("Home")
+	await _frames(4)
+	var scaled_size: Vector2 = tree.root.get_visible_rect().size
+	await _shot("54_home_large_interface")
+	hq.show_page_named("Talent")
+	await _frames(3)
+	await _shot("55_talent_large_interface")
+	var tight: Array = []
+	for page_name in hq.PAGES:
+		hq.show_page_named(page_name)
+		await _frames(2)
+		if not hq.layout_fits():
+			tight.append("%s needs %s" % [page_name, str(hq.layout_need())])
+	hq.show_page_named("Productions")
+	await _frames(3)
+	await _shot("56_productions_large_interface")
+	hq.show_page_named("Box Office")
+	await _frames(3)
+	await _shot("57_box_office_large_interface")
+	var scale_ok := is_equal_approx(tree.root.content_scale_factor, 1.3) and scaled_size.y < base_size.y - 100.0 and tight.is_empty()
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T5-008", "the interface size setting scales every screen; navigation and Home scroll to fit",
+		scale_ok and is_equal_approx(tree.root.content_scale_factor, 1.0) and UiSettings.size_index(1.15) == 2 and UiSettings.size_index(5.0) == 3,
+		"base=%s scaled=%s tight=%s" % [str(base_size), str(scaled_size), str(tight)])
+	app.show_main_menu()
+	await _frames(2)
 	await _wait(client.close_career(_cb))

@@ -42,7 +42,7 @@ func _init() -> void:
 	_tree.column_titles_visible = true
 	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_tree.custom_minimum_size = Vector2(0, 160)
+	_tree.custom_minimum_size = Vector2(0, 132)
 	_tree.item_selected.connect(_on_item_selected)
 	_tree.item_activated.connect(_on_item_activated)
 	_tree.column_title_clicked.connect(_on_title_clicked)

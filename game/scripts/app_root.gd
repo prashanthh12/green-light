@@ -15,6 +15,7 @@ const NewCareerScreen = preload("res://scripts/career/new_career_screen.gd")
 const LoadScreen = preload("res://scripts/career/load_screen.gd")
 const HqScreen = preload("res://scripts/career/hq_screen.gd")
 const CareerSmoke = preload("res://scripts/career/career_smoke.gd")
+const UiSettings = preload("res://scripts/career/ui_settings.gd")
 
 const BENCHMARK_SCENE := "res://scenes/dashboard_benchmark.tscn"
 const BENCHMARK_FLAGS := ["--auto-bench", "--auto-tests", "--auto-quit", "--t0", "--low-power", "--benchmarks"]
@@ -45,6 +46,8 @@ func _ready() -> void:
 		return
 
 	theme = CareerTheme.build_theme()
+	if not ("--career-smoke" in args):
+		UiSettings.apply_scale(get_tree(), UiSettings.load_scale())
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var bg := ColorRect.new()
 	bg.color = CareerTheme.BG_BASE
