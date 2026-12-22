@@ -13,7 +13,7 @@ const BarStrip = preload("res://components/bar_strip.gd")
 const RUN_LABELS := {"planned": "Planned", "booking": "Booking open", "playing": "In cinemas", "completed": "Completed",
 	"cancelled": "Withdrawn", "ended": "Ended"}
 const VERDICT_LABELS := {"blockbuster": "Blockbuster", "hit": "Hit", "average": "Average", "flop": "Flop", "disaster": "Disaster"}
-const TABS := ["Weekly Chart", "Your Releases", "Release Calendar", "Cinemas"]
+const TABS := ["Weekly Chart", "Your Releases", "Release Calendar", "Cinemas", "Premium Formats"]
 
 var hq = null
 var client = null
@@ -29,6 +29,8 @@ var _run_detail: VBoxContainer
 var _selected_run: int = 0
 var _calendar_table = null
 var _circuits_table = null
+var _networks_table = null
+var _premium_table = null
 var _tables: Array = []
 var _detail_tables: Array = []  # rebuilt with the run detail
 
@@ -138,9 +140,50 @@ func _build() -> void:
 		{"key": "exhibitor_name", "title": "Exhibitor", "width": 180},
 		{"key": "venues", "title": "Venues", "fmt": "int", "width": 70},
 		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 80},
+		{"key": "premium_screens", "title": "Premium", "fmt": "int", "width": 80},
 		{"key": "seats", "title": "Seats", "fmt": "int", "width": 100},
 		{"key": "films_showing", "title": "Films showing", "fmt": "int", "width": 100},
 	], "screens", false, 50)
+
+	# Premium formats: the market's screens and prices beside the films that use them (public figures).
+	var premium := HSplitContainer.new()
+	premium.name = TABS[4]
+	_tabs.add_child(premium)
+	var nets := VBoxContainer.new()
+	nets.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	premium.add_child(nets)
+	nets.add_child(CareerTheme.muted("Screens and ticket prices by format", 12))
+	_networks_table = _table(nets, {"kind": "format_networks", "market_id": _market_id}, [
+		{"key": "name", "title": "Format", "sort": "position", "width": 120},
+		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 80},
+		{"key": "ticket_price_minor", "title": "Ticket", "fmt": "money_exact", "width": 100},
+		{"key": "films_booked", "title": "Films", "fmt": "int", "width": 60},
+	], "position", true, 10)
+	var films := VBoxContainer.new()
+	films.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	films.size_flags_stretch_ratio = 1.7
+	premium.add_child(films)
+	var filters: HBoxContainer = hq._filters(films)
+	_premium_table = _table(films, {"kind": "box_office_formats", "role": "premium", "market_id": _market_id}, [
+		{"key": "title", "title": "Film", "sort": "title", "width": 170},
+		{"key": "name", "title": "Format", "width": 110},
+		{"key": "rating", "title": "Rated", "fmt": "int", "width": 60},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100},
+		{"key": "gross_minor", "title": "Gross", "fmt": "money", "sort": "gross", "width": 110},
+		{"key": "share_pct", "title": "% of film", "fmt": "int", "width": 80},
+	], "gross", false, 25)
+	var choices: Array = [["All premium formats", "premium"]]
+	for f in client.query({"kind": "formats", "limit": 20}).get("rows", []):
+		choices.append([String(f.get("name", "")), String(f.get("code", ""))])
+	hq._option(filters, choices, func(v) -> void: _premium_table.set_filter("role", v))
+	_premium_table.row_activated.connect(func(r: Dictionary) -> void: hq.show_movie(int(r.get("movie_id", 0))))
+	# Beside the filter rather than below the table: the tab must still fit at large interface sizes.
+	var films_note := CareerTheme.muted("Whole runs, final figures", 12)
+	films_note.autowrap_mode = TextServer.AUTOWRAP_OFF
+	films_note.clip_text = true
+	films_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	films_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	filters.add_child(films_note)
 
 	_render_run()
 	_update_chart_note()
@@ -193,6 +236,8 @@ func _apply_market() -> void:
 	_chart_table.set_filter("market_id", _market_id)
 	_calendar_table.set_filter("market_id", _market_id)
 	_circuits_table.set_filter("market_id", _market_id)
+	_networks_table.set_filter("market_id", _market_id)
+	_premium_table.set_filter("market_id", _market_id)
 
 
 func _update_chart_note() -> void:
@@ -271,6 +316,12 @@ func _render_run() -> void:
 		line.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
 		_run_detail.add_child(line)
 
+	var split := _format_split()
+	if split != "":
+		var split_lbl := CareerTheme.muted(split, 13)
+		split_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+		_run_detail.add_child(split_lbl)
+
 	_render_cinebook(status)
 
 	var tabs := TabContainer.new()
@@ -287,7 +338,21 @@ func _render_run() -> void:
 		{"key": "admissions", "title": "Admissions", "fmt": "int", "width": 100},
 		{"key": "occupancy_bp", "title": "Full", "fmt": "pct_bp", "width": 70},
 		{"key": "gross_minor", "title": "Gross", "fmt": "money_exact", "width": 130},
+		{"key": "premium_gross_minor", "title": "Of it premium", "fmt": "money_exact", "width": 130},
 	], "day", false, 14, true)
+	var by_format := VBoxContainer.new()
+	by_format.name = "Formats"
+	tabs.add_child(by_format)
+	_table(by_format, {"kind": "box_office_formats", "entity_id": _selected_run}, [
+		{"key": "name", "title": "Format", "sort": "position", "width": 120},
+		{"key": "market_code", "title": "Mkt", "width": 50, "expand": false},
+		{"key": "rating", "title": "Rated", "fmt": "int", "width": 60},
+		{"key": "days", "title": "Days", "fmt": "int", "width": 60},
+		{"key": "shows", "title": "Shows", "fmt": "int", "width": 80},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100},
+		{"key": "occupancy_bp", "title": "Full", "fmt": "pct_bp", "width": 70},
+		{"key": "gross_minor", "title": "Gross", "fmt": "money_exact", "width": 130},
+	], "position", true, 25, true)
 	var weekly := VBoxContainer.new()
 	weekly.name = "Programme"
 	tabs.add_child(weekly)
@@ -295,6 +360,7 @@ func _render_run() -> void:
 		{"key": "week_from", "title": "Week from", "fmt": "date", "sort": "week", "width": 100, "expand": false},
 		{"key": "circuit_name", "title": "Circuit", "width": 180},
 		{"key": "market_code", "title": "Mkt", "width": 50, "expand": false},
+		{"key": "format_name", "title": "Format", "width": 110},
 		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 80},
 		{"key": "shows_per_day", "title": "Shows/day", "fmt": "int", "width": 90},
 		{"key": "seats_per_day", "title": "Seats/day", "fmt": "int", "width": 100},
@@ -316,6 +382,26 @@ func _render_run() -> void:
 		{"key": "producer_home_minor", "title": "You", "fmt": "money_exact", "currency_key": "producer_currency", "width": 120},
 		{"key": "policy_code", "title": "Terms", "width": 130},
 	], "period", false, 25, true)
+
+
+# How the run's audience divides over its formats, all markets; "" while it plays in 2D only.
+func _format_split() -> String:
+	var seen := {}
+	var order: Array = []
+	var total := 0
+	for r in client.query({"kind": "box_office_formats", "entity_id": _selected_run, "limit": 100}).get("rows", []):
+		var name := String(r.get("name", ""))
+		if not seen.has(name):
+			seen[name] = 0
+			order.append(name)
+		seen[name] += int(r.get("admissions", 0))
+		total += int(r.get("admissions", 0))
+	if order.size() < 2 or total <= 0:
+		return ""
+	var parts: PackedStringArray = []
+	for name in order:
+		parts.append("%s %.0f%%" % [name, 100.0 * float(seen[name]) / float(total)])
+	return "Audience by format: %s." % ", ".join(parts)
 
 
 func _render_cinebook(status: String) -> void:

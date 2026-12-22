@@ -160,6 +160,18 @@ Exhibition agreements are separate and define exhibitor obligations and compensa
 
 Physical screens belong to cinemas, not movies. `screen_format` lists capabilities and `movie_version` declares the actual delivery format. Each screening has one reporting format through its version; combinations such as premium 3D are distinct categories. Luxury seats are a tier/amenity, not necessarily a separate format. Capacity and compatibility changes affect future shows; preserve booked inventory and historical snapshots. Use `[starts_at, blocked_until)` including runtime and turnaround; no overlapping shows on a physical screen. A theatre's operating calendar and certification rules are engine validations. Re-release creates a new `release_run`, including compatible masters, renewed contracts and release dates.
 
+**Implemented (T6.1, migration `008_premium_formats.sql`, provisional rules `t6-formats-1`, ADR 0011):**
+- `screen_format`: standard 2D and six premium formats. `format_partner` holds the fictional technology company and launch date of each.
+- `market_format`: ticket price and appetite per market and format.
+- `circuit_format`: a circuit's premium screens over time. They are part of the circuit's screens; a change is a new row.
+- `capture_plan`: native cameras rented before the shoot.
+- `technology_agreement`: one fixed-fee licence per film and format; immutable and never deleted. No share of receipts.
+- `mastering_job`: the work, its due date and whether it was sent back. An approved job points to its `movie_version`.
+- `movie_version`: gained `method`, `source_version_id` and `presentation` (the partner's rating).
+- `programme_week`, `show_day`, `booking_hour` and `booking_day`: the format is part of the key. A film's total is the sum of its format rows, so nothing is counted twice.
+- `settlement_format`: each format's share of a settlement. The rows add up to its gross, tax and net; immutable.
+- Ledger accounts: `5600 Premium formats` and `4500 Technology licensing`.
+
 ## 10. CineBook and theatrical accounting
 
 ```mermaid

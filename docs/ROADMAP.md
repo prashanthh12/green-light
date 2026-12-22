@@ -235,7 +235,7 @@ Implement incrementally after T5; each row is a separate feature gate. Suggested
 
 | Module | Prerequisites | Deliverable and acceptance |
 |---|---|---|
-| T6.1 Premium formats | T4 exhibition + versions | Technical preparation, partnerships, format compatibility, separate bookings/prices; no duplicate gross across overlapping attributes |
+| T6.1 Premium formats | T4 exhibition + versions | Technical preparation, partnerships, format compatibility, separate bookings/prices; no duplicate gross across overlapping attributes. **Implemented (2026-12-22):**<br>• six premium formats with fictional partners, fixed licence fees and approved masters;<br>• native camera rental before the shoot;<br>• screens, prices, bookings, receipts and settlements per format.<br>ADR 0011, `t6-formats-1`, report `docs/development/T6_1_PREMIUM_FORMATS.md`. All numbers are provisional. Negotiated premium slots are not built.<br>**Verification:** Windows done. Native suites PF 12/12, CR 27/27, RL 17/17, AW 10/10 and ST 17/17; smoke 48/48. **Android (Pixel 7) not run yet.** |
 | T6.2 OTT and ancillary rights | T3 contracts + T4 finance | Negotiable offers, territory/language/window/exclusivity, performance and expiry; reject overlapping exclusive rights |
 | T6.3 Franchises/universes | T3 library | Characters distinct from actors, sequels/spin-offs/crossovers, phases and continuity; preserve historical credits |
 | T6.4 Awards/festivals | T3 quality + T4 release | Eligibility, nominations, stored winners, 2D ceremony animation/audio; replay cannot reroll winners. **Implemented (2026-12-17):**<br>• national awards, the international Meridian Screen Awards and three festivals;<br>• paid entries and award campaigns;<br>• prize money and the 2D ceremony and closing night.<br>ADR 0010 and its addendum, `t6-awards-1`, report `docs/development/T6_4_AWARDS.md`. All numbers are provisional. Juries reading hidden quality and the mechanism are owner-approved.<br>**Verification:** Windows and Pixel 7 done. Native suites AW 10/10, CR 27/27, RL 17/17 and ST 17/17, with goldens identical across platforms; smoke 43/43 on both. |
@@ -274,7 +274,7 @@ Windows and Android are proposed initial release platforms; macOS/Linux/iOS need
 | Movie quality model | T3 production | Quality separate from commercial demand; low/high-budget scenarios |
 | Distribution share, fee/tax order, sleeper protection | T4 settlement implementation/balancing | Contract examples, reconciled allocations, prospective changes |
 | Box office/demand and word of mouth | T4 | Capacity, refunds, sleeper/flop/clash cases |
-| Premium technology fees and pricing | T6.1 | Compatibility and net contribution tests |
+| Premium technology fees and pricing (provisional in ADR 0011; owner approval pending) | T6.1 | Compatibility and net contribution tests |
 | OTT valuation and rights rules | T6.2 | Contract and exclusivity tests |
 | Award eligibility/scoring | T6.4 | Persisted results and deterministic replay |
 | Final world size/archive | T7 | Real hardware and long-run reports |

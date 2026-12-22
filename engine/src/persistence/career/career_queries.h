@@ -37,6 +37,7 @@ namespace greenlight::persistence::career
                                     // T5: reputation_history, movie_profile, movie_credits, movie_markets, person_profile,
                                     // person_popularity
                                     // T6.4: award_editions, award_nominations, movie_awards, person_awards, award_entries
+                                    // T6.1: formats, format_networks, box_office_formats, movie_versions, mastering_jobs
         std::int64_t offset = 0;
         std::int32_t limit = 50;    // 1..500
         std::string sort;           // whitelisted per kind; empty = default

@@ -1,5 +1,6 @@
 #include "studio_operations.h"
 
+#include "premium_formats.h"
 #include "release_operations.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -466,7 +467,11 @@ namespace greenlight::application::career
             }
             if (!required_open && estimate.has_value() && !rewriting)
             {
-                (void)apply_studio_action(ctx, c.id, StudioAction::Greenlight, args);
+                if (apply_studio_action(ctx, c.id, StudioAction::Greenlight, args).ok &&
+                    !npc_order_capture(ctx, c.id, p.id, prof.risk, e))
+                {
+                    return false;
+                }
             }
             return true;
         }
@@ -628,6 +633,8 @@ namespace greenlight::application::career
             }
             else
             {
+                // Premium masters are ordered as soon as the film is finished, so they are ready for its opening.
+                if (!npc_order_masters(ctx, company_id, id, prof->risk, e)) return false;
                 // Finished films: announce, then a trailer; once the trailer is out the studio books a
                 // theatrical release (T4) about a month ahead and runs its campaign into the opening.
                 if (p.trailer_at.has_value() && !npc_plan_release(ctx, company_id, id, prof->risk, e)) return false;

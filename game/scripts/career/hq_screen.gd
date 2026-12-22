@@ -28,9 +28,11 @@ const EVENT_LABELS := {
 	"awards.entries": "Award entries close",
 	"awards.nominations": "Award nominations",
 	"awards.ceremony": "Award ceremony",
+	"format.mastering_due": "Premium master delivery",
+	"format.network_review": "New premium screens open",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
-const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming"}
+const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology"}
 
 var app = null
 var client = null
@@ -507,7 +509,10 @@ func next_steps() -> Array:
 				elif int(p.get("drafts", 0)) == 0 or int(p.get("draft_due", 0)) == 1:
 					steps.append({"text": "The writer is drafting %s." % title, "page": "Productions", "button": "Open", "project_id": pid})
 				else:
-					steps.append({"text": "%s has a script and a team: it can be greenlit." % title, "page": "Productions", "button": "Greenlight", "project_id": pid})
+					var cameras := _format_names(pid, "can_capture", 80)
+					steps.append({"text": "%s has a script and a team: it can be greenlit.%s" % [title,
+						"" if cameras == "" else " %s would suit it; cameras are rented before the shoot." % cameras],
+						"page": "Productions", "button": "Greenlight", "project_id": pid})
 			"preproduction", "shooting", "postproduction":
 				in_works += 1
 				steps.append({"text": "%s is in %s until %s." % [title, ProductionsPage.STAGE_LABELS.get(stage, stage).to_lower(), String(p.get("stage_ends_at_date", "-"))],
@@ -519,6 +524,10 @@ func next_steps() -> Array:
 				if not releasing.has(pid):
 					steps.append({"text": "%s is finished: plan its release%s." % [title, "" if p.get("trailer_at") != null else " (a trailer first builds interest)"],
 						"page": "Productions", "button": "Plan Release", "project_id": pid})
+					var premium := _format_names(pid, "can_order", 80)
+					if premium != "":
+						steps.append({"text": "%s could also play in %s if you order the masters." % [title, premium],
+							"page": "Productions", "button": "See Formats", "project_id": pid})
 	if in_works == 0 and runs.is_empty():
 		steps.append({"text": "Nothing is in production. Start a new project or develop a director's pitch.", "page": "Productions", "button": "New Project"})
 	var uuid := String(_summary().get("uuid", ""))
@@ -553,6 +562,20 @@ func next_steps() -> Array:
 	if micro > 0 and int(_summary().get("available_minor", 0)) < micro and in_works == 0:
 		steps.append({"text": "Available cash no longer covers even a micro-budget film (about %s). Receipts from films in cinemas arrive each Thursday." % _home_money(micro), "warn": true})
 	return steps
+
+
+# Up to two premium formats that suit a film, have home screens and are affordable; "" once any is ordered.
+func _format_names(project_id: int, allowed_key: String, min_fit: int) -> String:
+	var opts: Dictionary = client.native.get_format_options(project_id)
+	var names: PackedStringArray = []
+	var price_key := "capture_minor" if allowed_key == "can_capture" else "total_minor"
+	for f in opts.get("formats", []):
+		if String(f.get("job_state", "")) != "" or (allowed_key == "can_capture" and bool(f.get("capture_ordered", false))):
+			return ""
+		if bool(f.get(allowed_key, false)) and int(f.get("fit_pct", 0)) >= min_fit and int(f.get("home_screens", 0)) > 0 \
+				and int(f.get(price_key, 0)) <= int(opts.get("available_minor", 0)) and names.size() < 2:
+			names.append(String(f.get("name", "")))
+	return " and ".join(names)
 
 
 func _follow_step(st: Dictionary) -> void:
@@ -636,7 +659,9 @@ func _show_mail(r: Dictionary) -> void:
 		title, String(r.get("created_at_date", "")), body]
 	for c in _inbox_actions.get_children():
 		c.queue_free()
-	if String(r.get("decision_status", "")) == "pending":
+	# Mail without a decision has a null status, which String() refuses.
+	var decision = r.get("decision_status")
+	if decision != null and String(decision) == "pending":
 		var options = JSON.parse_string(String(r.get("options_json", "[]")))
 		var decision_id := int(r.get("decision_id", 0))
 		if options is Array:
@@ -655,6 +680,17 @@ func _show_mail(r: Dictionary) -> void:
 			open.text = "Open Awards"
 			open.pressed.connect(func() -> void: open_awards(eid))
 			_inbox_actions.add_child(open)
+	elif kind.begins_with("format."):
+		var info = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var pid := int(info.get("project_id", 0)) if info is Dictionary else 0
+		var go := Button.new()
+		go.text = "Open Project" if pid > 0 else "See Screens"
+		go.pressed.connect(func() -> void:
+			if pid > 0:
+				open_project(pid)
+			else:
+				open_premium_formats())
+		_inbox_actions.add_child(go)
 	if r.get("read_at") == null:
 		client.mark_inbox_read(int(r.get("id", 0)))
 
@@ -696,6 +732,16 @@ func _page_box_office(page: VBoxContainer) -> void:
 func open_release(run_id: int) -> void:
 	selected_run_id = run_id
 	show_page_named("Box Office")
+
+
+func open_project(project_id: int) -> void:
+	selected_project_id = project_id
+	show_page_named("Productions")
+
+
+func open_premium_formats() -> void:
+	show_page_named("Box Office")
+	_box_office.show_tab("Premium Formats")
 
 
 func box_office():
@@ -788,7 +834,7 @@ func _page_companies(page: VBoxContainer) -> void:
 		{"key": "projects", "title": "Films", "fmt": "int", "sort": "projects", "width": 70},
 	], "reputation", false)
 	_option(filters, [["All businesses", ""], ["Studios", "studio"], ["Distributors", "distributor"],
-		["Cinema chains", "exhibitor"], ["Streaming", "ott"]], func(v) -> void: table.set_filter("role", v))
+		["Cinema chains", "exhibitor"], ["Streaming", "ott"], ["Technology", "technology"]], func(v) -> void: table.set_filter("role", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_search(filters, table)
 

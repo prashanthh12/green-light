@@ -2,7 +2,7 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-012, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-006): drives the real
+# GD-T6-013): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Exit code = number of failed checks.
@@ -373,6 +373,7 @@ func _run_t4(uuid: String) -> void:
 				"amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
 			if bool(o.get("ok", false)):
 				break
+	await _premium_cameras(project)
 	var greenlit := false
 	var stage := ""
 	var notes := ""
@@ -407,6 +408,10 @@ func _run_t4(uuid: String) -> void:
 	hq.show_page_named("Productions")
 	await _frames(3)
 	var prod = hq._productions
+	var tight: Array = await _tight_dialogs(hq, project)
+	_check("GD-T6-013", "every Productions dialog opens inside the window with its buttons in reach, at 100% and 130%", tight.is_empty(), str(tight))
+	await _premium_masters(hq, project)
+	prod = hq._productions
 	prod._open_release(_project_row(project))
 	await _frames(3)
 	await _shot("40_plan_release")
@@ -513,6 +518,8 @@ func _run_t4(uuid: String) -> void:
 	_check("GD-T4-006", "weekly chart lists the film; no hidden quality or rival receipts in read models",
 		chart_found and leaks == "" and not rival_private, "chart=%s leak=%s rival_private=%s" % [chart_found, leaks, rival_private])
 
+	await _premium_box_office(hq, run_id)
+
 	# Save and reopen mid-run: the daily box office tick resumes.
 	var at := int(client.summary().get("current_minute", 0))
 	await _wait(client.close_career(_cb))
@@ -524,6 +531,231 @@ func _run_t4(uuid: String) -> void:
 		bool(r.get("ok", false)) and bool(resumed.get("ok", false)) and last_day >= at, "last_day=%d at=%d %s" % [last_day, at, str(resumed)])
 	await _wait(client.close_career(_cb))
 
+
+
+# ------------------------------------------------- T6.1 premium formats
+
+func _format_options(project: int) -> Array:
+	return client.native.get_format_options(project).get("formats", [])
+
+
+func _format_option(project: int, code: String) -> Dictionary:
+	for f in _format_options(project):
+		if String(f.get("code", "")) == code:
+			return f
+	return {}
+
+
+# The cheapest format the film may use now that has screens at home.
+func _pick_format(project: int, allowed_key: String, price_key: String) -> Dictionary:
+	var best := {}
+	for f in _format_options(project):
+		if bool(f.get(allowed_key, false)) and int(f.get("home_screens", 0)) > 0 and (best.is_empty() or int(f.get(price_key, 0)) < int(best.get(price_key, 0))):
+			best = f
+	return best
+
+
+# Cameras are rented in development, at the quoted price, once.
+func _premium_cameras(project: int) -> void:
+	var formats := _format_options(project)
+	var codes: Array = []
+	for f in formats:
+		codes.append(String(f.get("code", "")))
+	var pick := _pick_format(project, "can_capture", "capture_minor")
+	var code := String(pick.get("code", ""))
+	var before := int(client.summary().get("cash_minor", 0))
+	var r := await _wait(client.studio_command("order_capture", {"project_id": project, "format": code}, _cb))
+	var paid := before - int(client.summary().get("cash_minor", 0))
+	var again := await _wait(client.studio_command("order_capture", {"project_id": project, "format": code}, _cb))
+	var early := await _wait(client.studio_command("order_mastering", {"project_id": project, "format": code}, _cb))
+	var rival: Array = client.query({"kind": "industry_projects", "limit": 1}).get("rows", [])
+	var rival_options: Dictionary = client.native.get_format_options(int(rival[0].get("id", 0)) if not rival.is_empty() else 0)
+	_check("GD-T6-009", "premium cameras are rented before the shoot at the quoted price; masters wait for the finished film; rivals' options stay private",
+		codes == ["3d", "large", "premium_av", "motion", "panoramic", "film70"] and bool(r.get("ok", false)) and paid == int(pick.get("capture_minor", -1))
+		and not bool(again.get("ok", true)) and not bool(early.get("ok", true)) and String(_format_option(project, code).get("method", "")) == "native"
+		and not rival.is_empty() and not bool(rival_options.get("ok", true)) and (rival_options.get("formats", []) as Array).is_empty(),
+		"codes=%s pick=%s paid=%d order=%s rival=%s" % [str(codes), str(pick), paid, str(r), str(rival_options)])
+
+
+# A dialog whose buttons are below the edge of the window cannot be confirmed.
+func _dialog_fits(d: Window) -> bool:
+	var view: Vector2 = get_tree().root.get_visible_rect().size
+	return d.visible and d.position.x >= 0 and d.position.y >= 0 and d.position.x + d.size.x <= view.x + 0.5 and d.position.y + d.size.y <= view.y + 0.5
+
+
+# Opens every Productions dialog for the first time, as the player would, and names those that do not fit.
+func _tight_dialogs(hq, project: int) -> Array:
+	var tight: Array = []
+	var role: Dictionary = client.query({"kind": "project_roles", "entity_id": project, "limit": 1}).get("rows", [{}])[0]
+	var row := _project_row(project)
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Productions")
+		await _frames(3)
+		var prod = hq._productions
+		var openers := {
+			"New Project": [prod._new_dialog, func() -> void: prod._open_new_project()],
+			"Casting": [prod._cast_dialog, func() -> void: prod._open_cast(role, "Smoke Reel")],
+			"Pitches": [prod._pitch_dialog, func() -> void: prod._open_pitches()],
+			"Campaign": [prod._campaign_dialog, func() -> void: prod._open_campaign(row)],
+			"Plan Release": [prod._release_dialog, func() -> void: prod._open_release(row)],
+			"Order Master": [prod._format_dialog, func() -> void: prod.open_format_order(row, _format_option(project, "3d"), false)],
+		}
+		for name in openers:
+			var d: AcceptDialog = openers[name][0]
+			openers[name][1].call()
+			await _frames(3)
+			if not _dialog_fits(d):
+				tight.append("%s at %d%%: %s from %s in %s" % [name, int(scale * 100.0), str(d.size), str(d.position), str(get_tree().root.get_visible_rect().size)])
+			d.hide()
+	UiSettings.apply_scale(get_tree(), 1.0)
+	hq.show_page_named("Productions")
+	await _frames(3)
+	return tight
+
+
+# One master is ordered through the Productions dialog, a second by command; both arrive.
+func _premium_masters(hq, project: int) -> void:
+	var prod = hq._productions
+	var first := _pick_format(project, "can_order", "total_minor")
+	var code := String(first.get("code", ""))
+	var before := int(client.summary().get("cash_minor", 0))
+	prod._detail.get_parent().scroll_vertical = 380
+	await _shot("44_premium_formats")
+	prod.open_format_order(_project_row(project), first, false)
+	await _frames(3)
+	await _shot("45_format_order")
+	var dialogs_fit := _dialog_fits(prod._format_dialog)
+	var shown: String = prod._format_text.text
+	var honest: bool = shown.find(prod.money(int(first.get("total_minor", 0)))) >= 0 and shown.find(String(first.get("ready_at_date", "")).substr(0, 10)) >= 0
+	prod._format_dialog.get_ok_button().pressed.emit()
+	for _i in 600:
+		if String(_format_option(project, code).get("job_state", "")) != "":
+			break
+		await get_tree().process_frame
+	await _frames(3)
+	var paid := before - int(client.summary().get("cash_minor", 0))
+	var codes: Array = [code]
+	var second := _pick_format(project, "can_order", "total_minor")
+	if not second.is_empty():
+		var r := await _wait(client.studio_command("order_mastering", {"project_id": project, "format": String(second.get("code", ""))}, _cb))
+		if bool(r.get("ok", false)):
+			codes.append(String(second.get("code", "")))
+	hq.show_page_named("Productions")
+	await _frames(3)
+	hq._productions._open_release(_project_row(project))
+	await _frames(2)
+	var pending_note: String = hq._productions._release_formats.text
+	dialogs_fit = dialogs_fit and _dialog_fits(hq._productions._release_dialog)
+	hq._productions._release_dialog.hide()
+	var approved := 0
+	for _i in 9:
+		approved = 0
+		for c in codes:
+			if String(_format_option(project, c).get("job_state", "")) == "approved":
+				approved += 1
+		if approved == codes.size():
+			break
+		await _advance_days(10)
+	var mail := 0
+	var linked := 0
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	for m in client.query({"kind": "inbox", "limit": 100}).get("rows", []):
+		if String(m.get("kind", "")) != "format.approved":
+			continue
+		mail += 1
+		if await _mail_offers(hq, m, "Open Project"):
+			linked += 1
+	hq.open_project(project)
+	await _frames(3)
+	hq._productions._detail.get_parent().scroll_vertical = 380
+	await _shot("46_masters_approved")
+	_check("GD-T6-010", "the order and release dialogs fit the window; the order costs and takes what it shows; approved masters arrive by mail with a link to the film",
+		code != "" and honest and paid == int(first.get("total_minor", -1)) and codes.size() == 2 and approved == 2 and mail == 2 and linked == 2
+		and pending_note.find("Being made") >= 0 and dialogs_fit,
+		"honest=%s paid=%d codes=%s approved=%d mail=%d linked=%d dialogs_fit=%s note=%s first=%s" % [honest, paid, str(codes), approved, mail, linked,
+			dialogs_fit, pending_note, str(first)])
+
+
+# Opens a mail as the player does: the action button must be there and the mail must become read.
+func _mail_offers(hq, mail: Dictionary, button: String) -> bool:
+	hq._show_mail(mail)
+	var found := false
+	for b in hq._inbox_actions.get_children():
+		if b is Button and not b.is_queued_for_deletion() and b.text == button:
+			found = true
+	for _i in 300:
+		await get_tree().process_frame
+		var unread := false
+		for u in client.query({"kind": "inbox", "role": "unread", "limit": 200}).get("rows", []):
+			unread = unread or int(u.get("id", 0)) == int(mail.get("id", 0))
+		if not unread:
+			return found
+	return false
+
+
+# Premium and standard receipts add up to the film's box office, and the screens show them.
+func _premium_box_office(hq, run_id: int) -> void:
+	var split: Array = client.query({"kind": "box_office_formats", "entity_id": run_id, "limit": 100}).get("rows", [])
+	var gross := {}
+	var premium := 0
+	var premium_market := 0
+	for row in split:
+		var market := int(row.get("market_id", 0))
+		gross[market] = int(gross.get(market, 0)) + int(row.get("gross_minor", 0))
+		if String(row.get("code", "")) != "2d" and int(row.get("gross_minor", 0)) > 0:
+			premium += int(row.get("gross_minor", 0))
+			premium_market = market
+	var sums_ok := not gross.is_empty()
+	for m in client.query({"kind": "release_markets", "entity_id": run_id, "limit": 50}).get("rows", []):
+		if int(m.get("gross_total_minor", 0)) != int(gross.get(int(m.get("market_id", 0)), 0)):
+			sums_ok = false
+	var leak := ""
+	for kind in ["formats", "format_networks", "box_office_formats", "movie_versions", "mastering_jobs"]:
+		var l := _leaks(client.query({"kind": kind, "limit": 200}))
+		if l != "":
+			leak = l
+	var movie := int(client.query({"kind": "releases", "role": "mine", "limit": 1}).get("rows", [{}])[0].get("movie_id", 0))
+	var versions := int(client.query({"kind": "movie_versions", "entity_id": movie, "limit": 10}).get("total", 0))
+	hq.open_release(run_id)
+	await _frames(3)
+	var bo = hq.box_office()
+	var split_text: String = bo._format_split()
+	var errors: PackedStringArray = []
+	for t in bo.tables():
+		if t._error.visible:
+			errors.append(t._error.text)
+	bo._run_detail.get_parent().scroll_vertical = 640
+	for i in range(bo._run_detail.get_child_count()):
+		if bo._run_detail.get_child(i) is TabContainer:
+			bo._run_detail.get_child(i).current_tab = 1
+	await _shot("47_run_formats")
+	_check("GD-T6-011", "premium and standard receipts add up to the film's box office; no hidden figures",
+		sums_ok and premium > 0 and split_text.begins_with("Audience by format: Standard 2D") and versions == 3 and leak == "" and errors.is_empty(),
+		"sums=%s premium=%d split='%s' versions=%d leak=%s errors=%s" % [sums_ok, premium, split_text, versions, leak, ", ".join(errors)])
+
+	hq.open_premium_formats()
+	bo = hq.box_office()
+	bo.select_market(premium_market)
+	await _frames(3)
+	await _shot("48_premium_formats")
+	var networks: int = bo._networks_table.rows().size()
+	var in_premium: int = bo._premium_table.rows().size()
+	var tree := get_tree()
+	UiSettings.apply_scale(tree, 1.3)
+	await _frames(4)
+	var fits: bool = hq.layout_fits()
+	var need: Vector2 = hq.layout_need()
+	await _shot("49_premium_formats_large_interface")
+	hq.show_page_named("Productions")
+	await _frames(4)
+	var prod_fits: bool = hq.layout_fits()
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T6-012", "the Premium Formats tab lists six networks and the films in them; it and Productions fit at 130%",
+		networks == 6 and in_premium > 0 and fits and prod_fits and hq.EVENT_LABELS.has("format.mastering_due") and hq.ROLE_LABELS.has("technology"),
+		"networks=%d films=%d fits=%s need=%s productions=%s" % [networks, in_premium, fits, str(need), prod_fits])
 
 
 # T5: the loop closes. The run ends, the result goes on the public record,
@@ -924,8 +1156,10 @@ func _run_t6(uuid: String) -> void:
 		var kind := String(m.get("kind", ""))
 		if kind == "award_nominations" or kind == "award_ceremony":
 			award_mail += 1
-			var payload = JSON.parse_string(String(m.get("payload_json", "{}")))
-			if payload is Dictionary and int(payload.get("award_event_id", 0)) > 0:
+			if hq.current_page_name() != "Inbox":
+				hq.show_page_named("Inbox")
+				await _frames(2)
+			if await _mail_offers(hq, m, "Open Awards"):
 				linked += 1
 			if kind == "award_ceremony" and String(m.get("body", "")).find("Best ") >= 0:
 				spoiled = true

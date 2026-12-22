@@ -95,7 +95,9 @@ func _build_settings_dialog() -> void:
 	sound_box.button_pressed = UiSettings.ceremony_sound()
 	sound_box.toggled.connect(func(on: bool) -> void: UiSettings.set_flag("ceremony_sound", on))
 	v.add_child(sound_box)
+	_settings_dialog.min_size = Vector2i(460, 0)
 	add_child(_settings_dialog)
+	CareerTheme.settle_dialog(_settings_dialog)
 
 
 func _open_settings() -> void:

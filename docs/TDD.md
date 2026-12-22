@@ -307,7 +307,7 @@ Example test-only invariant: net receipts of 100 monetary units distributed as 4
 
 ## 16. Premium formats, OTT and other systems
 
-Premium formats: separate physical screen capabilities, movie masters, format category, technology partner and optional fees. Mastering jobs create approved versions with delivery requirements. A screen may show different formats at different times; never double count a premium screening under both standard and premium totals. Technology availability depends on the simulated era. Premium conversion is not a guaranteed return.
+Premium formats: separate physical screen capabilities, movie masters, format category, technology partner and optional fees. Mastering jobs create approved versions with delivery requirements. A screen may show different formats at different times; never double count a premium screening under both standard and premium totals. Technology availability depends on the simulated era. Premium conversion is not a guaranteed return. Implemented in T6.1 (`premium_formats.{h,cpp}`, ADR 0011): demand is split between formats after it is computed, and licences are fixed fees until a settlement policy is approved.
 
 OTT: model offers, counteroffers, rights grants, content budgets, start/end dates, territories, languages, exclusivity and theatrical windows. Validate overlapping incompatible grants; scope rights by actual market/language sets and interval overlap. Streaming metrics and bonus obligations derive from qualified performance according to contract definitions. Fixed signed licenses do not reprice automatically. Renewals create new contracts. Other ancillary rights are separate rights types.
 

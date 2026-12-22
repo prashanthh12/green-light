@@ -115,7 +115,9 @@ namespace greenlight::application::career
         StartCampaign = 12,
         PlanRelease = 13,   // T4 (release_operations.h)
         CancelRelease = 14,
-        EnterAward = 15     // T6.4 (awards.h)
+        EnterAward = 15,    // T6.4 (awards.h)
+        OrderCapture = 16,  // T6.1 (premium_formats.h)
+        OrderMastering = 17
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -142,6 +144,8 @@ namespace greenlight::application::career
         // T6.4 award and festival entries (campaign in amount_minor)
         std::int64_t award_event_id = 0;
         std::int64_t movie_id = 0;
+        // T6.1 premium formats (screen_format.code)
+        std::string format;
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */

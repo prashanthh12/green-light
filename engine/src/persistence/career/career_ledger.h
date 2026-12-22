@@ -34,6 +34,9 @@ namespace greenlight::persistence::career
     // T6.4 awards and festivals (ADR 0010)
     inline constexpr const char* kAccountAwardPrizes = "4400";
     inline constexpr const char* kAccountAwards = "5500";
+    // T6.1 premium formats (ADR 0011)
+    inline constexpr const char* kAccountTechnologyRevenue = "4500";
+    inline constexpr const char* kAccountFormats = "5600";
 
     /** Returns the account id, creating a known chart-of-accounts code on first use. */
     bool ensure_account(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,

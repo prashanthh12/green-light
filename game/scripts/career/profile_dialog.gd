@@ -4,7 +4,7 @@ extends AcceptDialog
 # a person's filmography, then a cast member from the film's credits, and
 # step back. Everything shown comes from public read models (movie_profile,
 # movie_credits, movie_markets, person_profile, person_popularity,
-# filmography, movie_awards, person_awards); hidden quality, jury scores and
+# filmography, movie_versions, movie_awards, person_awards); hidden quality, jury scores and
 # other studios' receipts never appear.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
@@ -166,6 +166,12 @@ func _render_movie(movie_id: int) -> void:
 			status = String(hq.STAGE_LABELS.get(String(m.get("stage", "")), String(m.get("stage", "")).capitalize()))
 		_card(grid, "Status", status, "Opens %s" % m.get("release_at_date", "") if m.get("release_at") != null else "Not released yet")
 		_card(grid, "Studio", String(m.get("studio_name", "")), "Producer")
+
+	var versions: PackedStringArray = []
+	for v in client.query({"kind": "movie_versions", "entity_id": movie_id, "limit": 20}).get("rows", []):
+		versions.append(String(v.get("name", "")) if v.get("rating") == null else "%s (rated %d)" % [v.get("name", ""), int(v.get("rating", 0))])
+	if versions.size() > 1:
+		_body.add_child(CareerTheme.muted("Formats: %s." % ", ".join(versions), 13))
 
 	if int(m.get("is_mine", 0)) == 1 and m.get("run_id") != null:
 		var open := Button.new()
