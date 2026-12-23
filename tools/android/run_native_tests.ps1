@@ -141,7 +141,8 @@ $executables = @(
     "greenlight_awards_tests",
     "greenlight_formats_tests",
     "greenlight_streaming_tests",
-    "greenlight_ancillary_tests"
+    "greenlight_ancillary_tests",
+    "greenlight_franchises_tests"
 )
 
 # 7 & 8. Transfer executables and set permissions.
@@ -252,6 +253,7 @@ $runs = @(
     @{ Name = "formats_tests"; Cmd = "$RemoteDir/greenlight_formats_tests" },
     @{ Name = "streaming_tests"; Cmd = "$RemoteDir/greenlight_streaming_tests" },
     @{ Name = "ancillary_tests"; Cmd = "$RemoteDir/greenlight_ancillary_tests" },
+    @{ Name = "franchises_tests"; Cmd = "$RemoteDir/greenlight_franchises_tests" },
     @{ Name = "t17_box_office_benchmark"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --dir=$RemoteDir/sqlite_tmp/bo_bench" },
     @{ Name = "t17_shortlist_s2"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bo_sl2" },
     @{ Name = "t17_shortlist_s3"; Cmd = "$RemoteDir/greenlight_box_office_benchmark --mode=shortlist --dir=$RemoteDir/sqlite_tmp/bo_sl3" },
@@ -276,6 +278,7 @@ if ($SkipExpensiveBenchmarks) {
         @{ Name = "formats_tests"; Cmd = "$RemoteDir/greenlight_formats_tests" },
         @{ Name = "streaming_tests"; Cmd = "$RemoteDir/greenlight_streaming_tests" },
         @{ Name = "ancillary_tests"; Cmd = "$RemoteDir/greenlight_ancillary_tests" },
+        @{ Name = "franchises_tests"; Cmd = "$RemoteDir/greenlight_franchises_tests" },
         @{ Name = "t11_benchmarks"; Cmd = "$RemoteDir/greenlight_benchmarks" },
         @{ Name = "t12_world_benchmark"; Cmd = "$RemoteDir/greenlight_world_benchmark" },
         @{ Name = "t13_simulation_benchmark"; Cmd = "$RemoteDir/greenlight_simulation_benchmark" },

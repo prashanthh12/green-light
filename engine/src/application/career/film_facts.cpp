@@ -141,6 +141,18 @@ namespace greenlight::application::career::rights_detail
             if (!f.first_public.has_value() || at < *f.first_public) f.first_public = at;
             if (at <= now) f.seen = true;
         };
+        {
+            Sql q(conn,
+                "SELECT f.standing,(SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id JOIN public_release h ON h.movie_id=m.id WHERE x.franchise_id=f.id) "
+                "FROM franchise_film ff JOIN franchise f ON f.id=ff.franchise_id WHERE ff.project_id=?;");
+            q.i(f.project_id);
+            if (q.next())
+            {
+                f.franchise_standing = q.col_opt(0);
+                f.franchise_films = q.col_i(1);
+            }
+            if (!q.ok()) return q.fail_into(e);
+        }
         std::int64_t scored = 0, score_sum = 0;
         {
             Sql q(conn,

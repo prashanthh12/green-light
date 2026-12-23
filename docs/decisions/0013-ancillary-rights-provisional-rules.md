@@ -82,5 +82,5 @@ NPC studios sell and buy these rights with the same commands and checks. Each mo
 1. All numbers above.
 2. The 56-day wait for television, and whether television should be able to show a film that never opened in cinemas or on a platform. Today it waits until a first showing is planned.
 3. Whether a hit soundtrack should raise a composer's or an actor's popularity. It does not today; the game has no composers.
-4. Whether merchandise should be worth more within a franchise. That belongs to T6.3.
+4. Whether merchandise should be worth more within a franchise. **Answered in T6.3 (ADR 0014):** products of a well-liked series sell up to 30% better.
 5. Buying television, music or merchandise rights as the player. The GDD does not ask for it.

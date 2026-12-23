@@ -3,6 +3,7 @@
 #include "awards.h"
 #include "premium_formats.h"
 #include "ancillary_rights.h"
+#include "franchises.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -126,6 +127,7 @@ namespace greenlight::application::career
         register_format_handlers(calendar_);
         register_streaming_handlers(calendar_);
         register_ancillary_handlers(calendar_);
+        register_franchise_handlers(calendar_);
     }
 
     CareerService::~CareerService() { close_career(); }
@@ -271,6 +273,7 @@ namespace greenlight::application::career
             if (!ensure_premium_formats(conn, &e)) return e;
             if (!ensure_streaming(conn, &e)) return e;
             if (!ensure_ancillary_rights(conn, &e)) return e;
+            if (!ensure_franchises(conn, true, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -358,6 +361,12 @@ namespace greenlight::application::career
         }
         // Then networks, record labels and goods companies, with their monthly review.
         if (!ensure_ancillary_rights(writer_, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        // Careers that predate T6.3 find the series among the films made before they began, once.
+        if (!ensure_franchises(writer_, false, &e))
         {
             close_career();
             return fail(error_message, e);

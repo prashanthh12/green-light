@@ -212,11 +212,6 @@ func selected_source() -> Dictionary:
 
 # ------------------------------------------------------------------- wording
 
-func _money(minor: int, currency: String) -> String:
-	var info: Dictionary = hq._money_lookup.get(currency, {})
-	return client.native.format_money(minor, int(info.get("scale", 2)), String(info.get("symbol", currency + " ")))
-
-
 func _list(text) -> String:
 	return "" if text == null else String(text)
 
@@ -237,13 +232,6 @@ func _terms_text(r: Dictionary) -> String:
 		"merchandise":
 			return "Merchandise in %s for %s from %s" % [_list(r.get("markets")), _months_text(months), r.get("starts_at_date", "")]
 	return "Television in %s for %s from %s" % [_list(r.get("markets")), _months_text(months), r.get("starts_at_date", "")]
-
-
-# Card headings carry names and amounts of any length: they wrap instead of widening the pane.
-func _wrapped(text: String) -> Label:
-	var l := CareerTheme.heading(text, 18)
-	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	return l
 
 
 func _price_text(r: Dictionary) -> String:
@@ -687,22 +675,6 @@ func _build_dialogs() -> void:
 	add_child(_remake_dialog)
 	for d in [_sign_dialog, _dialog, _remake_dialog]:
 		CareerTheme.settle_dialog(d)
-
-
-func _line(form: GridContainer, caption: String, length: int) -> LineEdit:
-	var l := Label.new()
-	l.text = caption
-	form.add_child(l)
-	var e := LineEdit.new()
-	e.max_length = length
-	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	form.add_child(e)
-	return e
-
-
-func _show_choice(o: OptionButton, on: bool) -> void:
-	o.visible = on
-	o.get_parent().get_child(o.get_index() - 1).visible = on
 
 
 ## Opens the dialog for a new offer, or to answer `counter` (a rights_talks row) with other terms.

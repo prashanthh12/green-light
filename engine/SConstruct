@@ -66,6 +66,7 @@ sources += [
     "src/application/career/film_facts.cpp",
     "src/application/career/streaming_rights.cpp",
     "src/application/career/ancillary_rights.cpp",
+    "src/application/career/franchises.cpp",
     "src/application/career/career_runtime.cpp",
     "src/persistence/career/career_schema.cpp",
     "src/persistence/career/career_repository.cpp",

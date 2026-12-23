@@ -92,4 +92,4 @@ Rules: ADR 0013, rule version `t6-ancillary-1` (id 22). **Every number is provis
 
 ## 4. Open items
 
-See ADR 0013. The main one is approval of the numbers. Merchandise within a franchise belongs to T6.3.
+See ADR 0013. The main one is approval of the numbers. Merchandise within a franchise was added in T6.3 (ADR 0014).

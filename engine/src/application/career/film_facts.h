@@ -68,6 +68,8 @@ namespace greenlight::application::career::rights_detail
         std::map<std::int64_t, std::int64_t> admissions; // by market
         std::map<std::int64_t, std::int64_t> openings;   // latest cinema opening by market
         std::map<std::int64_t, std::int64_t> awareness;  // from the film's own publicity
+        std::optional<std::int64_t> franchise_standing;  // T6.3: of the series it belongs to, if any
+        std::int64_t franchise_films = 0;                // how many of them the public has seen
     };
     bool load_film(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t now, std::optional<Film>& out, std::string* e);
 

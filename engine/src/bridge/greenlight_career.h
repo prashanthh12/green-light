@@ -66,6 +66,8 @@ namespace godot
         Dictionary get_format_options(int64_t project_id);
         Dictionary get_license_quote(const Dictionary &args);
         Dictionary get_rights_quote(const Dictionary &args);
+        Dictionary get_franchise_outlook(int64_t project_id, int64_t franchise_id, int64_t release_at);
+        Dictionary get_crossover_quote(int64_t film_id);
         int64_t submit_export(const String &destination_path);
         int64_t submit_import(const String &source_path, bool replace_existing = false);
         void request_cancel();

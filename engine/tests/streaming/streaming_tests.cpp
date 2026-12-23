@@ -771,7 +771,7 @@ namespace
 
     bool ot001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 10, "migration 010 is the latest");
+        CHECK(pc::latest_career_schema_version() == 11, "migration 011 is the latest");
         const fs::path root = fresh_dir("ot001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(platform_id||':'||market_id||':'||share_bp) FROM platform_market)||(SELECT group_concat(subscribers) FROM platform_subscribers)"
@@ -854,11 +854,11 @@ namespace
         const std::map<std::string, std::string> where = {
             {"company", "id NOT IN " + buyers},
             {"company_role", "company_id NOT IN " + buyers},
-            {"account", "company_id NOT IN " + buyers + " AND code NOT IN('4600','4700','5700','5800','4810','4820','4830','4840','4900','5900','5950')"},
+            {"account", "company_id NOT IN " + buyers + " AND code NOT IN('4600','4700','5700','5800','4810','4820','4830','4840','4850','4900','5900','5950')"},
             {"journal_entry", "company_id NOT IN " + buyers},
             {"journal_line", "entry_id NOT IN(SELECT id FROM src.journal_entry WHERE company_id IN " + buyers + ")"},
-            {"rule_version", "id NOT IN(21,22)"},
-            {"scheduled_event", "kind NOT LIKE 'license.%' AND kind NOT LIKE 'streaming.%' AND kind NOT LIKE 'ancillary.%'"},
+            {"rule_version", "id NOT IN(21,22,23)"},
+            {"scheduled_event", "kind NOT LIKE 'license.%' AND kind NOT LIKE 'streaming.%' AND kind NOT LIKE 'ancillary.%' AND kind NOT LIKE 'franchise.%'"},
         };
         const std::int64_t tables = scalar(c, "SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'migration_history';");
         for (std::int64_t i = 0; i < tables; ++i)
@@ -868,8 +868,14 @@ namespace
             const std::string cols = text_scalar(c, "SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info('" + t + "') ORDER BY cid);");
             const auto w = where.find(t);
             const std::string filter = w == where.end() ? "" : " WHERE " + w->second;
+            std::string from_cols = cols; // T6.3: a film of a series is an ordinary film in an older game
+            const std::string series = t == "project_plan" ? "origin_kind" : (t == "audience_snapshot" ? "source" : "");
+            if (!series.empty())
+            {
+                from_cols.replace(from_cols.find(series), series.size(), "CASE " + series + " WHEN 'franchise' THEN '" + (t == "project_plan" ? "studio_concept" : "announcement") + "' ELSE " + series + " END");
+            }
             CHECK(c.execute(("DELETE FROM main." + t + ";").c_str()) &&
-                      c.execute(("INSERT INTO main." + t + "(" + cols + ") SELECT " + cols + " FROM src." + t + filter + ";").c_str()),
+                      c.execute(("INSERT INTO main." + t + "(" + cols + ") SELECT " + from_cols + " FROM src." + t + filter + ";").c_str()),
                   "copy " + t + ": " + c.last_error());
         }
         for (const std::string& sql : triggers) CHECK(c.execute(sql.c_str()), "trigger: " + c.last_error());
@@ -919,7 +925,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.1 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 10, "upgraded to schema 10");
+        CHECK(scalar(c, "PRAGMA user_version;") == 11, "upgraded to schema 11");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM platform_profile;") > 0 && scalar(c, "SELECT count(*) FROM platform_subscribers;") > 0, "platforms arrive with subscribers");
         REQUIRE(check_all(c, why));

@@ -1,6 +1,7 @@
 #include "ancillary_rights.h"
 
 #include "film_facts.h"
+#include "franchises.h"
 #include "release_operations.h"
 #include "world_data_pack.h"
 
@@ -173,6 +174,7 @@ namespace greenlight::application::career
             rate = scaled(rate, music ? music_genre_bp(f.genre) : goods_genre_bp(f.genre), 10'000);
             rate = scaled(rate, b.strength, 10'000);
             rate = scaled(rate, taste_bp(b, f.genre), 10'000);
+            if (!music) rate = scaled(rate, franchise_goods_bp(f.franchise_standing, f.franchise_films), 10'000);
             std::int64_t units = 0;
             for (std::int64_t m : territory)
             {

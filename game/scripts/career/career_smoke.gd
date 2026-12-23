@@ -2,7 +2,7 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-028): drives the real
+# GD-T6-036): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
@@ -233,6 +233,7 @@ func _run_all() -> void:
 	await _run_t6(uuid)
 	await _run_streaming(uuid)
 	await _run_rights(uuid)
+	await _run_franchises(uuid)
 	UiSettings.forget_career(uuid)
 
 	_remove_tree(smoke_abs)
@@ -1907,3 +1908,424 @@ func _unseen_film(hq) -> void:
 		and bool(after.get("screened", false)) and page._d_screening.disabled and paid > 0 and paid == int(before.get("screening_minor", 0))
 		and int(after.get("high_minor", 0)) != int(before.get("high_minor", 0)),
 		"movie=%d before=%s after=%s warned=%s offered=%s paid=%d" % [movie, str(before), str(after), warned, offered, paid])
+
+
+# ------------------------------------------------------------ T6.3 franchises
+
+const FRANCHISE_PRIVATE := ["project_id", "buzz", "permit_ends_at"]
+
+
+## Waits for something a page has asked the engine to do.
+func _until(ready: Callable, frames: int = 600) -> bool:
+	for _i in frames:
+		await get_tree().process_frame
+		if ready.call():
+			await _frames(3)
+			return true
+	return false
+
+
+func _press(under: Node, text: String) -> bool:
+	for b in under.find_children("*", "Button", true, false):
+		if b.text == text and not b.is_queued_for_deletion() and b.is_visible_in_tree() and not b.disabled:
+			b.pressed.emit()
+			return true
+	return false
+
+
+func _says(under: Node, part: String) -> bool:
+	for l in under.find_children("*", "Label", true, false):
+		if l.text.find(part) >= 0 and not l.is_queued_for_deletion() and l.is_visible_in_tree():
+			return true
+	return false
+
+
+func _franchise_film(franchise: int, title: String) -> Dictionary:
+	for x in client.query({"kind": "franchise_films", "entity_id": franchise, "role": "all", "limit": 200}).get("rows", []):
+		if String(x.get("title", "")) == title:
+			return x
+	return {}
+
+
+func _plan_from_dialog(page, franchise: int, relation: String, title: String, follows: String = "", partner: int = 0) -> Dictionary:
+	page.open_plan(franchise)
+	page._p_title.text = title
+	page._p_relation.select(page.RELATIONS.find(relation))
+	page._relation_changed()
+	for i in page._p_follows.item_count:
+		if follows != "" and page._p_follows.get_item_text(i) == follows:
+			page._p_follows.select(i)
+	for i in page._p_partner.item_count:
+		if partner > 0 and int(page._p_partner.get_item_metadata(i)) == partner:
+			page._p_partner.select(i)
+	page._p_phase.select(page._p_phase.item_count - 1)
+	page._describe_plan()
+	await _frames(2)
+	await _shot("103_franchise_plan_%s" % relation)
+	page._plan()
+	page._plan_dialog.hide()
+	await _until(func() -> bool: return not _franchise_film(franchise, title).is_empty())
+	return _franchise_film(franchise, title)
+
+
+# Offers one and a half times the asking fee, first to `wanted`, then to the least known who is free.
+func _hire(project: int, role_kind: String, profession: String, wanted: int = 0) -> int:
+	var role_id := 0
+	for role in client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []):
+		if String(role.get("role_kind", "")) == role_kind and int(role.get("billing_order", 0)) == 1:
+			role_id = int(role.get("id", 0))
+	var ids: Array = [wanted] if wanted > 0 else []
+	for person in client.query({"kind": "people", "role": profession, "sort": "popularity", "ascending": true, "limit": 60}).get("rows", []):
+		ids.append(int(person.get("id", 0)))
+	for id in ids:
+		var q: Dictionary = client.native.get_talent_quote(id, role_kind)
+		if not bool(q.get("ok", false)) or int(q.get("fee_minor", 0)) <= 0:
+			continue
+		var o := await _wait(client.studio_command("make_offer", {"role_id": role_id, "person_id": id, "amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
+		if bool(o.get("ok", false)):
+			return id
+	return 0
+
+
+func _run_franchises(uuid: String) -> void:
+	var tree := get_tree()
+	var r := await _wait(client.open_career(uuid, _cb))
+	if not bool(r.get("ok", false)):
+		_check("GD-T6-029", "career reopened for franchises", false, str(r))
+		return
+	app.show_hq()
+	await _frames(2)
+	var hq = app.current_screen()
+	hq.open_franchise(0)
+	await _frames(3)
+	var page = hq.franchises()
+
+	# Public side: the series of other studios, with what they have not announced left out.
+	var rivals: Array = client.query({"kind": "franchises", "role": "partners", "limit": 100}).get("rows", [])
+	var leaks: PackedStringArray = []
+	var listed := 0
+	for f in rivals:
+		var films: Dictionary = client.query({"kind": "franchise_films", "entity_id": int(f.get("id", 0)), "limit": 100})
+		if _leaks(films) != "":
+			leaks.append(_leaks(films))
+		for x in films.get("rows", []):
+			listed += 1
+			for k in FRANCHISE_PRIVATE:
+				if x.get(k) != null:
+					leaks.append("%s shows %s" % [x.get("title", ""), k])
+			if String(x.get("state", "")) == "planned":
+				leaks.append("%s is a secret plan" % x.get("title", ""))
+	var empty: bool = page.selected_franchise().is_empty() and _says(page._mine_box, "Turn a film into a series")
+	await _shot("100_franchises_none_yet")
+	if not rivals.is_empty():
+		page.select_franchise(int(rivals[0].get("id", 0)))
+	await _frames(3)
+	await _shot("101_franchises_industry")
+	_check("GD-T6-029", "Franchises explains itself, lists the series of other studios with their films and characters, and keeps rivals' plans private",
+		empty and rivals.size() >= 1 and listed >= 2 and page._industry_table.total() >= rivals.size() and _says(page._industry_box, "The first film") and leaks.is_empty(),
+		"empty=%s rivals=%d films=%d leaks=%s" % [empty, rivals.size(), listed, ", ".join(leaks)])
+
+	# Every dialog fits; a franchise grows out of the player's film and names its hero.
+	var movie := 0
+	for m in client.query({"kind": "franchise_candidates", "limit": 50}).get("rows", []):
+		if String(m.get("title", "")) == "Smoke Reel":
+			movie = int(m.get("id", 0))
+	page.open_found(movie)
+	page._f_name.text = "Smoke Cycle"
+	page._f_hero.text = "Mags Tull"
+	page._f_theme.text = "Two projectionists and a cinema that will not close."
+	await _frames(3)
+	var hinted: bool = page._f_hero.placeholder_text.begins_with("Optional: whom ")
+	await _shot("102_franchise_new")
+	page._found()
+	page._found_dialog.hide()
+	await _until(func() -> bool: return not page.selected_franchise().is_empty())
+	var id := int(page.selected_franchise().get("id", 0))
+	for spec in [["add_character", "Old Bellows"], ["add_phase", "The First Reel"]]:
+		page.open_name(spec[0], id)
+		page._n_name.text = spec[1]
+		await _frames(2)
+		page._add_named()
+		page._name_dialog.hide()
+		var kind := "franchise_characters" if spec[0] == "add_character" else "franchise_phases"
+		var want := 2 if spec[0] == "add_character" else 1
+		await _until(func() -> bool: return int(client.query({"kind": kind, "entity_id": id, "limit": 1}).get("total", 0)) == want)
+	var made: Dictionary = client.query({"kind": "franchises", "entity_id": id, "limit": 1}).get("rows", [{}])[0]
+	_check("GD-T6-030", "a franchise is founded around a finished film; its lead is on record as the hero, and characters and phases can be added",
+		movie > 0 and hinted and id > 0 and String(made.get("hero", "")) == "Mags Tull" and made.get("hero_actor") != null and made.get("standing") != null
+		and int(made.get("characters", 0)) == 2 and int(made.get("phases", 0)) == 1, "movie=%d hinted=%s made=%s" % [movie, hinted, str(made)])
+
+	# Plans: a sequel, a prequel and a crossover, in the order of the story; a public plan has a price.
+	var cash := int(client.summary().get("cash_minor", 0))
+	var two := await _plan_from_dialog(page, id, "sequel", "Smoke Reel 2")
+	var zero := await _plan_from_dialog(page, id, "prequel", "Smoke Reel Zero")
+	var partner := int(rivals[0].get("id", 0)) if not rivals.is_empty() else 0
+	var meeting := await _plan_from_dialog(page, id, "crossover", "Smoke and Neighbours", "Smoke Reel", partner)
+	var order: PackedStringArray = []
+	for x in page.films_of(id):
+		order.append(String(x.get("title", "")))
+	var free := int(client.summary().get("cash_minor", 0)) == cash
+	for x in [two, zero]:
+		await _wait(client.studio_command("announce_film", {"film_id": int(x.get("id", 0))}, _cb))
+	page.refresh()
+	await _frames(3)
+	await _shot("104_franchise_plans")
+	page.ask_to_drop(_franchise_film(id, "Smoke Reel Zero"))
+	await _frames(3)
+	var warned: bool = page._confirm_text.text.find("points of its standing") >= 0
+	await _shot("105_franchise_drop")
+	page._confirmed.call()
+	page._confirm.hide()
+	await _until(func() -> bool: return String(_franchise_film(id, "Smoke Reel Zero").get("state", "")) == "dropped")
+	var after: Dictionary = client.query({"kind": "franchises", "entity_id": id, "limit": 1}).get("rows", [{}])[0]
+	_check("GD-T6-031", "films are planned from the dialog at no cost, in the order of the story; dropping an announced one costs standing, as the question says",
+		", ".join(order) == "Smoke Reel Zero, Smoke Reel, Smoke and Neighbours, Smoke Reel 2" and free and warned
+		and int(made.get("standing", 0)) - int(after.get("standing", 0)) == int(client.native.get_studio_catalogue().get("franchise", {}).get("dropped_cost", -1))
+		and String(meeting.get("permit_state", "")) == "needed" and page.films_of(id).size() == 3,
+		"order=%s free=%s warned=%s standing=%s to %s meeting=%s" % [", ".join(order), free, warned, made.get("standing"), after.get("standing"), str(meeting)])
+
+	# The sequel becomes a project with its hero already in the lead.
+	page.open_start(two)
+	page._s_tier.select(0)
+	await _frames(3)
+	await _shot("106_franchise_start")
+	page._start_film()
+	page._start_dialog.hide()
+	await _until(func() -> bool: return hq.current_page_name() == "Productions" and _franchise_film(id, "Smoke Reel 2").get("project_id") != null)
+	var project := int(_franchise_film(id, "Smoke Reel 2").get("project_id", 0))
+	var row := _project_row(project)
+	var lead := {}
+	for role in client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []):
+		if String(role.get("role_kind", "")) == "lead_actor" and int(role.get("billing_order", 0)) == 1:
+			lead = role
+	var choices := 0
+	for o in hq._productions._detail.find_children("*", "OptionButton", true, false):
+		if o.selected > 0 and o.get_item_text(o.selected) == "Mags Tull" and not o.is_queued_for_deletion():
+			choices += 1
+	(hq._productions._detail.get_parent() as ScrollContainer).scroll_vertical = 860
+	await _frames(2)
+	await _shot("107_franchise_cast")
+	_check("GD-T6-032", "a planned film starts as a project of its franchise; the hero has the lead, and the cast list says who played the part before",
+		project > 0 and String(row.get("franchise_name", "")) == "Smoke Cycle" and String(row.get("follows_title", "")) == "Smoke Reel" and String(lead.get("character_name", "")) == "Mags Tull"
+		and lead.get("performer_id") != null and choices == 1 and _says(hq._productions._detail, "last played by") and _says(hq._productions._detail, "a sequel to Smoke Reel"),
+		"project=%s lead=%s choices=%d" % [str(row), str(lead), choices])
+
+	# Another studio's characters: ask low, hear a price, sign it. Its fee leaves once.
+	var talk := {}
+	hq.open_franchise(id)
+	await _frames(3)
+	page = hq.franchises()
+	page.open_ask(int(meeting.get("id", 0)))
+	await _frames(3)
+	var ask_fits := _dialog_fits(page._ask_dialog)
+	await _shot("108_crossover_ask")
+	page._a_fee.value = maxf(1.0, page._a_fee.value * 0.8)
+	page._send_ask()
+	page._ask_dialog.hide()
+	await _until(func() -> bool: return int(client.query({"kind": "crossover_talks", "role": "open", "limit": 1}).get("total", 0)) == 1)
+	for _i in 6:
+		await _advance_days(2)
+		talk = client.query({"kind": "crossover_talks", "limit": 1}).get("rows", [{}])[0]
+		if String(talk.get("state", "")) != "theirs":
+			break
+	page.show_tab("Crossovers")
+	await _frames(3)
+	await _shot("109_crossover_offer")
+	var answered := String(talk.get("state", ""))
+	cash = int(client.summary().get("cash_minor", 0))
+	if answered == "mine":
+		page.ask_to_sign(talk)
+		await _frames(3)
+		await _shot("110_crossover_sign")
+		page._confirmed.call()
+		page._confirm.hide()
+		await _until(func() -> bool: return String(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash)
+	talk = client.query({"kind": "crossover_talks", "limit": 1}).get("rows", [{}])[0]
+	var paid := cash - int(client.summary().get("cash_minor", 0))
+	_check("GD-T6-033", "a crossover needs the other studio's permission: a low offer is answered with a price, and signing pays exactly that",
+		ask_fits and answered == "mine" and String(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0)),
+		"fits=%s answered=%s talk=%s paid=%d" % [ask_fits, answered, str(talk), paid])
+
+	await _franchise_sequel(hq, id, project, int(lead.get("performer_id", 0)) if lead.get("performer_id") != null else 0)
+
+	# Mail, the calendar and Home lead here; everything fits at 130% with no figure cut.
+	var letters := 0
+	var linked := 0
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	for m in client.query({"kind": "inbox", "limit": 400}).get("rows", []):
+		var kind := String(m.get("kind", ""))
+		if kind.begins_with("franchise."):
+			letters += 1
+			if await _mail_offers(hq, m, "See Offer" if kind == "franchise.crossover_offer" else "Open Franchises"):
+				linked += 1
+	var unnamed: PackedStringArray = []
+	var dates := 0
+	for e in client.query({"kind": "events", "sort": "due", "ascending": true, "limit": 500}).get("rows", []):
+		if not hq.EVENT_LABELS.has(String(e.get("kind", ""))):
+			unnamed.append(String(e.get("kind", "")))
+		if String(e.get("kind", "")).begins_with("franchise."):
+			dates += 1
+	var steps: Array = hq.next_steps().filter(func(st: Dictionary) -> bool: return String(st.get("page", "")) == "Franchises")
+	var crowded: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(tree, scale)
+		hq.open_franchise(id)
+		await _frames(3)
+		page = hq.franchises()
+		page.select_franchise(partner)
+		for tab in page.TABS:
+			page.show_tab(tab)
+			await _frames(3)
+			if not hq.layout_fits():
+				crowded.append("%s at %d%% needs %s" % [tab, int(scale * 100.0), str(hq.layout_need())])
+			for v in _cut_values(page):
+				crowded.append("%s at %d%% cuts %s" % [tab, int(scale * 100.0), v])
+			for t in page.tables():
+				var wide := 0.0
+				for i in t.columns.size():
+					wide += t._tree.get_column_width(i)
+				var room: float = t._tree.size.x - t._tree.get_theme_stylebox("panel").get_minimum_size().x
+				if t.is_visible_in_tree() and wide > room + 1.0:
+					crowded.append("%s at %d%% has a table that scrolls sideways: %d of %d" % [tab, int(scale * 100.0), int(wide), int(room)])
+		page.show_tab("Your Franchises")
+		var openers := {
+			"New Franchise": [page._found_dialog, func() -> void: page.open_found(0)],
+			"Plan a Film": [page._plan_dialog, func() -> void: page.open_plan(id)],
+			"Add Character": [page._name_dialog, func() -> void: page.open_name("add_character", id)],
+			"Start Film": [page._start_dialog, func() -> void: page.open_start(_franchise_film(id, "Smoke and Neighbours"))],
+			"Ask": [page._ask_dialog, func() -> void: page.open_ask(int(meeting.get("id", 0)))],
+			"Drop": [page._confirm, func() -> void: page.ask_to_drop(_franchise_film(id, "Smoke and Neighbours"))],
+		}
+		for name in openers:
+			var d: Window = openers[name][0]
+			openers[name][1].call()
+			await _frames(3)
+			if not _dialog_fits(d):
+				crowded.append("%s at %d%%: %s from %s" % [name, int(scale * 100.0), str(d.size), str(d.position)])
+			d.hide()
+		if scale > 1.0:
+			await _frames(2)
+			await _shot("116_franchises_large_interface")
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T6-036", "franchise mail and Home's next steps open Franchises, the calendar names every event, and the page and its dialogs fit at 100% and 130% with no figure cut",
+		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") == 1 and _mail_count("franchise.hopes") == 1 and dates > 0 and steps.size() >= 1 and unnamed.is_empty() and crowded.is_empty(),
+		"mail=%d linked=%d dates=%d steps=%d unnamed=%s crowded=%s" % [letters, linked, dates, steps.size(), ", ".join(unnamed), ", ".join(crowded)])
+	app.show_main_menu()
+	await _frames(2)
+	await _wait(client.close_career(_cb))
+
+
+# The sequel is cast, made with a scene after its credits, and shown; audiences then judge the franchise again.
+func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
+	var cast := [await _hire(project, "director", "director"), await _hire(project, "writer", "writer"), await _hire(project, "lead_actor", "actor", star)]
+	var stage := ""
+	var greenlit := false
+	var notes := ""
+	var tease := {}
+	for _i in 60:
+		var r := await _advance_days(10)
+		if not bool(r.get("ok", false)):
+			notes = str(r)
+			break
+		var p := _project_row(project)
+		stage = String(p.get("stage", ""))
+		if stage == "development" and not greenlit and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
+			var g := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
+			greenlit = bool(g.get("ok", false))
+			if greenlit:
+				await _wait(client.studio_command("announce", {"project_id": project}, _cb))
+			else:
+				notes = str(g)
+		elif stage in ["preproduction", "shooting"] and tease.is_empty():
+			tease = await _teaser_from_dialog(hq, project)
+		if stage == "release_ready" or stage == "cancelled":
+			break
+	var made := _project_row(project)
+	_check("GD-T6-034", "the sequel gets a scene after its credits from the dialog, at the price shown, and people are told what to expect",
+		stage == "release_ready" and bool(tease.get("fits", false)) and int(tease.get("cost", 0)) > 0 and int(tease.get("cost", 0)) == int(tease.get("paid", -1))
+		and String(made.get("teases_title", "")) == "Smoke and Neighbours" and _mail_count("franchise.hopes") == 1,
+		"cast=%s stage=%s greenlit=%s tease=%s made=%s %s" % [str(cast), stage, greenlit, str(tease), str(made), notes])
+	if stage != "release_ready":
+		return
+
+	hq.open_project(project)
+	await _frames(3)
+	var prod = hq._productions
+	prod._open_release(made)
+	await _frames(3)
+	for entry in prod._release_lines:
+		if int(entry["market_id"]) == hq._home_market_id():
+			entry["check"].button_pressed = true
+	await _frames(2)
+	var release_at := int(prod._release_date.get_item_metadata(prod._release_date.selected))
+	var look: Dictionary = client.native.get_franchise_outlook(project, 0, release_at)
+	var home_fatigue := 0
+	for m in look.get("markets", []):
+		if int(m.get("market_id", 0)) == hq._home_market_id():
+			home_fatigue = int(m.get("fatigue", 0))
+	var honest: bool = prod._release_fatigue.visible and (prod._release_fatigue.text.find("still tired") >= 0) == (home_fatigue > 0)
+	await _shot("113_franchise_release")
+	prod._plan_release()
+	prod._release_dialog.hide()
+	var before: Dictionary = client.query({"kind": "franchises", "entity_id": id, "limit": 1}).get("rows", [{}])[0]
+	await _until(func() -> bool: return int(client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("total", 0)) == 1)
+	for _i in 30:
+		await _advance_days(7)
+		if String(_project_row(project).get("stage", "")) == "catalogue":
+			break
+	hq.open_franchise(id)
+	await _frames(4)
+	var page = hq.franchises()
+	await _shot("114_franchise_after_sequel")
+	page._mine_box.get_parent().scroll_vertical = 100000
+	await _frames(2)
+	await _shot("114b_franchise_history")
+	var now: Dictionary = page.selected_franchise()
+	var film := _franchise_film(id, "Smoke Reel 2")
+	var tired: String = page.rest_text(id)
+	hq.show_movie(int(film.get("movie_id", 0)) if film.get("movie_id") != null else 0)
+	await _frames(3)
+	await _shot("115_franchise_on_profile")
+	var named := false
+	for b in hq.profile().find_children("*", "Button", true, false):
+		named = named or b.text == "Smoke Cycle: sequel"
+	var played := false
+	for c in client.query({"kind": "movie_credits", "entity_id": int(film.get("movie_id", 0)) if film.get("movie_id") != null else -1, "limit": 50}).get("rows", []):
+		played = played or (c.get("character_name") != null and String(c.get("character_name")) == "Mags Tull")
+	hq.profile().hide()
+	_check("GD-T6-035", "the release dialog is honest about tired audiences; after its run the sequel moves the standing, and its profile names the franchise and the hero",
+		honest and String(film.get("state", "")) == "released" and int(now.get("films", 0)) == 2 and now.get("standing") != null and now.get("standing") != before.get("standing")
+		and int(client.query({"kind": "franchise_history", "entity_id": id, "limit": 1}).get("total", 0)) == 3 and tired.find("Smoke Reel 2") == 0 and named and played,
+		"honest=%s fatigue=%d film=%s before=%s now=%s tired='%s' named=%s played=%s" % [honest, home_fatigue, str(film), before.get("standing"), now.get("standing"), tired, named, played])
+
+
+func _mail_count(kind: String) -> int:
+	var n := 0
+	for m in client.query({"kind": "inbox", "limit": 500}).get("rows", []):
+		if String(m.get("kind", "")) == kind:
+			n += 1
+	return n
+
+
+func _teaser_from_dialog(hq, project: int) -> Dictionary:
+	var fits := true
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		hq._productions.open_teaser(_project_row(project))
+		await _frames(3)
+		fits = fits and _dialog_fits(hq._productions._tease_dialog)
+		if scale > 1.0:
+			hq._productions._tease_dialog.hide()
+	var prod = hq._productions
+	await _shot("111_franchise_scene_after_credits")
+	var cost: int = prod.teaser_cost()
+	var cash := int(client.summary().get("cash_minor", 0))
+	prod._make_teaser()
+	prod._tease_dialog.hide()
+	await _until(func() -> bool: return _project_row(project).get("teases_title") != null and int(client.summary().get("cash_minor", 0)) != cash)
+	await _shot("112_franchise_project")
+	return {"fits": fits, "cost": cost, "paid": cash - int(client.summary().get("cash_minor", 0))}

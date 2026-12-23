@@ -125,7 +125,19 @@ namespace greenlight::application::career
         OfferRights = 22,   // T6.2 television, music, remake and merchandise rights (ancillary_rights.h)
         AcceptRights = 23,
         DeclineRights = 24,
-        StartRemake = 25
+        StartRemake = 25,
+        CreateFranchise = 26, // T6.3 franchises (franchises.h)
+        AddPhase = 27,
+        AddCharacter = 28,
+        PlanFilm = 29,
+        AnnounceFilm = 30,
+        DropFilm = 31,
+        StartFilm = 32,
+        CastCharacter = 33,
+        TeaseFilm = 34,
+        OfferCrossover = 35,
+        AcceptCrossover = 36,
+        DeclineCrossover = 37
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -169,6 +181,15 @@ namespace greenlight::application::career
         std::int64_t buyer_id = 0;
         std::int64_t royalty_bp = 0;
         std::int64_t grant_id = 0;
+        // T6.3 franchises (names in title, a theme in logline, movie_id, person_id, project_id, role_id, negotiation_id and amount_minor above)
+        std::int64_t franchise_id = 0;
+        std::int64_t film_id = 0;     // franchise_film
+        std::int64_t follows_id = 0;  // franchise_film
+        std::int64_t partner_id = 0;  // franchise
+        std::int64_t phase_id = 0;
+        std::int64_t character_id = 0;
+        std::string relation;
+        std::string hero;             // the leading character of the first film
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */

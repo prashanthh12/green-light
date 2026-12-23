@@ -1,4 +1,6 @@
 #include "release_operations.h"
+
+#include "franchises.h"
 #include "career_outcomes.h"
 #include "premium_formats.h"
 #include "ancillary_rights.h"
@@ -1215,6 +1217,10 @@ namespace greenlight::application::career
                     CompanyLite d;
                     if (!load_company_lite(t.conn, r.distributor_id, d, e)) return false;
                     r.awareness = std::max(r.awareness, release_push_awareness(d.reputation));
+                    // T6.3: people who saw another film of the franchise not long ago are less curious.
+                    std::int64_t tired = 0, hopes = r.anticipation;
+                    if (!franchise_opening(t.conn, r.project_id, r.market_id, r.release_at, t.today, tired, hopes, e)) return false;
+                    if (tired > 0) r.anticipation = hopes;
                     r.status = "booking";
                     r.dirty = true;
                     opening.insert(r.run_id);
@@ -1696,6 +1702,13 @@ namespace greenlight::application::career
                 // T5: the result goes on the public record and moves reputation and talent popularity.
                 ReleaseOutcome outcome;
                 if (!apply_release_outcome(t.conn, run_id, verdict, t.today, outcome, e)) return false;
+                std::string standing; // T6.3: what the film did to its franchise
+                {
+                    std::int64_t movie = 0;
+                    Sql m(t.conn, "SELECT movie_id FROM release_run WHERE id=?;");
+                    m.i(run_id);
+                    if (!m.one(movie, e) || !franchise_judged(t.conn, movie, outcome.audience_score * 100, t.today, standing, e)) return false;
+                }
                 std::string moves;
                 for (std::size_t i = 0; i < outcome.talent.size() && i < 3U; ++i)
                 {
@@ -1706,7 +1719,7 @@ namespace greenlight::application::career
                                    title + " has left cinemas. Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs " +
                                        money(t.conn, costs, prod.currency) + ". Audience score " + num(outcome.audience_score) +
                                        ". Studio reputation " + points(outcome.reputation_before) + " -> " + points(outcome.reputation_after) + "." +
-                                       (moves.empty() ? std::string() : moves + ".") +
+                                       (moves.empty() ? std::string() : moves + ".") + standing +
                                        " Verdict thresholds and outcome rules are provisional; settlement terms were TEST-ONLY.",
                                    "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + ",\"verdict\":" + js(verdict) +
                                        ",\"audience_score\":" + num(outcome.audience_score) + ",\"reputation_before\":" + num(outcome.reputation_before) +

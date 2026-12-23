@@ -28,7 +28,11 @@ namespace greenlight::persistence::career
                    "FROM ancillary_offer o WHERE o.talk_id=k.id)||'}') WHEN e.kind='ancillary.payment' THEN EXISTS(SELECT 1 FROM ancillary_payment ap JOIN ancillary_grant g "
                    "ON g.id=ap.grant_id WHERE ap.id=e.subject_id AND " + player + " IN(g.grantor_id,g.grantee_id)) WHEN e.kind='ancillary.monthly' THEN EXISTS(SELECT 1 FROM "
                    "ancillary_grant g WHERE g.grantor_id=" + player + " AND g.kind IN('music','merchandise') AND g.state='active') ELSE EXISTS(SELECT 1 FROM ancillary_grant g "
-                   "WHERE g.id=e.subject_id AND " + player + " IN(g.grantor_id,g.grantee_id) AND (g.state IN('signed','active') OR e.kind='ancillary.remake')) END)";
+                   "WHERE g.id=e.subject_id AND " + player + " IN(g.grantor_id,g.grantee_id) AND (g.state IN('signed','active') OR e.kind='ancillary.remake')) END)"
+                   // Crossovers: only the player's own talks and permissions.
+                   " AND (e.kind NOT LIKE 'franchise.%' OR CASE WHEN e.kind='franchise.permit_end' THEN EXISTS(SELECT 1 FROM crossover_permit k WHERE k.id=e.subject_id AND "
+                   "k.state='active' AND k.holder_id=" + player + ") ELSE EXISTS(SELECT 1 FROM crossover_talk k WHERE k.id=e.subject_id AND k.status='open' AND " + player +
+                   " IN(k.owner_id,k.asker_id) AND e.payload_json='{\"revision\":'||(SELECT max(o.revision) FROM crossover_offer o WHERE o.talk_id=k.id)||'}') END)";
         }
 
         bool fail(std::string* error_message, std::string msg)
@@ -102,6 +106,13 @@ namespace greenlight::persistence::career
         {
             const std::string suf(suffix);
             return s.size() >= suf.size() && s.compare(s.size() - suf.size(), suf.size(), suf) == 0;
+        }
+
+        /** Something about the person who last played a character in a finished film (`a` the appearance, `p` the person). */
+        std::string last_performer(const std::string& character, const std::string& what, const std::string& more = "")
+        {
+            return "(SELECT " + what + " FROM character_appearance a JOIN movie mv ON mv.id=a.movie_id JOIN person p ON p.id=a.person_id WHERE a.character_id=" + character + " " + more +
+                   " ORDER BY mv.created_at DESC,mv.id DESC LIMIT 1)";
         }
 
         bool player_home_market(SqliteConnection& conn, std::int64_t& out)
@@ -183,6 +194,9 @@ namespace greenlight::persistence::career
                     "mv.id,mv.title,mv.genre_code AS genre,g.name AS genre_name,co.id AS studio_id,co.name AS studio_name,"
                     "mk.code AS market_code,hr.released_at,hr.gross_minor,hr.currency_code,hr.admissions,hr.audience_score,"
                     "mv.runtime_minutes,"
+                    "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
+                    "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
+                    "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
                     "(SELECT p.name FROM movie_credit mc JOIN person p ON p.id=mc.person_id WHERE mc.movie_id=mv.id AND mc.role_kind='director') AS director,"
                     "(SELECT p.name FROM movie_credit mc JOIN person p ON p.id=mc.person_id WHERE mc.movie_id=mv.id AND mc.role_kind='lead_actor' AND mc.billing_order=1) AS lead_actor";
                 q.from =
@@ -205,7 +219,8 @@ namespace greenlight::persistence::career
                 if (r.entity_id <= 0) return fail(error_message, "filmography requires entity_id (person).");
                 q.select =
                     "mv.id,mv.title,mc.role_kind,mc.billing_order,hr.released_at,co.name AS studio_name,hr.admissions,"
-                    "hr.gross_minor,hr.currency_code,hr.audience_score";
+                    "hr.gross_minor,hr.currency_code,hr.audience_score,"
+                    "(SELECT group_concat(c.name, ', ') FROM character_appearance a JOIN story_character c ON c.id=a.character_id WHERE a.movie_id=mv.id AND a.person_id=mc.person_id) AS character_name";
                 q.from =
                     "movie_credit mc JOIN movie mv ON mv.id=mc.movie_id JOIN project pr ON pr.id=mv.project_id "
                     "JOIN company co ON co.id=pr.lead_company_id LEFT JOIN public_release hr ON hr.movie_id=mv.id";
@@ -276,7 +291,15 @@ namespace greenlight::persistence::career
                 q.select =
                     "pr.id,pr.working_title AS title,pr.genre_code AS genre,g.name AS genre_name,pr.stage,pl.budget_tier,"
                     "pl.production_budget_minor AS budget_minor,pr.currency_code,pr.created_at,pl.greenlit_at,pl.completed_at,"
-                    "pl.cancelled_at,pl.origin_kind,(SELECT om.title FROM remake_project rr JOIN movie om ON om.id=rr.source_movie_id WHERE rr.project_id=pr.id) AS remake_of,pl.logline,pl.revisions_requested,pl.draft_due,pl.incidents,pl.announced_at,pl.trailer_at,"
+                    "pl.cancelled_at,pl.origin_kind,(SELECT om.title FROM remake_project rr JOIN movie om ON om.id=rr.source_movie_id WHERE rr.project_id=pr.id) AS remake_of,"
+                    "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
+                    "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
+                    "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
+                    "(SELECT x.id FROM franchise_film x WHERE x.project_id=pr.id) AS film_id,"
+                    "(SELECT COALESCE(bp.working_title,b.title) FROM franchise_film x JOIN franchise_film b ON b.id=x.follows_id LEFT JOIN project bp ON bp.id=b.project_id WHERE x.project_id=pr.id) AS follows_title,"
+                    "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.partner_id WHERE x.project_id=pr.id) AS partner_name,"
+                    "(SELECT COALESCE(tp.working_title,t.title) FROM franchise_teaser z JOIN franchise_film t ON t.id=z.film_id LEFT JOIN project tp ON tp.id=t.project_id WHERE z.project_id=pr.id) AS teases_title,"
+                    "pl.logline,pl.revisions_requested,pl.draft_due,pl.incidents,pl.announced_at,pl.trailer_at,"
                     "pl.suspended_reason,pl.pending_cost_minor,"
                     "(SELECT count(*) FROM script_revision sr WHERE sr.project_id=pr.id) AS drafts,"
                     "(SELECT sr.estimate_low FROM script_revision sr WHERE sr.project_id=pr.id ORDER BY sr.revision_no DESC LIMIT 1) AS script_low,"
@@ -318,6 +341,9 @@ namespace greenlight::persistence::career
                 q.select =
                     "pr.id,pr.working_title AS title,g.name AS genre_name,co.id AS studio_id,co.name AS studio_name,pr.stage,pl.budget_tier,"
                     "pl.greenlit_at,pl.announced_at,pl.completed_at,"
+                    "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
+                    "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
+                    "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
                     "(SELECT p.name FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
                     " WHERE k.project_id=pr.id AND ro.role_kind='director' AND k.status<>'terminated') AS director,"
                     "(SELECT p.name FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
@@ -343,10 +369,13 @@ namespace greenlight::persistence::career
                     "ro.id,ro.project_id,ro.role_kind,ro.billing_order,ro.required,"
                     "k.id AS contract_id,k.person_id,(SELECT p.name FROM person p WHERE p.id=k.person_id) AS person_name,k.fee_minor,k.status AS contract_status,"
                     "o.id AS offer_id,o.person_id AS offer_person_id,(SELECT p.name FROM person p WHERE p.id=o.person_id) AS offer_person_name,"
-                    "o.fee_minor AS offer_fee_minor,o.created_at AS offered_at";
+                    "o.fee_minor AS offer_fee_minor,o.created_at AS offered_at,ch.character_id,sc.name AS character_name," +
+                    last_performer("ch.character_id", "a.person_id", "AND mv.project_id<>ro.project_id") + " AS performer_id," +
+                    last_performer("ch.character_id", "p.name", "AND mv.project_id<>ro.project_id") + " AS performer_name";
                 q.from = "project_role ro JOIN project pr ON pr.id=ro.project_id "
                          "LEFT JOIN talent_contract k ON k.project_role_id=ro.id AND k.status<>'terminated' "
-                         "LEFT JOIN talent_offer o ON o.project_role_id=ro.id AND o.status='pending'";
+                         "LEFT JOIN talent_offer o ON o.project_role_id=ro.id AND o.status='pending' "
+                         "LEFT JOIN project_character ch ON ch.project_role_id=ro.id LEFT JOIN story_character sc ON sc.id=ch.character_id";
                 q.where.push_back(own_project);
                 add_int_filter(q, "ro.project_id=?", r.entity_id);
                 q.sorts = {{"role", "ro.id"}};
@@ -1227,6 +1256,179 @@ namespace greenlight::persistence::career
                 return true;
             }
             // ---------------------------------------------------------------- T5 career standing
+            // ---------------------------------------------------------------- T6.3 franchises (ADR 0014)
+            // A rival's film appears once it was announced, greenlit or finished; its plans before that are its own business.
+            if (r.kind == "franchises")
+            {
+                const std::string known = "(f.owner_id=" + player + " OR x.announced_at IS NOT NULL OR xm.id IS NOT NULL OR xl.greenlit_at IS NOT NULL)";
+                const std::string films = "FROM franchise_film x LEFT JOIN movie xm ON xm.project_id=x.project_id LEFT JOIN project_plan xl ON xl.project_id=x.project_id "
+                                          "WHERE x.franchise_id=f.id AND x.dropped_at IS NULL AND " + known;
+                const std::string seen = "FROM franchise_film x JOIN movie xm ON xm.project_id=x.project_id JOIN public_release h ON h.movie_id=xm.id WHERE x.franchise_id=f.id";
+                const std::string star = "(SELECT c.id FROM story_character c WHERE c.franchise_id=f.id ORDER BY (SELECT count(*) FROM character_appearance a WHERE a.character_id=c.id "
+                                         "AND a.role_kind='lead_actor') DESC,c.id LIMIT 1)";
+                q.select =
+                    "f.id,f.name,f.theme,f.owner_id,co.name AS owner_name,(f.owner_id=" + player + ") AS is_mine,f.origin,f.created_at,f.standing,"
+                    "(SELECT count(*) " + seen + ") AS films,(SELECT count(*) " + films + " AND xm.id IS NULL) AS upcoming,"
+                    "(SELECT count(*) FROM story_character c WHERE c.franchise_id=f.id) AS characters,"
+                    "(SELECT count(*) FROM franchise_phase h WHERE h.franchise_id=f.id) AS phases,"
+                    "(SELECT xm.title " + seen + " ORDER BY h.released_at DESC,xm.id DESC LIMIT 1) AS last_title,(SELECT max(h.released_at) " + seen + ") AS last_released_at,"
+                    "COALESCE((SELECT sum(h.admissions) " + seen + "),0) AS admissions,"
+                    "(SELECT g.name FROM franchise_film x JOIN genre g ON g.code=x.genre_code WHERE x.franchise_id=f.id ORDER BY x.relation='original' DESC,x.id LIMIT 1) AS genre_name,"
+                    "(SELECT x.genre_code FROM franchise_film x WHERE x.franchise_id=f.id ORDER BY x.relation='original' DESC,x.id LIMIT 1) AS genre,"
+                    "(SELECT c.name FROM story_character c WHERE c.id=" + star + ") AS hero," + last_performer(star, "p.name") + " AS hero_actor";
+                q.from = "franchise f JOIN company co ON co.id=f.owner_id";
+                if (r.role == "mine") q.where.push_back("f.owner_id=" + player);
+                else if (r.role == "industry") q.where.push_back("f.owner_id<>" + player);
+                else if (r.role == "partners") q.where.push_back("co.status='active' AND EXISTS(SELECT 1 " + seen + ")");
+                if (r.entity_id > 0) add_int_filter(q, "f.id=?", r.entity_id);
+                add_text_filter(q, "f.name", r.text);
+                q.sorts = {{"name", "f.name COLLATE NOCASE"}, {"standing", "f.standing"}, {"films", "films"}, {"admissions", "admissions"},
+                           {"owner", "co.name COLLATE NOCASE"}, {"last", "last_released_at"}, {"created", "f.created_at"}};
+                q.default_sort = "standing";
+                q.default_ascending = false;
+                q.tiebreak = "f.id";
+                return true;
+            }
+            if (r.kind == "franchise_films")
+            {
+                const std::string mine = "f.owner_id=" + player;
+                q.select =
+                    "x.id,x.franchise_id,f.name AS franchise_name,(" + mine + ") AS is_mine,x.relation,x.follows_id,(SELECT COALESCE(bp.working_title,b.title) FROM franchise_film b "
+                    "LEFT JOIN project bp ON bp.id=b.project_id WHERE b.id=x.follows_id) AS follows_title,x.partner_id,pa.name AS partner_name,(pa.owner_id=" + player + ") AS partner_is_mine,"
+                    "po.name AS partner_owner,x.continuity,x.story_order,x.phase_id,ph.name AS phase_name,ph.ordinal AS phase_no,COALESCE(mv.title,pr.working_title,x.title) AS title,"
+                    "g.code AS genre,g.name AS genre_name,CASE WHEN x.dropped_at IS NOT NULL THEN 'dropped' WHEN hr.movie_id IS NOT NULL THEN 'released' WHEN mv.id IS NOT NULL THEN 'finished' "
+                    "WHEN x.project_id IS NOT NULL THEN 'in_production' WHEN x.announced_at IS NOT NULL THEN 'announced' ELSE 'planned' END AS state,pr.stage,"
+                    "CASE WHEN " + mine + " THEN x.project_id END AS project_id,mv.id AS movie_id,x.created_at,x.announced_at,x.dropped_at,hr.released_at,hr.audience_score,hr.admissions,"
+                    "CASE WHEN " + mine + " THEN x.buzz END AS buzz,"
+                    "CASE WHEN x.partner_id IS NULL THEN '' WHEN pa.owner_id=f.owner_id THEN 'own' WHEN NOT " + mine + " THEN '' ELSE COALESCE((SELECT k.state FROM crossover_permit k WHERE k.film_id=x.id "
+                    " ORDER BY k.id DESC LIMIT 1),(SELECT 'asked' FROM crossover_talk t WHERE t.film_id=x.id AND t.status='open'),'needed') END AS permit_state,"
+                    "CASE WHEN " + mine + " THEN (SELECT k.ends_at FROM crossover_permit k WHERE k.film_id=x.id AND k.state='active') END AS permit_ends_at,"
+                    "(x.project_id IS NULL AND x.dropped_at IS NULL AND (x.follows_id IS NULL OR EXISTS(SELECT 1 FROM franchise_film b WHERE b.id=x.follows_id AND b.project_id IS NOT NULL))) AS can_start";
+                q.from = "franchise_film x JOIN franchise f ON f.id=x.franchise_id LEFT JOIN franchise pa ON pa.id=x.partner_id LEFT JOIN company po ON po.id=pa.owner_id "
+                         "LEFT JOIN franchise_phase ph ON ph.id=x.phase_id LEFT JOIN project pr ON pr.id=x.project_id LEFT JOIN project_plan pl ON pl.project_id=x.project_id "
+                         "LEFT JOIN movie mv ON mv.project_id=x.project_id LEFT JOIN public_release hr ON hr.movie_id=mv.id JOIN genre g ON g.code=COALESCE(mv.genre_code,pr.genre_code,x.genre_code)";
+                q.where.push_back("(" + mine + " OR x.announced_at IS NOT NULL OR mv.id IS NOT NULL OR pl.greenlit_at IS NOT NULL)");
+                if (r.entity_id > 0)
+                {
+                    q.where.push_back("(x.franchise_id=? OR x.partner_id=?)");
+                    q.params.push_back({false, r.entity_id, ""});
+                    q.params.push_back({false, r.entity_id, ""});
+                }
+                else q.where.push_back(mine);
+                if (r.role == "open") q.where.push_back("x.project_id IS NULL");
+                else if (r.role == "unfinished") q.where.push_back("mv.id IS NULL");
+                if (r.role != "all") q.where.push_back("x.dropped_at IS NULL");
+                q.sorts = {{"story", "x.continuity,x.story_order"}, {"release", "COALESCE(hr.released_at,mv.created_at,9000000000000)"}, {"created", "x.created_at"}};
+                q.default_sort = "story";
+                q.tiebreak = "x.id";
+                return true;
+            }
+            if (r.kind == "franchise_characters")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "franchise_characters requires entity_id (franchise).");
+                q.select =
+                    "c.id,c.franchise_id,c.name,c.created_at,(SELECT count(*) FROM character_appearance a WHERE a.character_id=c.id) AS films,"
+                    "(SELECT count(*) FROM character_appearance a WHERE a.character_id=c.id AND a.role_kind='lead_actor') AS leads,"
+                    "(SELECT count(DISTINCT a.person_id) FROM character_appearance a WHERE a.character_id=c.id) AS performers," +
+                    last_performer("c.id", "a.person_id") + " AS performer_id," + last_performer("c.id", "p.name") + " AS performer_name," + last_performer("c.id", "p.status") +
+                    " AS performer_status," + last_performer("c.id", "mv.title") + " AS last_title";
+                q.from = "story_character c";
+                add_int_filter(q, "c.franchise_id=?", r.entity_id);
+                q.sorts = {{"films", "films"}, {"name", "c.name COLLATE NOCASE"}};
+                q.default_sort = "films";
+                q.default_ascending = false;
+                q.tiebreak = "c.id";
+                return true;
+            }
+            if (r.kind == "character_appearances")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "character_appearances requires entity_id (character).");
+                q.select = "a.movie_id,mv.title,a.person_id,p.name AS person_name,a.role_kind,a.billing_order,hr.released_at,hr.audience_score";
+                q.from = "character_appearance a JOIN movie mv ON mv.id=a.movie_id JOIN person p ON p.id=a.person_id LEFT JOIN public_release hr ON hr.movie_id=mv.id";
+                add_int_filter(q, "a.character_id=?", r.entity_id);
+                q.sorts = {{"made", "mv.created_at"}};
+                q.default_sort = "made";
+                q.tiebreak = "a.movie_id";
+                return true;
+            }
+            if (r.kind == "franchise_parts")
+            {
+                // Parts in finished films of the franchise that no character has been named for.
+                if (r.entity_id <= 0) return fail(error_message, "franchise_parts requires entity_id (franchise).");
+                q.select = "mc.id,mv.id AS movie_id,mv.title,mc.person_id,p.name AS person_name,mc.role_kind,mc.billing_order";
+                q.from = "franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN movie mv ON mv.project_id=x.project_id JOIN movie_credit mc ON mc.movie_id=mv.id "
+                         "AND mc.role_kind IN('lead_actor','supporting_actor') JOIN person p ON p.id=mc.person_id";
+                q.where.push_back("f.owner_id=" + player);
+                q.where.push_back("NOT EXISTS(SELECT 1 FROM character_appearance a WHERE a.movie_id=mv.id AND a.person_id=mc.person_id)");
+                add_int_filter(q, "x.franchise_id=?", r.entity_id);
+                q.sorts = {{"made", "mv.created_at"}};
+                q.default_sort = "made";
+                q.tiebreak = "mc.role_kind,mc.billing_order,mc.id";
+                return true;
+            }
+            if (r.kind == "franchise_phases")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "franchise_phases requires entity_id (franchise).");
+                q.select = "h.id,h.ordinal,h.name,(SELECT count(*) FROM franchise_film x WHERE x.phase_id=h.id AND x.dropped_at IS NULL) AS films,"
+                           "(SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id WHERE x.phase_id=h.id) AS made";
+                q.from = "franchise_phase h JOIN franchise f ON f.id=h.franchise_id";
+                q.where.push_back("f.owner_id=" + player);
+                add_int_filter(q, "h.franchise_id=?", r.entity_id);
+                q.sorts = {{"order", "h.ordinal"}};
+                q.default_sort = "order";
+                q.tiebreak = "h.id";
+                return true;
+            }
+            if (r.kind == "franchise_history")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "franchise_history requires entity_id (franchise).");
+                q.select = "s.id,s.at_minute AS changed_at,s.reason,s.before_standing,s.after_standing,COALESCE(mv.title,x.title) AS title,x.relation";
+                q.from = "franchise_standing s JOIN franchise_film x ON x.id=s.film_id LEFT JOIN movie mv ON mv.project_id=x.project_id";
+                add_int_filter(q, "s.franchise_id=?", r.entity_id);
+                q.sorts = {{"at", "s.at_minute"}};
+                q.default_sort = "at";
+                q.tiebreak = "s.id";
+                return true;
+            }
+            if (r.kind == "franchise_candidates")
+            {
+                // Own finished films a franchise can grow out of.
+                q.select = "mv.id,mv.title,g.name AS genre_name,hr.released_at,hr.audience_score,hr.admissions,(SELECT p.name FROM movie_credit mc JOIN person p ON p.id=mc.person_id "
+                           "WHERE mc.movie_id=mv.id AND mc.role_kind='lead_actor' AND mc.billing_order=1) AS lead_actor";
+                q.from = "movie mv JOIN project pr ON pr.id=mv.project_id JOIN genre g ON g.code=mv.genre_code LEFT JOIN public_release hr ON hr.movie_id=mv.id";
+                q.where.push_back(own_project);
+                q.where.push_back("NOT EXISTS(SELECT 1 FROM franchise_film x WHERE x.project_id=pr.id) AND NOT EXISTS(SELECT 1 FROM remake_project x WHERE x.project_id=pr.id)");
+                q.sorts = {{"made", "mv.created_at"}, {"score", "hr.audience_score"}};
+                q.default_sort = "made";
+                q.default_ascending = false;
+                q.tiebreak = "mv.id DESC";
+                return true;
+            }
+            if (r.kind == "crossover_talks")
+            {
+                const std::string own = "(k.owner_id=" + player + ")";
+                q.select =
+                    "k.id,k.film_id,x.title,x.franchise_id AS asker_franchise_id,af.name AS asker_franchise,k.franchise_id,f.name AS franchise_name,CASE WHEN " + own +
+                    " THEN 'owner' ELSE 'asker' END AS my_side,CASE WHEN " + own + " THEN k.asker_id ELSE k.owner_id END AS other_id,CASE WHEN " + own +
+                    " THEN ask.name ELSE own.name END AS other_name,k.opened_at,k.status,k.closed_at,k.reason,o.revision,o.is_final,o.fee_minor,o.currency_code,o.created_at AS offered_at,"
+                    "o.expires_at,CASE WHEN o.from_side='owner' THEN " + own + " ELSE NOT " + own + " END AS last_is_mine,"
+                    "CASE WHEN k.status<>'open' THEN k.status WHEN (k.awaiting='owner')=" + own + " THEN 'mine' ELSE 'theirs' END AS state,"
+                    "(SELECT count(*) FROM crossover_offer z WHERE z.talk_id=k.id AND (z.from_side='owner')=" + own + ") AS my_rounds,"
+                    "p.state AS permit_state,p.ends_at AS permit_ends_at,CASE WHEN " + own + " THEN p.fee_minor ELSE p.holder_fee_minor END AS paid_minor,"
+                    "CASE WHEN " + own + " THEN p.currency_code ELSE p.holder_currency END AS paid_currency";
+                q.from = "crossover_talk k JOIN crossover_offer o ON o.talk_id=k.id AND o.revision=(SELECT max(z.revision) FROM crossover_offer z WHERE z.talk_id=k.id) "
+                         "JOIN franchise_film x ON x.id=k.film_id JOIN franchise af ON af.id=x.franchise_id JOIN franchise f ON f.id=k.franchise_id JOIN company own ON own.id=k.owner_id "
+                         "JOIN company ask ON ask.id=k.asker_id LEFT JOIN crossover_permit p ON p.talk_id=k.id";
+                q.where.push_back(player + " IN(k.owner_id,k.asker_id)");
+                if (r.role == "open") q.where.push_back("k.status='open'");
+                else if (r.role == "waiting") q.where.push_back("k.status='open' AND (k.awaiting='owner')=" + own);
+                if (r.entity_id > 0) add_int_filter(q, "k.id=?", r.entity_id);
+                q.sorts = {{"recent", "o.created_at"}, {"fee", "o.fee_minor"}};
+                q.default_sort = "recent";
+                q.default_ascending = false;
+                q.tiebreak = "k.id DESC";
+                return true;
+            }
             if (r.kind == "reputation_history")
             {
                 // Public: the trade press reports why a studio's standing moved.
@@ -1255,6 +1457,9 @@ namespace greenlight::persistence::career
                     "(SELECT r2.id FROM release_run r2 WHERE r2.movie_id=mv.id AND r2.status<>'cancelled' ORDER BY r2.id DESC LIMIT 1)";
                 q.select =
                     "mv.id,mv.title,mv.genre_code AS genre,g.name AS genre_name,l.name AS language_name,mv.runtime_minutes,"
+                    "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
+                    "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
+                    "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
                     "co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,pr.stage,"
                     "hr.origin,mk.code AS market_code,mk.name AS market_name,hr.released_at,hr.gross_minor,hr.currency_code,"
                     "hr.admissions,hr.audience_score,f.markets AS result_markets,f.total_admissions,f.completed_at," +
@@ -1278,6 +1483,7 @@ namespace greenlight::persistence::career
                 if (!player_home_market(conn, home)) return fail(error_message, conn.last_error());
                 q.select =
                     "mc.id,mc.person_id,p.name,mc.role_kind,mc.billing_order,mk.code AS market_code,"
+                    "(SELECT group_concat(c.name, ', ') FROM character_appearance a JOIN story_character c ON c.id=a.character_id WHERE a.movie_id=mc.movie_id AND a.person_id=mc.person_id) AS character_name,"
                     "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + std::to_string(home) +
                     " ORDER BY pp.at_minute DESC LIMIT 1) AS popularity";
                 q.from = "movie_credit mc JOIN person p ON p.id=mc.person_id JOIN market mk ON mk.id=p.home_market_id";

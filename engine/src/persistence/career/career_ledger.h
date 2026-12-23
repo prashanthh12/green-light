@@ -47,6 +47,7 @@ namespace greenlight::persistence::career
     inline constexpr const char* kAccountMusicRights = "4820";
     inline constexpr const char* kAccountRemakeRights = "4830";
     inline constexpr const char* kAccountMerchandiseRights = "4840";
+    inline constexpr const char* kAccountCrossovers = "4850"; // T6.3: characters lent to another studio
     inline constexpr const char* kAccountCompanySales = "4900";
     inline constexpr const char* kAccountRightsPurchases = "5900";
     inline constexpr const char* kAccountCompanyOperations = "5950";

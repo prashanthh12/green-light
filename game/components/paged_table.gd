@@ -216,7 +216,7 @@ static func _right(c: Dictionary) -> bool:
 func _set_art(item: TreeItem, i: int, row: Dictionary, c: Dictionary) -> void:
 	match String(c.get("art", "")):
 		"poster":
-			item.set_icon(i, FilmArt.poster(String(row.get("title", "")), FilmArt.row_genre(client, row), 22.0))
+			item.set_icon(i, FilmArt.poster(String(row.get("title", row.get(c["key"], ""))), FilmArt.row_genre(client, row), 22.0))
 		"crest":
 			item.set_icon(i, CrestArt.crest(String(row.get(c["key"], "")), 24))
 		"event":

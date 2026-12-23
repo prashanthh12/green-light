@@ -1,7 +1,7 @@
 extends VBoxContainer
 
-# What the pages for selling a film's rights share: tables, dialogs' choice
-# lists, amounts and engine commands (Streaming, Other Rights).
+# What the pages with lists, detail panes and dialogs share: tables, choice
+# lists, amounts and engine commands (Streaming, Other Rights, Franchises).
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
@@ -68,6 +68,13 @@ func _clear(box: Control) -> void:
 		c.queue_free()
 
 
+# Card headings carry names and amounts of any length: they wrap instead of widening the pane.
+func _wrapped(text: String) -> Label:
+	var l := CareerTheme.heading(text, 18)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return l
+
+
 # A list beside a scrolling detail pane, side by side in one tab; returns [left, detail].
 func _split_tab(tab: String, detail_share: float) -> Array:
 	var split := HSplitContainer.new()
@@ -89,6 +96,22 @@ func _split_tab(tab: String, detail_share: float) -> Array:
 
 
 # ------------------------------------------------------------------ choices
+
+func _line(form: GridContainer, caption: String, length: int) -> LineEdit:
+	var l := Label.new()
+	l.text = caption
+	form.add_child(l)
+	var e := LineEdit.new()
+	e.max_length = length
+	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	form.add_child(e)
+	return e
+
+
+func _show_choice(o: OptionButton, on: bool) -> void:
+	o.visible = on
+	o.get_parent().get_child(o.get_index() - 1).visible = on
+
 
 func _choice(form: GridContainer, caption: String) -> OptionButton:
 	var l := Label.new()
@@ -138,6 +161,11 @@ func _fill_start_dates(o: OptionButton, keep: int) -> void:
 
 
 # ------------------------------------------------------------------ amounts
+
+func _money(minor: int, currency: String) -> String:
+	var info: Dictionary = hq._money_lookup.get(currency, {})
+	return client.native.format_money(minor, int(info.get("scale", 2)), String(info.get("symbol", currency + " ")))
+
 
 func _nice(v: int) -> int:
 	var p := 1

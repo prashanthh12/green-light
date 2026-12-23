@@ -262,10 +262,10 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 | license_offer | id, movie_id, platform_id, producer_id, revision, status, amount_minor, currency_code, terms | Offers/counteroffers |
 | license_payment | id, grant_id, due_at, amount_minor, currency_code, status, source_key | Fixed fees, bonuses and renewal obligations |
 | streaming_report | grant_id, market_id, period_start, period_end (PK), views, viewing_minutes, completions | Contract-qualified metrics |
-| franchise | id, name, owner_company_id, continuity_key, status | IP ownership may require separate grants/owners |
+| franchise | id, name, theme, owner_id, origin, standing | One owner; crossovers use `crossover_permit` |
 | franchise_phase | id, franchise_id, ordinal, name | UNIQUE franchise + ordinal |
-| franchise_movie | franchise_id, movie_id (PK), phase_id, story_order, relationship_kind | Story vs release chronology |
-| character | id, franchise_id nullable, name, continuity_key | Separate from performer |
+| franchise_film | id, franchise_id, phase_id, relation, follows_id, partner_id, continuity, story_order, project_id nullable | A plan until it has a project; story vs release chronology |
+| story_character | id, franchise_id, name | Separate from performer |
 | character_appearance | movie_id, character_id, person_id, role_kind (PK) | Recasts/cameos/crossovers |
 | inbox_item | id, company_id, source_event_id, kind, visibility, created_at, read_at, payload_version, payload | Deduplicate appropriate source event |
 | decision | id, inbox_item_id, blocking, status, resolved_at, command_id | Pause until resolved if required |
@@ -277,6 +277,16 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 | award_nomination | id, category_id, movie_id, person_id nullable, credit_id nullable | Typed candidate identity |
 | award_result | id, category_id, nomination_id, rank, finalized_at | Unique ranks as policy permits; no reroll |
 | industry_record | id, record_kind, scope_key, movie_id, run_id, achieved_at, value, currency_code nullable | Derived from validated facts; tie policy pending |
+
+**Implemented (T6.3, migration `011_franchises.sql`, provisional rules `t6-franchise-1`, ADR 0014):**
+- `franchise`, `franchise_phase`: a series with one owner. Names are unique. `standing` is empty until a film has been judged.
+- `franchise_film`: a planned film, and the project it became. Once the film is finished, its place in the franchise is fixed; a cancelled project turns back into a plan. A dropped plan stays on record.
+- `franchise_standing`: the immutable history of the standing, one row per verdict or dropped announcement.
+- `story_character`, `project_character`, `character_appearance`: the characters, the part each one has in a project, and the permanent record of who played whom.
+- `franchise_teaser`: the scene after the credits, at most one per project.
+- `crossover_talk`, `crossover_offer`, `crossover_permit`: talks, immutable offers and signed permissions. A film has at most one open talk and one active permission.
+- `audience_snapshot` and `project_plan` were rebuilt to allow the new sources and the new origin.
+- Ledger account: `4850`.
 
 **Implemented (T6.4, migration `007_awards.sql`, provisional rules `t6-awards-1`, ADR 0010 and its addendum):**
 - `award_body`: scope `national` (one per market), `international` (exactly one, no market) or `festival` (three, hosted by the largest markets).
