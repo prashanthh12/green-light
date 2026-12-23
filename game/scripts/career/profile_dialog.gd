@@ -10,6 +10,8 @@ extends AcceptDialog
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
+const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
+const RightsPage = preload("res://scripts/career/rights_page.gd")
 
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
 const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer"}
@@ -177,6 +179,18 @@ func _render_movie(movie_id: int) -> void:
 	var about := _header(FilmPoster.make(String(m.get("title", "")), m.get("genre"), 124.0), String(m.get("title", "")),
 		"%s in %s, %d minutes. Produced by %s." % [m.get("genre_name", ""), m.get("language_name", ""), int(m.get("runtime_minutes", 0)), m.get("studio_name", "")])
 
+	if m.get("franchise_id") != null:
+		var series_id := int(m.get("franchise_id", 0))
+		var series := Button.new()
+		series.text = "%s: %s" % [m.get("franchise_name", ""), String(FranchisesPage.RELATION_LABELS.get(String(m.get("relation", "")), "")).to_lower()]
+		series.tooltip_text = "Open this franchise"
+		series.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		series.pressed.connect(func() -> void:
+			hide()
+			_clear_stack()
+			hq.open_franchise(series_id))
+		about.add_child(series)
+
 	var grid := _cards(4)
 	var released := m.get("released_at") != null
 	if released:
@@ -218,6 +232,7 @@ func _render_movie(movie_id: int) -> void:
 	var credits = _table({"kind": "movie_credits", "entity_id": movie_id}, [
 		{"key": "name", "title": "Name", "width": 220},
 		{"key": "role_kind", "title": "Role", "width": 110, "labels": ROLE_LABELS},
+	] + ([{"key": "character_name", "title": "Character", "width": 130}] if m.get("franchise_id") != null else []) + [
 		{"key": "market_code", "title": "From", "width": 60, "expand": false},
 		{"key": "popularity", "title": "Popularity", "fmt": "rating", "width": 100},
 	], "billing", true, 170)
@@ -246,6 +261,17 @@ func _render_movie(movie_id: int) -> void:
 			{"key": "starts_at", "title": "From", "fmt": "date", "width": 105, "expand": false},
 			{"key": "ends_at", "title": "Until", "fmt": "date", "width": 105, "expand": false},
 			{"key": "views", "title": "Views", "fmt": "int", "width": 110},
+		], "starts", false, 130)
+	var rights: Dictionary = client.query({"kind": "movie_rights", "entity_id": movie_id, "limit": 1})
+	if int(rights.get("total", 0)) > 0:
+		_body.add_child(CareerTheme.heading("Other rights", 18))
+		_table({"kind": "movie_rights", "entity_id": movie_id}, [
+			{"key": "kind", "title": "Right", "width": 100, "labels": RightsPage.KIND_LABELS},
+			{"key": "buyer_name", "title": "Held by", "width": 150, "art": "crest"},
+			{"key": "markets", "title": "Where", "width": 160, "fallback": "language_name"},
+			{"key": "state", "title": "Status", "width": 100, "labels": RightsPage.STATE_LABELS},
+			{"key": "starts_at", "title": "From", "fmt": "date", "width": 105, "expand": false},
+			{"key": "ends_at", "title": "Until", "fmt": "date", "width": 105, "expand": false},
 		], "starts", false, 130)
 	_awards_section("movie_awards", movie_id, false)
 
@@ -297,10 +323,14 @@ func _render_person(person_id: int) -> void:
 		_body.add_child(CareerTheme.muted("Currently under contract on %d project(s)." % int(p.get("active_contracts", 0)), 13))
 
 	_body.add_child(CareerTheme.heading("Filmography", 18))
+	var plays_known := false
+	for row in client.query({"kind": "filmography", "entity_id": person_id, "limit": 200}).get("rows", []):
+		plays_known = plays_known or row.get("character_name") != null
 	var fl = _table({"kind": "filmography", "entity_id": person_id}, [
 		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 105, "expand": false},
 		{"key": "title", "title": "Title", "sort": "title", "width": 220, "art": "poster"},
 		{"key": "role_kind", "title": "Role", "width": 100, "labels": ROLE_LABELS},
+	] + ([{"key": "character_name", "title": "Character", "width": 120}] if plays_known else []) + [
 		{"key": "studio_name", "title": "Studio", "width": 170},
 		{"key": "gross_minor", "title": "Gross", "fmt": "money", "width": 130},
 		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},

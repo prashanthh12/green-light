@@ -121,7 +121,23 @@ namespace greenlight::application::career
         OfferLicense = 18,  // T6.2 (streaming_rights.h)
         AcceptLicense = 19,
         DeclineLicense = 20,
-        LicenseScreening = 21
+        LicenseScreening = 21,
+        OfferRights = 22,   // T6.2 television, music, remake and merchandise rights (ancillary_rights.h)
+        AcceptRights = 23,
+        DeclineRights = 24,
+        StartRemake = 25,
+        CreateFranchise = 26, // T6.3 franchises (franchises.h)
+        AddPhase = 27,
+        AddCharacter = 28,
+        PlanFilm = 29,
+        AnnounceFilm = 30,
+        DropFilm = 31,
+        StartFilm = 32,
+        CastCharacter = 33,
+        TeaseFilm = 34,
+        OfferCrossover = 35,
+        AcceptCrossover = 36,
+        DeclineCrossover = 37
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -160,6 +176,20 @@ namespace greenlight::application::career
         bool exclusive = true;
         std::string payment_plan;
         std::int64_t bonus_bp = 0;
+        // T6.2 other rights (movie_id, negotiation_id, starts_at, months, markets and languages above, fee in amount_minor)
+        std::string rights_kind;
+        std::int64_t buyer_id = 0;
+        std::int64_t royalty_bp = 0;
+        std::int64_t grant_id = 0;
+        // T6.3 franchises (names in title, a theme in logline, movie_id, person_id, project_id, role_id, negotiation_id and amount_minor above)
+        std::int64_t franchise_id = 0;
+        std::int64_t film_id = 0;     // franchise_film
+        std::int64_t follows_id = 0;  // franchise_film
+        std::int64_t partner_id = 0;  // franchise
+        std::int64_t phase_id = 0;
+        std::int64_t character_id = 0;
+        std::string relation;
+        std::string hero;             // the leading character of the first film
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */
@@ -290,6 +320,9 @@ namespace greenlight::application::career
                                 std::string* error_message);
         /** Planned start of pre-production: fixed once greenlit, otherwise no earlier than a week from now. */
         std::int64_t plan_anchor(const ProjectInfo& p, std::int64_t now);
+        /** Opens a project; `origin_kind` is one of project_plan.origin_kind. */
+        OpResult create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code, const std::string& budget_tier,
+                                const std::string& logline, const char* origin_kind);
         void role_window(const ProjectInfo& p, const std::string& role_kind, std::int64_t anchor, std::int64_t now,
                          std::int64_t& start, std::int64_t& end);
         bool role_is_exclusive(const std::string& role_kind);

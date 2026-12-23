@@ -4,6 +4,8 @@
 #include "career_service.h"
 #include "awards.h"
 #include "premium_formats.h"
+#include "ancillary_rights.h"
+#include "franchises.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -107,6 +109,12 @@ namespace greenlight::application::career
         bool format_options_for_player(std::int64_t project_id, FormatOptions& out, std::string& error);
         /** What the player may know about licensing one of its films on these terms (read connection). */
         bool license_quote_for_player(std::int64_t movie_id, std::int64_t platform_id, const LicenseTerms& terms, LicenseQuote& out, std::string& error);
+        /** What the player may know before it offers, or bids for, one of a film's other rights (read connection). */
+        bool rights_quote_for_player(RightsKind kind, std::int64_t movie_id, std::int64_t buyer_id, const RightsTerms& terms, RightsQuote& out, std::string& error);
+        /** T6.3: how rested audiences are for a project, or for the next film of a franchise, on a day. */
+        bool franchise_outlook_for_player(std::int64_t project_id, std::int64_t franchise_id, std::int64_t release_at, FranchiseOutlook& out, std::string& error);
+        /** T6.3: what another studio would ask for its characters in a planned crossover. */
+        bool crossover_quote_for_player(std::int64_t film_id, CrossoverQuote& out, std::string& error);
         const std::filesystem::path& careers_root() const noexcept { return root_; }
 
         /** Test seam: runs `fn` on the worker with exclusive access to the service. */

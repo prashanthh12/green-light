@@ -1,6 +1,9 @@
 #include "release_operations.h"
+
+#include "franchises.h"
 #include "career_outcomes.h"
 #include "premium_formats.h"
+#include "ancillary_rights.h"
 #include "streaming_rights.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -219,7 +222,7 @@ namespace greenlight::application::career
             std::int64_t gross_total = 0;
             std::int64_t last_week_demand = 0;
             std::optional<std::int64_t> ended_at;
-            std::int64_t streams_at = 0; // first licensed streaming day in this market (0: none)
+            std::int64_t streams_at = 0; // first day it can be watched at home in this market: streaming or television (0: none)
             std::int64_t runtime = 120;
             std::int64_t quality = 5000; // hidden; used only inside the simulation
             std::string title;
@@ -238,8 +241,9 @@ namespace greenlight::application::career
                 "rm.admissions_total,rm.gross_total_minor,rm.last_week_demand,rm.ended_at,v.runtime_minutes,"
                 "COALESCE((SELECT qa.overall_score FROM quality_assessment qa WHERE qa.movie_id=r.movie_id ORDER BY qa.assessed_at DESC LIMIT 1),5000),"
                 "mv.title,mv.genre_code,"
-                "COALESCE((SELECT min(g.starts_at) FROM rights_grant g JOIN rights_market gm ON gm.grant_id=g.id AND gm.market_id=rm.market_id "
-                " WHERE g.movie_id=r.movie_id AND g.state IN('signed','streaming')),0) "
+                "COALESCE((SELECT min(home.starts_at) FROM (SELECT g.starts_at FROM rights_grant g JOIN rights_market gm ON gm.grant_id=g.id AND gm.market_id=rm.market_id "
+                " WHERE g.movie_id=r.movie_id AND g.state IN('signed','streaming') UNION ALL SELECT x.starts_at FROM ancillary_grant x JOIN ancillary_market xm ON xm.grant_id=x.id "
+                " AND xm.market_id=rm.market_id WHERE x.movie_id=r.movie_id AND x.kind='satellite' AND x.state IN('signed','active')) home),0) "
                 "FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN distribution_contract c ON c.id=rm.contract_id "
                 "JOIN movie_version v ON v.id=r.version_id JOIN movie mv ON mv.id=r.movie_id "
                 "WHERE r.status IN('planned','booking','playing') ORDER BY rm.run_id,rm.market_id;");
@@ -603,6 +607,8 @@ namespace greenlight::application::career
             if (circuits == 0) return OpResult::error("invalid_command", mit->second.name + " has no cinemas to book.");
             std::string licensed;
             if (!streaming_blocks_release(conn, film->movie_id, a.market_id, release_at, licensed, &e)) return from_error(e);
+            if (!licensed.empty()) return OpResult::error("invalid_command", licensed);
+            if (!television_blocks_release(conn, film->movie_id, a.market_id, release_at, licensed, &e)) return from_error(e);
             if (!licensed.empty()) return OpResult::error("invalid_command", licensed);
             DistributionQuote quote;
             if (!quote_distribution(conn, project_id, a.market_id, a.distributor_id, quote, &e)) return from_error(e);
@@ -1211,6 +1217,10 @@ namespace greenlight::application::career
                     CompanyLite d;
                     if (!load_company_lite(t.conn, r.distributor_id, d, e)) return false;
                     r.awareness = std::max(r.awareness, release_push_awareness(d.reputation));
+                    // T6.3: people who saw another film of the franchise not long ago are less curious.
+                    std::int64_t tired = 0, hopes = r.anticipation;
+                    if (!franchise_opening(t.conn, r.project_id, r.market_id, r.release_at, t.today, tired, hopes, e)) return false;
+                    if (tired > 0) r.anticipation = hopes;
                     r.status = "booking";
                     r.dirty = true;
                     opening.insert(r.run_id);
@@ -1692,6 +1702,13 @@ namespace greenlight::application::career
                 // T5: the result goes on the public record and moves reputation and talent popularity.
                 ReleaseOutcome outcome;
                 if (!apply_release_outcome(t.conn, run_id, verdict, t.today, outcome, e)) return false;
+                std::string standing; // T6.3: what the film did to its franchise
+                {
+                    std::int64_t movie = 0;
+                    Sql m(t.conn, "SELECT movie_id FROM release_run WHERE id=?;");
+                    m.i(run_id);
+                    if (!m.one(movie, e) || !franchise_judged(t.conn, movie, outcome.audience_score * 100, t.today, standing, e)) return false;
+                }
                 std::string moves;
                 for (std::size_t i = 0; i < outcome.talent.size() && i < 3U; ++i)
                 {
@@ -1702,7 +1719,7 @@ namespace greenlight::application::career
                                    title + " has left cinemas. Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs " +
                                        money(t.conn, costs, prod.currency) + ". Audience score " + num(outcome.audience_score) +
                                        ". Studio reputation " + points(outcome.reputation_before) + " -> " + points(outcome.reputation_after) + "." +
-                                       (moves.empty() ? std::string() : moves + ".") +
+                                       (moves.empty() ? std::string() : moves + ".") + standing +
                                        " Verdict thresholds and outcome rules are provisional; settlement terms were TEST-ONLY.",
                                    "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + ",\"verdict\":" + js(verdict) +
                                        ",\"audience_score\":" + num(outcome.audience_score) + ",\"reputation_before\":" + num(outcome.reputation_before) +

@@ -12,6 +12,8 @@ const BoxOfficePage = preload("res://scripts/career/box_office_page.gd")
 const ProfileDialog = preload("res://scripts/career/profile_dialog.gd")
 const AwardsPage = preload("res://scripts/career/awards_page.gd")
 const StreamingPage = preload("res://scripts/career/streaming_page.gd")
+const RightsPage = preload("res://scripts/career/rights_page.gd")
+const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const Ceremony = preload("res://scripts/career/ceremony.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const Icons = preload("res://components/icons.gd")
@@ -19,7 +21,7 @@ const CrestArt = preload("res://components/crest_art.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Box Office", "Streaming", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Franchises", "Box Office", "Streaming", "Other Rights", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const EVENT_LABELS := {
@@ -45,9 +47,20 @@ const EVENT_LABELS := {
 	"license.payment": "Streaming licence payment",
 	"streaming.monthly_review": "Platforms look for films",
 	"streaming.weekly": "Streaming week ends",
+	"ancillary.turn": "Rights talks",
+	"ancillary.lapse": "An offer for rights lapses",
+	"ancillary.starts": "A rights agreement starts",
+	"ancillary.ends": "A rights agreement ends",
+	"ancillary.payment": "Rights payment",
+	"ancillary.airing": "A film on television",
+	"ancillary.remake": "News about a remake",
+	"ancillary.monthly": "Sales reports and buyers' plans",
+	"franchise.turn": "Crossover talks",
+	"franchise.lapse": "A crossover offer lapses",
+	"franchise.permit_end": "Permission for a crossover ends",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
-const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology"}
+const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology", "television": "Television", "music": "Music", "merchandise": "Merchandise"}
 
 var app = null
 var client = null
@@ -84,6 +97,10 @@ var _box_office = null
 var selected_run_id: int = 0
 var _streaming = null
 var selected_license_movie_id: int = 0
+var _rights = null
+var _franchises = null
+var selected_rights_movie_id: int = 0
+var selected_franchise_id: int = 0
 var _awards = null
 var selected_award_event_id: int = 0
 var _ceremony = null
@@ -393,6 +410,8 @@ func show_page(idx: int) -> void:
 	_productions = null
 	_box_office = null
 	_streaming = null
+	_rights = null
+	_franchises = null
 	_awards = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
@@ -402,15 +421,17 @@ func show_page(idx: int) -> void:
 		1: _page_inbox(page)
 		2: _page_calendar(page)
 		3: _page_productions(page)
-		4: _page_box_office(page)
-		5: _page_streaming(page)
-		6: _page_awards(page)
-		7: _page_industry(page)
-		8: _page_world(page)
-		9: _page_companies(page)
-		10: _page_talent(page)
-		11: _page_films(page)
-		12: _page_finances(page)
+		4: _page_franchises(page)
+		5: _page_box_office(page)
+		6: _page_streaming(page)
+		7: _page_rights(page)
+		8: _page_awards(page)
+		9: _page_industry(page)
+		10: _page_world(page)
+		11: _page_companies(page)
+		12: _page_talent(page)
+		13: _page_films(page)
+		14: _page_finances(page)
 
 
 # Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
@@ -464,6 +485,10 @@ func _refresh_page() -> void:
 		_box_office.refresh()
 	if _streaming != null and is_instance_valid(_streaming):
 		_streaming.refresh()
+	if _rights != null and is_instance_valid(_rights):
+		_rights.refresh()
+	if _franchises != null and is_instance_valid(_franchises):
+		_franchises.refresh()
 	if _awards != null and is_instance_valid(_awards):
 		_awards.refresh()
 
@@ -673,7 +698,7 @@ func _home_step(parent: Control, st: Dictionary, ruled: bool) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	parent.add_child(row)
-	var icon: String = {"Productions": "productions", "Box Office": "box_office", "Streaming": "streaming", "Awards": "awards"}.get(String(st.get("page", "")), "money")
+	var icon: String = {"Productions": "productions", "Box Office": "box_office", "Streaming": "streaming", "Other Rights": "other_rights", "Franchises": "franchises", "Awards": "awards"}.get(String(st.get("page", "")), "money")
 	row.add_child(Icons.rect("warning" if warn else icon, 20, CareerTheme.AMBER_WARN if warn else CareerTheme.BORDER_SOFT))
 	var l := Label.new()
 	l.text = String(st.get("text", ""))
@@ -781,6 +806,8 @@ func next_steps() -> Array:
 				steps.append({"text": "Nobody streams %s: it can be licensed to a platform for a limited time." % f.get("title", ""), "page": "Streaming", "button": "License It",
 					"movie_id": int(f.get("id", 0))})
 				break
+	_rights_steps(steps, films)
+	_franchise_steps(steps)
 	var uuid := String(_summary().get("uuid", ""))
 	var now := int(_summary().get("current_minute", 0))
 	# Entries closing within 45 days for which the player has a qualifying film not yet entered.
@@ -815,6 +842,42 @@ func next_steps() -> Array:
 	return steps
 
 
+# Television, music, merchandise and remakes: offers waiting for an answer, a remake to start, then one idea.
+func _rights_steps(steps: Array, films: Array) -> void:
+	for n in client.query({"kind": "rights_talks", "role": "waiting", "sort": "expires", "ascending": true, "limit": 5}).get("rows", []):
+		steps.append({"text": "%s has made an offer for the %s rights of %s, open until %s." % [n.get("other_name", ""),
+			String(RightsPage.KIND_LABELS.get(String(n.get("kind", "")), "")).to_lower(), n.get("title", ""), n.get("expires_at_date", "")],
+			"page": "Other Rights", "button": "See Offer", "movie_id": int(n.get("movie_id", 0))})
+	for g in client.query({"kind": "rights_deals", "role": "remakes", "limit": 20}).get("rows", []):
+		if String(g.get("state", "")) == "active" and g.get("remake_project_id") == null:
+			steps.append({"text": "You may remake %s in %s: greenlight it by %s." % [g.get("title", ""), g.get("language_name", ""), g.get("ends_at_date", "")],
+				"page": "Other Rights", "button": "Start the Remake", "movie_id": int(g.get("movie_id", 0))})
+	for f in films:
+		if String(f.get("stage", "")) != "catalogue":
+			continue
+		var r: Array = client.query({"kind": "rights_films", "entity_id": int(f.get("id", 0)), "limit": 1}).get("rows", [])
+		if not r.is_empty() and int(r[0].get("tv_deals", 0)) == 0 and r[0].get("music_holder") == null and r[0].get("goods_holders") == null and int(r[0].get("talks", 0)) == 0:
+			steps.append({"text": "%s could also earn from television, its music and merchandise." % f.get("title", ""), "page": "Other Rights", "button": "Sell Rights",
+				"movie_id": int(f.get("id", 0))})
+			return
+
+
+# Another studio's answer about a crossover, a film that may be started, then one film that could become a series.
+func _franchise_steps(steps: Array) -> void:
+	for n in client.query({"kind": "crossover_talks", "role": "waiting", "limit": 5}).get("rows", []):
+		steps.append({"text": "%s has made an offer about a crossover with %s, open until %s." % [n.get("other_name", ""), n.get("franchise_name", ""), n.get("expires_at_date", "")],
+			"page": "Franchises", "button": "See Offer", "tab": FranchisesPage.TABS[2]})
+	for x in client.query({"kind": "franchise_films", "role": "open", "sort": "created", "ascending": true, "limit": 50}).get("rows", []):
+		if String(x.get("permit_state", "")) == "active":
+			steps.append({"text": "You may use the characters of %s in %s: greenlight it by %s." % [x.get("partner_name", ""), x.get("title", ""), x.get("permit_ends_at_date", "")],
+				"page": "Franchises", "button": "Open Franchise", "franchise_id": int(x.get("franchise_id", 0))})
+	if int(client.query({"kind": "franchises", "role": "mine", "limit": 1}).get("total", 0)) > 0:
+		return
+	for m in client.query({"kind": "franchise_candidates", "sort": "score", "ascending": false, "limit": 1}).get("rows", []):
+		if m.get("audience_score") != null and int(m.get("audience_score", 0)) >= 60:
+			steps.append({"text": "Audiences liked %s: it could begin a franchise." % m.get("title", ""), "page": "Franchises", "button": "See How"})
+
+
 # Up to two premium formats that suit a film, have home screens and are affordable; "" once any is ordered.
 func _format_names(project_id: int, allowed_key: String, min_fit: int) -> String:
 	var opts: Dictionary = client.native.get_format_options(project_id)
@@ -835,10 +898,17 @@ func _follow_step(st: Dictionary) -> void:
 	if int(st.get("run_id", 0)) > 0:
 		selected_run_id = int(st.get("run_id", 0))
 	if int(st.get("movie_id", 0)) > 0:
-		selected_license_movie_id = int(st.get("movie_id", 0))
+		if String(st.get("page", "")) == "Other Rights":
+			selected_rights_movie_id = int(st.get("movie_id", 0))
+		else:
+			selected_license_movie_id = int(st.get("movie_id", 0))
+	if int(st.get("franchise_id", 0)) > 0:
+		selected_franchise_id = int(st.get("franchise_id", 0))
 	if int(st.get("award_event_id", 0)) > 0:
 		selected_award_event_id = int(st.get("award_event_id", 0))
 	show_page_named(String(st.get("page", "Home")))
+	if st.has("tab") and _franchises != null:
+		_franchises.show_tab(String(st.get("tab", "")))
 
 
 func _cheapest_budget_minor() -> int:
@@ -933,6 +1003,21 @@ func _show_mail(r: Dictionary) -> void:
 		see.text = "See Offer" if kind == "license.offer" else "Open Streaming"
 		see.pressed.connect(func() -> void: open_streaming(film_id))
 		_inbox_actions.add_child(see)
+	elif kind.begins_with("rights."):
+		var about = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var about_id := int(about.get("movie_id", 0)) if about is Dictionary else 0
+		var show := Button.new()
+		show.text = "See Offer" if kind == "rights.offer" else "Open Other Rights"
+		show.pressed.connect(func() -> void: open_rights(about_id))
+		_inbox_actions.add_child(show)
+	elif kind.begins_with("franchise."):
+		var world = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var world_id := int(world.get("franchise_id", 0)) if world is Dictionary else 0
+		var offer := kind == "franchise.crossover_offer"
+		var visit := Button.new()
+		visit.text = "See Offer" if offer else "Open Franchises"
+		visit.pressed.connect(func() -> void: open_franchise(world_id, FranchisesPage.TABS[2] if offer else ""))
+		_inbox_actions.add_child(visit)
 	elif kind.begins_with("format."):
 		var info = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var pid := int(info.get("project_id", 0)) if info is Dictionary else 0
@@ -1018,6 +1103,46 @@ func open_streaming(movie_id: int) -> void:
 	if movie_id > 0:
 		selected_license_movie_id = movie_id
 	show_page_named("Streaming")
+
+
+func _page_franchises(page: VBoxContainer) -> void:
+	_franchises = FranchisesPage.new()
+	page.add_child(_franchises)
+	_franchises.setup(self)
+	if selected_franchise_id > 0:
+		_franchises.select_franchise(selected_franchise_id)
+
+
+func franchises():
+	return _franchises
+
+
+## Opens Franchises at one of them (0: the overview), or at a tab.
+func open_franchise(franchise_id: int, tab: String = "") -> void:
+	if franchise_id > 0:
+		selected_franchise_id = franchise_id
+	show_page_named("Franchises")
+	if tab != "":
+		_franchises.show_tab(tab)
+
+
+func _page_rights(page: VBoxContainer) -> void:
+	_rights = RightsPage.new()
+	page.add_child(_rights)
+	_rights.setup(self)
+	if selected_rights_movie_id > 0:
+		_rights.select_film(selected_rights_movie_id)
+
+
+func rights():
+	return _rights
+
+
+## Opens Other Rights at one of the player's films or a film to remake (0: the overview).
+func open_rights(movie_id: int) -> void:
+	if movie_id > 0:
+		selected_rights_movie_id = movie_id
+	show_page_named("Other Rights")
 
 
 func _page_awards(page: VBoxContainer) -> void:
@@ -1106,7 +1231,7 @@ func _page_companies(page: VBoxContainer) -> void:
 		{"key": "projects", "title": "Films", "fmt": "int", "sort": "projects", "width": 70},
 	], "reputation", false)
 	_option(filters, [["All businesses", ""], ["Studios", "studio"], ["Distributors", "distributor"],
-		["Cinema chains", "exhibitor"], ["Streaming", "ott"], ["Technology", "technology"]], func(v) -> void: table.set_filter("role", v))
+		["Cinema chains", "exhibitor"], ["Streaming", "ott"], ["Television", "television"], ["Music", "music"], ["Merchandise", "merchandise"], ["Technology", "technology"]], func(v) -> void: table.set_filter("role", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_search(filters, table)
 

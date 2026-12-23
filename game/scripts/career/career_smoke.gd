@@ -2,7 +2,7 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-022): drives the real
+# GD-T6-036): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
@@ -232,6 +232,8 @@ func _run_all() -> void:
 	await _run_t5(uuid)
 	await _run_t6(uuid)
 	await _run_streaming(uuid)
+	await _run_rights(uuid)
+	await _run_franchises(uuid)
 	UiSettings.forget_career(uuid)
 
 	_remove_tree(smoke_abs)
@@ -1557,6 +1559,327 @@ func _run_streaming(uuid: String) -> void:
 	await _wait(client.close_career(_cb))
 
 
+# T6.2, the other four rights: the player sells the music and television rights of the
+# released film and buys the right to remake a foreign one, all from the page itself.
+const RIGHTS_PRIVATE := ["fee_minor", "royalty_bp", "cost_minor", "paid_minor", "receipts_minor", "royalty_minor", "recouped_bp"]
+
+
+func _run_rights(uuid: String) -> void:
+	var native = client.native
+	var tree := get_tree()
+	var r := await _wait(client.open_career(uuid, _cb))
+	if not bool(r.get("ok", false)):
+		_check("GD-T6-023", "career reopened for the other rights", false, str(r))
+		return
+	app.show_hq()
+	await _frames(2)
+	var hq = app.current_screen()
+	hq.open_rights(0)
+	await _frames(3)
+	var page = hq.rights()
+
+	# Public side: who buys, what was on television, and who holds what. No rival's money anywhere.
+	var buyers := {}
+	for b in client.query({"kind": "rights_buyers", "limit": 100}).get("rows", []):
+		var kind := String(b.get("kind", ""))
+		buyers[kind] = int(buyers.get(kind, 0)) + 1
+	var leaks: PackedStringArray = []
+	for kind in ["rights_buyers", "rights_deals", "rights_airings", "remake_market"]:
+		var got: Dictionary = client.query({"kind": kind, "limit": 200})
+		if _leaks(got) != "":
+			leaks.append("%s: %s" % [kind, _leaks(got)])
+		if kind == "rights_deals":
+			for row in got.get("rows", []):
+				for k in RIGHTS_PRIVATE:
+					if int(row.get("is_party", 0)) == 0 and row.get(k) != null:
+						leaks.append("%s shows %s" % [row.get("title", ""), k])
+	var markets: int = hq._markets.size()
+	page.show_tab("On Television")
+	await _frames(3)
+	await _shot("80_rights_on_television")
+	var aired: int = page._tv_table.total()
+	page.show_tab("Buyers")
+	await _frames(3)
+	await _shot("81_rights_buyers")
+	page.show_tab("Who Holds What")
+	await _frames(3)
+	await _shot("82_rights_holders")
+	_check("GD-T6-023", "Other Rights lists the buyers, films on television and who holds what; what rivals paid stays private",
+		int(buyers.get("satellite", 0)) == markets * 2 and int(buyers.get("music", 0)) == 3 and int(buyers.get("merchandise", 0)) == 3 and aired > 0 and page._holders_table.total() > 0
+		and page._buyers_table.total() == markets * 2 + 6 and page.tables().size() == 5 and leaks.is_empty(),
+		"buyers=%s aired=%d held=%d tables=%d leaks=%s" % [str(buyers), aired, page._holders_table.total(), page.tables().size(), ", ".join(leaks)])
+
+	# One dialog for the four rights: it fits at both sizes, quotes a range and says what is wrong.
+	var movie := 0
+	for f in client.query({"kind": "rights_films", "limit": 50}).get("rows", []):
+		if String(f.get("title", "")) == "Smoke Reel":
+			movie = int(f.get("id", 0))
+	for n in client.query({"kind": "rights_talks", "role": "waiting", "limit": 50}).get("rows", []):
+		await _wait(client.studio_command("decline_rights", {"negotiation_id": int(n.get("id", 0))}, _cb))
+	var trouble: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(tree, scale)
+		hq.open_rights(movie)
+		await _frames(3)
+		page = hq.rights()
+		if page._offer_btns.size() != 4 or not page._offer_btns["remake"].is_visible_in_tree():
+			trouble.append("the film does not show its four rights")
+		await _shot("83_rights_film_%d" % int(scale * 100.0))
+		for kind in page.KINDS:
+			page.open_offer(kind, movie)
+			await _frames(3)
+			if not _dialog_fits(page._dialog):
+				trouble.append("%s at %d%%: %s from %s" % [kind, int(scale * 100.0), str(page._dialog.size), str(page._dialog.position)])
+			await _free_buyer(page)
+			var q: Dictionary = page._d_quote
+			var low := int(q.get("low_minor", 0))
+			if String(q.get("problem", "")) != "" or low <= 0 or int(q.get("high_minor", 0)) <= low or page._dialog.get_ok_button().disabled or page._d_fee.value <= 0:
+				trouble.append("%s has no quote: %s" % [kind, q.get("problem", q.get("error", ""))])
+			if scale == 1.0:
+				await _shot("84_rights_offer_%s" % kind)
+			page._dialog.hide()
+	page.open_offer("merchandise", movie)
+	await _free_buyer(page)
+	var modest := int(page._d_quote.get("high_minor", 0))
+	page._d_royalty.select(page._d_royalty.item_count - 1)
+	page._requote(false)
+	var greedy := int(page._d_quote.get("high_minor", 0))
+	for c in page._d_markets.get_children():
+		c.button_pressed = false
+	await _frames(1)
+	var refused: bool = page._dialog.get_ok_button().disabled and page._d_problem.visible and page._d_problem.text != ""
+	page._dialog.hide()
+	_check("GD-T6-024", "the offer dialog fits for all four rights at 100% and 130% and quotes a range; a higher royalty lowers the advance; no market, no offer",
+		movie > 0 and trouble.is_empty() and refused and modest > 0 and greedy < modest,
+		"movie=%d modest=%d greedy=%d refused=%s trouble=%s" % [movie, modest, greedy, refused, ", ".join(trouble)])
+
+	# Music: ask for more than the label pays, sign its answer, receive half of the advance.
+	var talk := await _haggle(hq, "music", movie, 1.25)
+	page = hq.rights()
+	await _shot("85_rights_counter_offer")
+	page.open_offer("music", movie, talk)
+	await _frames(3)
+	var counter_ok: bool = _dialog_fits(page._dialog) and page._d_buyer.disabled and absi(int(page._d_fee.value) - page._to_units(int(talk.get("fee_minor", 0)))) <= int(page._d_fee.step) \
+		and int(page.offer_terms().get("royalty_bp", 0)) == int(talk.get("royalty_bp", -1)) and int(page.offer_terms().get("starts_at", 0)) == int(talk.get("starts_at", -1))
+	page._dialog.hide()
+	page.ask_to_sign(talk)
+	await _frames(3)
+	var sign_fits := _dialog_fits(page._sign_dialog)
+	await _shot("86_rights_sign")
+	page._sign_dialog.hide()
+	var cash := int(client.summary().get("cash_minor", 0))
+	page._sign()
+	var music := await _deal_for(movie, "music", "mine")
+	var got := int(client.summary().get("cash_minor", 0)) - cash
+	var again: Dictionary = native.get_rights_quote({"rights_kind": "music", "movie_id": movie, "buyer_id": int(talk.get("other_id", 0)), "months": 84, "royalty_bp": 2000,
+		"starts_at": int(music.get("starts_at", 0)) + 30 * 1440})
+	hq.open_rights(movie)
+	await _frames(3)
+	page = hq.rights()
+	_check("GD-T6-025", "asking a label for more brings a counter-offer; signing it pays half of the advance, and the music cannot be sold twice",
+		int(talk.get("fee_minor", 0)) > 0 and counter_ok and sign_fits and int(music.get("fee_minor", 0)) == int(talk.get("fee_minor", -1)) and got > 0 and got == int(music.get("paid_minor", 0))
+		and absi(got * 2 - int(music.get("fee_minor", 0))) <= 2 and String(again.get("problem", "")).find("holds the music rights") >= 0 and page._offer_btns["music"].disabled,
+		"talk=%s counter=%s sign=%s deal=%s got=%d again=%s" % [str(talk), counter_ok, sign_fits, str(music), got, again.get("problem", "")])
+
+	# Television: a fair price is accepted; the film is shown and people watch. The label reports its sales.
+	await _haggle(hq, "satellite", movie, 0.6)
+	var tv := await _deal_for(movie, "satellite", "mine")
+	if not tv.is_empty():
+		await _wait(client.advance_to(maxi(int(tv.get("starts_at", 0)), int(music.get("starts_at", 0))) + 75 * 1440, false, _cb))
+	hq.open_rights(movie)
+	await _frames(4)
+	page = hq.rights()
+	await _shot("87_rights_agreements")
+	page._detail.get_parent().scroll_vertical = 100000
+	await _frames(2)
+	await _shot("87b_rights_royalties")
+	# Dates and periods are written out: the next showing, and the months of the sales chart.
+	var dated := 0
+	for l in page._detail.find_children("*", "Label", true, false):
+		if l.text.begins_with("Next on 20"):
+			dated += 1
+	for c in page._detail.find_children("*", "Control", true, false):
+		if c is BarStrip and not c.is_queued_for_deletion() and c.caption.begins_with("20") and c.caption.find(" to 20") > 0:
+			dated += 1
+	var viewers := 0
+	var shown := 0
+	for a in client.query({"kind": "rights_airings", "entity_id": int(tv.get("id", 0)) if not tv.is_empty() else -1, "limit": 50}).get("rows", []):
+		viewers += int(a.get("viewers", 0))
+		shown += 1
+	var albums := 0
+	var statements: Array = client.query({"kind": "rights_statements", "entity_id": int(music.get("id", -1)), "limit": 50}).get("rows", [])
+	for m in statements:
+		albums += int(m.get("units", 0))
+	var now_music := await _deal_for(movie, "music", "mine")
+	var now_tv := await _deal_for(movie, "satellite", "mine")
+	hq.show_movie(movie)
+	await _frames(3)
+	var on_profile := 0
+	for t in hq.profile().tables():
+		if String(t.base_request.get("kind", "")) == "movie_rights":
+			on_profile = t.total()
+	await _shot("88_rights_on_profile")
+	hq.profile().hide()
+	_check("GD-T6-026", "the network shows the film and counts its viewers; the label reports monthly sales; the film's profile lists who holds its rights",
+		shown > 0 and viewers > 0 and viewers == int(now_tv.get("units", 0)) and int(now_tv.get("paid_minor", 0)) == int(now_tv.get("fee_minor", -1)) and statements.size() >= 2 and albums > 0
+		and albums == int(now_music.get("units", 0)) and on_profile >= 2 and dated == 2,
+		"tv=%s shown=%d viewers=%d music=%s months=%d albums=%d profile=%d dated=%d" % [str(now_tv), shown, viewers, str(now_music), statements.size(), albums, on_profile, dated])
+
+	# A remake: bid for the cheapest foreign success, sign, and start the new film from the page.
+	var source := {}
+	var bought := {}
+	var candidates: Array = client.query({"kind": "remake_market", "sort": "admissions", "ascending": true, "limit": 12}).get("rows", [])
+	for c in candidates:
+		source = c
+		hq.open_rights(int(c.get("id", 0)))
+		await _frames(2)
+		if c.get("holder") != null or hq.rights()._bid_btn == null:
+			continue
+		var bid := await _haggle(hq, "remake", int(c.get("id", 0)), 1.0)
+		if String(bid.get("state", "")) == "mine":
+			await _wait(client.studio_command("accept_rights", {"negotiation_id": int(bid.get("id", 0))}, _cb))
+		bought = await _deal_for(int(c.get("id", 0)), "remake", "remakes")
+		if not bought.is_empty():
+			break
+	hq.open_rights(int(source.get("id", 0)))
+	await _frames(3)
+	page = hq.rights()
+	await _shot("89_rights_remake_bought")
+	var project := {}
+	var start_fits := false
+	if not bought.is_empty():
+		page.open_remake(int(bought.get("id", 0)), bought)
+		await _frames(3)
+		start_fits = _dialog_fits(page._remake_dialog)
+		await _shot("90_rights_start_remake")
+		page._remake_dialog.hide()
+		page._r_title.text = "Second Telling"
+		page._start_remake()
+		for _i in 600:
+			await tree.process_frame
+			for p in client.query({"kind": "projects", "limit": 100}).get("rows", []):
+				if String(p.get("title", "")) == "Second Telling":
+					project = p
+			if not project.is_empty():
+				break
+		await _frames(4)
+		await _shot("91_remake_project")
+	_check("GD-T6-027", "the player buys the right to remake a foreign film and starts the remake: a project of the same genre that names its original",
+		not bought.is_empty() and int(bought.get("cost_minor", 0)) > 0 and start_fits and String(project.get("remake_of", "")) == String(source.get("title", "-"))
+		and String(project.get("origin_kind", "")) == "remake" and hq.current_page_name() == "Productions",
+		"source=%s bought=%s fits=%s project=%s page=%s" % [str(source), str(bought), start_fits, str(project), hq.current_page_name()])
+
+	# Mail and the calendar lead here; everything fits at 130% with no figure cut.
+	var letters := 0
+	var linked := 0
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	for m in client.query({"kind": "inbox", "limit": 300}).get("rows", []):
+		var kind := String(m.get("kind", ""))
+		if kind.begins_with("rights.") and letters < 8:
+			letters += 1
+			if await _mail_offers(hq, m, "See Offer" if kind == "rights.offer" else "Open Other Rights"):
+				linked += 1
+	var unnamed: PackedStringArray = []
+	var dates := 0
+	for e in client.query({"kind": "events", "sort": "due", "ascending": true, "limit": 500}).get("rows", []):
+		if not hq.EVENT_LABELS.has(String(e.get("kind", ""))):
+			unnamed.append(String(e.get("kind", "")))
+		if String(e.get("kind", "")).begins_with("ancillary."):
+			dates += 1
+	var crowded: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(tree, scale)
+		hq.open_rights(movie)
+		await _frames(3)
+		page = hq.rights()
+		for tab in page.TABS:
+			page.show_tab(tab)
+			await _frames(3)
+			if not hq.layout_fits():
+				crowded.append("%s at %d%% needs %s" % [tab, int(scale * 100.0), str(hq.layout_need())])
+			for v in _cut_values(page):
+				crowded.append("%s at %d%% cuts %s" % [tab, int(scale * 100.0), v])
+			for t in page.tables():
+				var wide := 0
+				for i in t.columns.size():
+					wide += t._tree.get_column_width(i)
+				if scale == 1.0 and t.is_visible_in_tree() and wide > t._tree.size.x:
+					crowded.append("%s has a table that scrolls sideways: %d of %d" % [tab, wide, int(t._tree.size.x)])
+		if scale > 1.0:
+			page.show_tab("Your Films")
+			await _frames(3)
+			await _shot("92_rights_large_interface")
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	var waiting := int(client.query({"kind": "rights_talks", "role": "waiting", "limit": 1}).get("total", 0))
+	var steps: Array = hq.next_steps().filter(func(st: Dictionary) -> bool: return String(st.get("page", "")) == "Other Rights" and String(st.get("button", "")) == "See Offer")
+	_check("GD-T6-028", "rights mail and Home's next steps open Other Rights, the calendar names every event, and the page fits at 100% and 130% with no figure cut",
+		letters > 0 and linked == letters and steps.size() == mini(waiting, 5) and unnamed.is_empty() and dates > 0 and crowded.is_empty(),
+		"mail=%d linked=%d steps=%d/%d unnamed=%s dates=%d crowded=%s" % [letters, linked, steps.size(), waiting, ", ".join(unnamed), dates, ", ".join(crowded)])
+	app.show_main_menu()
+	await _frames(2)
+	await _wait(client.close_career(_cb))
+
+
+# A company that was just refused waits before talking again: choose one that is free.
+func _free_buyer(page) -> void:
+	for i in page._d_buyer.item_count:
+		if page._d_problem.text == "":
+			break
+		page._d_buyer.select(i)
+		page._requote(true)
+	await _frames(1)
+
+
+# Sends an offer from the dialog at a share of the best likely price and waits for the answer: the
+# other side's terms (state "mine"), or the finished talk. Tries the next buyer after a refusal.
+func _haggle(hq, kind: String, movie: int, share: float) -> Dictionary:
+	var talk := {}
+	for attempt in 3:
+		hq.open_rights(movie)
+		await _frames(2)
+		var page = hq.rights()
+		page.open_offer(kind, movie)
+		await _frames(2)
+		await _free_buyer(page)
+		if page._d_problem.text != "":
+			page._dialog.hide()
+			return talk
+		page._d_fee.value = maxi(1, int(float(page._to_units(int(page._d_quote.get("high_minor", 0)), page._fee_scale())) * share))
+		await _frames(1)
+		page._send()
+		page._dialog.hide()
+		for _i in 600:
+			await get_tree().process_frame
+			if int(client.query({"kind": "rights_talks", "role": "open", "limit": 1}).get("total", 0)) > 0:
+				break
+		var id := 0
+		for n in client.query({"kind": "rights_talks", "role": "open", "limit": 20}).get("rows", []):
+			if int(n.get("movie_id", 0)) == movie and String(n.get("kind", "")) == kind:
+				id = int(n.get("id", 0))
+		for _i in 6:
+			await _advance_days(2)
+			talk = client.query({"kind": "rights_talks", "entity_id": id, "limit": 1}).get("rows", [{}])[0] if id > 0 else {}
+			if String(talk.get("state", "")) != "theirs":
+				break
+		if String(talk.get("state", "")) in ["mine", "signed"]:
+			break
+	hq.open_rights(movie)
+	await _frames(3)
+	return talk
+
+
+func _deal_for(movie: int, kind: String, role: String) -> Dictionary:
+	for _i in 200:
+		await get_tree().process_frame
+		for g in client.query({"kind": "rights_deals", "role": role, "limit": 50}).get("rows", []):
+			if int(g.get("movie_id", 0)) == movie and String(g.get("kind", "")) == kind:
+				await _frames(2)
+				return g
+	return {}
+
+
 # A finished film nobody has seen can open on a platform. A private screening lets the platform judge it.
 func _unseen_film(hq) -> void:
 	var films: Array = client.query({"kind": "license_films", "limit": 10}).get("rows", [])
@@ -1585,3 +1908,424 @@ func _unseen_film(hq) -> void:
 		and bool(after.get("screened", false)) and page._d_screening.disabled and paid > 0 and paid == int(before.get("screening_minor", 0))
 		and int(after.get("high_minor", 0)) != int(before.get("high_minor", 0)),
 		"movie=%d before=%s after=%s warned=%s offered=%s paid=%d" % [movie, str(before), str(after), warned, offered, paid])
+
+
+# ------------------------------------------------------------ T6.3 franchises
+
+const FRANCHISE_PRIVATE := ["project_id", "buzz", "permit_ends_at"]
+
+
+## Waits for something a page has asked the engine to do.
+func _until(ready: Callable, frames: int = 600) -> bool:
+	for _i in frames:
+		await get_tree().process_frame
+		if ready.call():
+			await _frames(3)
+			return true
+	return false
+
+
+func _press(under: Node, text: String) -> bool:
+	for b in under.find_children("*", "Button", true, false):
+		if b.text == text and not b.is_queued_for_deletion() and b.is_visible_in_tree() and not b.disabled:
+			b.pressed.emit()
+			return true
+	return false
+
+
+func _says(under: Node, part: String) -> bool:
+	for l in under.find_children("*", "Label", true, false):
+		if l.text.find(part) >= 0 and not l.is_queued_for_deletion() and l.is_visible_in_tree():
+			return true
+	return false
+
+
+func _franchise_film(franchise: int, title: String) -> Dictionary:
+	for x in client.query({"kind": "franchise_films", "entity_id": franchise, "role": "all", "limit": 200}).get("rows", []):
+		if String(x.get("title", "")) == title:
+			return x
+	return {}
+
+
+func _plan_from_dialog(page, franchise: int, relation: String, title: String, follows: String = "", partner: int = 0) -> Dictionary:
+	page.open_plan(franchise)
+	page._p_title.text = title
+	page._p_relation.select(page.RELATIONS.find(relation))
+	page._relation_changed()
+	for i in page._p_follows.item_count:
+		if follows != "" and page._p_follows.get_item_text(i) == follows:
+			page._p_follows.select(i)
+	for i in page._p_partner.item_count:
+		if partner > 0 and int(page._p_partner.get_item_metadata(i)) == partner:
+			page._p_partner.select(i)
+	page._p_phase.select(page._p_phase.item_count - 1)
+	page._describe_plan()
+	await _frames(2)
+	await _shot("103_franchise_plan_%s" % relation)
+	page._plan()
+	page._plan_dialog.hide()
+	await _until(func() -> bool: return not _franchise_film(franchise, title).is_empty())
+	return _franchise_film(franchise, title)
+
+
+# Offers one and a half times the asking fee, first to `wanted`, then to the least known who is free.
+func _hire(project: int, role_kind: String, profession: String, wanted: int = 0) -> int:
+	var role_id := 0
+	for role in client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []):
+		if String(role.get("role_kind", "")) == role_kind and int(role.get("billing_order", 0)) == 1:
+			role_id = int(role.get("id", 0))
+	var ids: Array = [wanted] if wanted > 0 else []
+	for person in client.query({"kind": "people", "role": profession, "sort": "popularity", "ascending": true, "limit": 60}).get("rows", []):
+		ids.append(int(person.get("id", 0)))
+	for id in ids:
+		var q: Dictionary = client.native.get_talent_quote(id, role_kind)
+		if not bool(q.get("ok", false)) or int(q.get("fee_minor", 0)) <= 0:
+			continue
+		var o := await _wait(client.studio_command("make_offer", {"role_id": role_id, "person_id": id, "amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
+		if bool(o.get("ok", false)):
+			return id
+	return 0
+
+
+func _run_franchises(uuid: String) -> void:
+	var tree := get_tree()
+	var r := await _wait(client.open_career(uuid, _cb))
+	if not bool(r.get("ok", false)):
+		_check("GD-T6-029", "career reopened for franchises", false, str(r))
+		return
+	app.show_hq()
+	await _frames(2)
+	var hq = app.current_screen()
+	hq.open_franchise(0)
+	await _frames(3)
+	var page = hq.franchises()
+
+	# Public side: the series of other studios, with what they have not announced left out.
+	var rivals: Array = client.query({"kind": "franchises", "role": "partners", "limit": 100}).get("rows", [])
+	var leaks: PackedStringArray = []
+	var listed := 0
+	for f in rivals:
+		var films: Dictionary = client.query({"kind": "franchise_films", "entity_id": int(f.get("id", 0)), "limit": 100})
+		if _leaks(films) != "":
+			leaks.append(_leaks(films))
+		for x in films.get("rows", []):
+			listed += 1
+			for k in FRANCHISE_PRIVATE:
+				if x.get(k) != null:
+					leaks.append("%s shows %s" % [x.get("title", ""), k])
+			if String(x.get("state", "")) == "planned":
+				leaks.append("%s is a secret plan" % x.get("title", ""))
+	var empty: bool = page.selected_franchise().is_empty() and _says(page._mine_box, "Turn a film into a series")
+	await _shot("100_franchises_none_yet")
+	if not rivals.is_empty():
+		page.select_franchise(int(rivals[0].get("id", 0)))
+	await _frames(3)
+	await _shot("101_franchises_industry")
+	_check("GD-T6-029", "Franchises explains itself, lists the series of other studios with their films and characters, and keeps rivals' plans private",
+		empty and rivals.size() >= 1 and listed >= 2 and page._industry_table.total() >= rivals.size() and _says(page._industry_box, "The first film") and leaks.is_empty(),
+		"empty=%s rivals=%d films=%d leaks=%s" % [empty, rivals.size(), listed, ", ".join(leaks)])
+
+	# Every dialog fits; a franchise grows out of the player's film and names its hero.
+	var movie := 0
+	for m in client.query({"kind": "franchise_candidates", "limit": 50}).get("rows", []):
+		if String(m.get("title", "")) == "Smoke Reel":
+			movie = int(m.get("id", 0))
+	page.open_found(movie)
+	page._f_name.text = "Smoke Cycle"
+	page._f_hero.text = "Mags Tull"
+	page._f_theme.text = "Two projectionists and a cinema that will not close."
+	await _frames(3)
+	var hinted: bool = page._f_hero.placeholder_text.begins_with("Optional: whom ")
+	await _shot("102_franchise_new")
+	page._found()
+	page._found_dialog.hide()
+	await _until(func() -> bool: return not page.selected_franchise().is_empty())
+	var id := int(page.selected_franchise().get("id", 0))
+	for spec in [["add_character", "Old Bellows"], ["add_phase", "The First Reel"]]:
+		page.open_name(spec[0], id)
+		page._n_name.text = spec[1]
+		await _frames(2)
+		page._add_named()
+		page._name_dialog.hide()
+		var kind := "franchise_characters" if spec[0] == "add_character" else "franchise_phases"
+		var want := 2 if spec[0] == "add_character" else 1
+		await _until(func() -> bool: return int(client.query({"kind": kind, "entity_id": id, "limit": 1}).get("total", 0)) == want)
+	var made: Dictionary = client.query({"kind": "franchises", "entity_id": id, "limit": 1}).get("rows", [{}])[0]
+	_check("GD-T6-030", "a franchise is founded around a finished film; its lead is on record as the hero, and characters and phases can be added",
+		movie > 0 and hinted and id > 0 and String(made.get("hero", "")) == "Mags Tull" and made.get("hero_actor") != null and made.get("standing") != null
+		and int(made.get("characters", 0)) == 2 and int(made.get("phases", 0)) == 1, "movie=%d hinted=%s made=%s" % [movie, hinted, str(made)])
+
+	# Plans: a sequel, a prequel and a crossover, in the order of the story; a public plan has a price.
+	var cash := int(client.summary().get("cash_minor", 0))
+	var two := await _plan_from_dialog(page, id, "sequel", "Smoke Reel 2")
+	var zero := await _plan_from_dialog(page, id, "prequel", "Smoke Reel Zero")
+	var partner := int(rivals[0].get("id", 0)) if not rivals.is_empty() else 0
+	var meeting := await _plan_from_dialog(page, id, "crossover", "Smoke and Neighbours", "Smoke Reel", partner)
+	var order: PackedStringArray = []
+	for x in page.films_of(id):
+		order.append(String(x.get("title", "")))
+	var free := int(client.summary().get("cash_minor", 0)) == cash
+	for x in [two, zero]:
+		await _wait(client.studio_command("announce_film", {"film_id": int(x.get("id", 0))}, _cb))
+	page.refresh()
+	await _frames(3)
+	await _shot("104_franchise_plans")
+	page.ask_to_drop(_franchise_film(id, "Smoke Reel Zero"))
+	await _frames(3)
+	var warned: bool = page._confirm_text.text.find("points of its standing") >= 0
+	await _shot("105_franchise_drop")
+	page._confirmed.call()
+	page._confirm.hide()
+	await _until(func() -> bool: return String(_franchise_film(id, "Smoke Reel Zero").get("state", "")) == "dropped")
+	var after: Dictionary = client.query({"kind": "franchises", "entity_id": id, "limit": 1}).get("rows", [{}])[0]
+	_check("GD-T6-031", "films are planned from the dialog at no cost, in the order of the story; dropping an announced one costs standing, as the question says",
+		", ".join(order) == "Smoke Reel Zero, Smoke Reel, Smoke and Neighbours, Smoke Reel 2" and free and warned
+		and int(made.get("standing", 0)) - int(after.get("standing", 0)) == int(client.native.get_studio_catalogue().get("franchise", {}).get("dropped_cost", -1))
+		and String(meeting.get("permit_state", "")) == "needed" and page.films_of(id).size() == 3,
+		"order=%s free=%s warned=%s standing=%s to %s meeting=%s" % [", ".join(order), free, warned, made.get("standing"), after.get("standing"), str(meeting)])
+
+	# The sequel becomes a project with its hero already in the lead.
+	page.open_start(two)
+	page._s_tier.select(0)
+	await _frames(3)
+	await _shot("106_franchise_start")
+	page._start_film()
+	page._start_dialog.hide()
+	await _until(func() -> bool: return hq.current_page_name() == "Productions" and _franchise_film(id, "Smoke Reel 2").get("project_id") != null)
+	var project := int(_franchise_film(id, "Smoke Reel 2").get("project_id", 0))
+	var row := _project_row(project)
+	var lead := {}
+	for role in client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []):
+		if String(role.get("role_kind", "")) == "lead_actor" and int(role.get("billing_order", 0)) == 1:
+			lead = role
+	var choices := 0
+	for o in hq._productions._detail.find_children("*", "OptionButton", true, false):
+		if o.selected > 0 and o.get_item_text(o.selected) == "Mags Tull" and not o.is_queued_for_deletion():
+			choices += 1
+	(hq._productions._detail.get_parent() as ScrollContainer).scroll_vertical = 860
+	await _frames(2)
+	await _shot("107_franchise_cast")
+	_check("GD-T6-032", "a planned film starts as a project of its franchise; the hero has the lead, and the cast list says who played the part before",
+		project > 0 and String(row.get("franchise_name", "")) == "Smoke Cycle" and String(row.get("follows_title", "")) == "Smoke Reel" and String(lead.get("character_name", "")) == "Mags Tull"
+		and lead.get("performer_id") != null and choices == 1 and _says(hq._productions._detail, "last played by") and _says(hq._productions._detail, "a sequel to Smoke Reel"),
+		"project=%s lead=%s choices=%d" % [str(row), str(lead), choices])
+
+	# Another studio's characters: ask low, hear a price, sign it. Its fee leaves once.
+	var talk := {}
+	hq.open_franchise(id)
+	await _frames(3)
+	page = hq.franchises()
+	page.open_ask(int(meeting.get("id", 0)))
+	await _frames(3)
+	var ask_fits := _dialog_fits(page._ask_dialog)
+	await _shot("108_crossover_ask")
+	page._a_fee.value = maxf(1.0, page._a_fee.value * 0.8)
+	page._send_ask()
+	page._ask_dialog.hide()
+	await _until(func() -> bool: return int(client.query({"kind": "crossover_talks", "role": "open", "limit": 1}).get("total", 0)) == 1)
+	for _i in 6:
+		await _advance_days(2)
+		talk = client.query({"kind": "crossover_talks", "limit": 1}).get("rows", [{}])[0]
+		if String(talk.get("state", "")) != "theirs":
+			break
+	page.show_tab("Crossovers")
+	await _frames(3)
+	await _shot("109_crossover_offer")
+	var answered := String(talk.get("state", ""))
+	cash = int(client.summary().get("cash_minor", 0))
+	if answered == "mine":
+		page.ask_to_sign(talk)
+		await _frames(3)
+		await _shot("110_crossover_sign")
+		page._confirmed.call()
+		page._confirm.hide()
+		await _until(func() -> bool: return String(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash)
+	talk = client.query({"kind": "crossover_talks", "limit": 1}).get("rows", [{}])[0]
+	var paid := cash - int(client.summary().get("cash_minor", 0))
+	_check("GD-T6-033", "a crossover needs the other studio's permission: a low offer is answered with a price, and signing pays exactly that",
+		ask_fits and answered == "mine" and String(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0)),
+		"fits=%s answered=%s talk=%s paid=%d" % [ask_fits, answered, str(talk), paid])
+
+	await _franchise_sequel(hq, id, project, int(lead.get("performer_id", 0)) if lead.get("performer_id") != null else 0)
+
+	# Mail, the calendar and Home lead here; everything fits at 130% with no figure cut.
+	var letters := 0
+	var linked := 0
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	for m in client.query({"kind": "inbox", "limit": 400}).get("rows", []):
+		var kind := String(m.get("kind", ""))
+		if kind.begins_with("franchise."):
+			letters += 1
+			if await _mail_offers(hq, m, "See Offer" if kind == "franchise.crossover_offer" else "Open Franchises"):
+				linked += 1
+	var unnamed: PackedStringArray = []
+	var dates := 0
+	for e in client.query({"kind": "events", "sort": "due", "ascending": true, "limit": 500}).get("rows", []):
+		if not hq.EVENT_LABELS.has(String(e.get("kind", ""))):
+			unnamed.append(String(e.get("kind", "")))
+		if String(e.get("kind", "")).begins_with("franchise."):
+			dates += 1
+	var steps: Array = hq.next_steps().filter(func(st: Dictionary) -> bool: return String(st.get("page", "")) == "Franchises")
+	var crowded: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(tree, scale)
+		hq.open_franchise(id)
+		await _frames(3)
+		page = hq.franchises()
+		page.select_franchise(partner)
+		for tab in page.TABS:
+			page.show_tab(tab)
+			await _frames(3)
+			if not hq.layout_fits():
+				crowded.append("%s at %d%% needs %s" % [tab, int(scale * 100.0), str(hq.layout_need())])
+			for v in _cut_values(page):
+				crowded.append("%s at %d%% cuts %s" % [tab, int(scale * 100.0), v])
+			for t in page.tables():
+				var wide := 0.0
+				for i in t.columns.size():
+					wide += t._tree.get_column_width(i)
+				var room: float = t._tree.size.x - t._tree.get_theme_stylebox("panel").get_minimum_size().x
+				if t.is_visible_in_tree() and wide > room + 1.0:
+					crowded.append("%s at %d%% has a table that scrolls sideways: %d of %d" % [tab, int(scale * 100.0), int(wide), int(room)])
+		page.show_tab("Your Franchises")
+		var openers := {
+			"New Franchise": [page._found_dialog, func() -> void: page.open_found(0)],
+			"Plan a Film": [page._plan_dialog, func() -> void: page.open_plan(id)],
+			"Add Character": [page._name_dialog, func() -> void: page.open_name("add_character", id)],
+			"Start Film": [page._start_dialog, func() -> void: page.open_start(_franchise_film(id, "Smoke and Neighbours"))],
+			"Ask": [page._ask_dialog, func() -> void: page.open_ask(int(meeting.get("id", 0)))],
+			"Drop": [page._confirm, func() -> void: page.ask_to_drop(_franchise_film(id, "Smoke and Neighbours"))],
+		}
+		for name in openers:
+			var d: Window = openers[name][0]
+			openers[name][1].call()
+			await _frames(3)
+			if not _dialog_fits(d):
+				crowded.append("%s at %d%%: %s from %s" % [name, int(scale * 100.0), str(d.size), str(d.position)])
+			d.hide()
+		if scale > 1.0:
+			await _frames(2)
+			await _shot("116_franchises_large_interface")
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T6-036", "franchise mail and Home's next steps open Franchises, the calendar names every event, and the page and its dialogs fit at 100% and 130% with no figure cut",
+		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") == 1 and _mail_count("franchise.hopes") == 1 and dates > 0 and steps.size() >= 1 and unnamed.is_empty() and crowded.is_empty(),
+		"mail=%d linked=%d dates=%d steps=%d unnamed=%s crowded=%s" % [letters, linked, dates, steps.size(), ", ".join(unnamed), ", ".join(crowded)])
+	app.show_main_menu()
+	await _frames(2)
+	await _wait(client.close_career(_cb))
+
+
+# The sequel is cast, made with a scene after its credits, and shown; audiences then judge the franchise again.
+func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
+	var cast := [await _hire(project, "director", "director"), await _hire(project, "writer", "writer"), await _hire(project, "lead_actor", "actor", star)]
+	var stage := ""
+	var greenlit := false
+	var notes := ""
+	var tease := {}
+	for _i in 60:
+		var r := await _advance_days(10)
+		if not bool(r.get("ok", false)):
+			notes = str(r)
+			break
+		var p := _project_row(project)
+		stage = String(p.get("stage", ""))
+		if stage == "development" and not greenlit and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
+			var g := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
+			greenlit = bool(g.get("ok", false))
+			if greenlit:
+				await _wait(client.studio_command("announce", {"project_id": project}, _cb))
+			else:
+				notes = str(g)
+		elif stage in ["preproduction", "shooting"] and tease.is_empty():
+			tease = await _teaser_from_dialog(hq, project)
+		if stage == "release_ready" or stage == "cancelled":
+			break
+	var made := _project_row(project)
+	_check("GD-T6-034", "the sequel gets a scene after its credits from the dialog, at the price shown, and people are told what to expect",
+		stage == "release_ready" and bool(tease.get("fits", false)) and int(tease.get("cost", 0)) > 0 and int(tease.get("cost", 0)) == int(tease.get("paid", -1))
+		and String(made.get("teases_title", "")) == "Smoke and Neighbours" and _mail_count("franchise.hopes") == 1,
+		"cast=%s stage=%s greenlit=%s tease=%s made=%s %s" % [str(cast), stage, greenlit, str(tease), str(made), notes])
+	if stage != "release_ready":
+		return
+
+	hq.open_project(project)
+	await _frames(3)
+	var prod = hq._productions
+	prod._open_release(made)
+	await _frames(3)
+	for entry in prod._release_lines:
+		if int(entry["market_id"]) == hq._home_market_id():
+			entry["check"].button_pressed = true
+	await _frames(2)
+	var release_at := int(prod._release_date.get_item_metadata(prod._release_date.selected))
+	var look: Dictionary = client.native.get_franchise_outlook(project, 0, release_at)
+	var home_fatigue := 0
+	for m in look.get("markets", []):
+		if int(m.get("market_id", 0)) == hq._home_market_id():
+			home_fatigue = int(m.get("fatigue", 0))
+	var honest: bool = prod._release_fatigue.visible and (prod._release_fatigue.text.find("still tired") >= 0) == (home_fatigue > 0)
+	await _shot("113_franchise_release")
+	prod._plan_release()
+	prod._release_dialog.hide()
+	var before: Dictionary = client.query({"kind": "franchises", "entity_id": id, "limit": 1}).get("rows", [{}])[0]
+	await _until(func() -> bool: return int(client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("total", 0)) == 1)
+	for _i in 30:
+		await _advance_days(7)
+		if String(_project_row(project).get("stage", "")) == "catalogue":
+			break
+	hq.open_franchise(id)
+	await _frames(4)
+	var page = hq.franchises()
+	await _shot("114_franchise_after_sequel")
+	page._mine_box.get_parent().scroll_vertical = 100000
+	await _frames(2)
+	await _shot("114b_franchise_history")
+	var now: Dictionary = page.selected_franchise()
+	var film := _franchise_film(id, "Smoke Reel 2")
+	var tired: String = page.rest_text(id)
+	hq.show_movie(int(film.get("movie_id", 0)) if film.get("movie_id") != null else 0)
+	await _frames(3)
+	await _shot("115_franchise_on_profile")
+	var named := false
+	for b in hq.profile().find_children("*", "Button", true, false):
+		named = named or b.text == "Smoke Cycle: sequel"
+	var played := false
+	for c in client.query({"kind": "movie_credits", "entity_id": int(film.get("movie_id", 0)) if film.get("movie_id") != null else -1, "limit": 50}).get("rows", []):
+		played = played or (c.get("character_name") != null and String(c.get("character_name")) == "Mags Tull")
+	hq.profile().hide()
+	_check("GD-T6-035", "the release dialog is honest about tired audiences; after its run the sequel moves the standing, and its profile names the franchise and the hero",
+		honest and String(film.get("state", "")) == "released" and int(now.get("films", 0)) == 2 and now.get("standing") != null and now.get("standing") != before.get("standing")
+		and int(client.query({"kind": "franchise_history", "entity_id": id, "limit": 1}).get("total", 0)) == 3 and tired.find("Smoke Reel 2") == 0 and named and played,
+		"honest=%s fatigue=%d film=%s before=%s now=%s tired='%s' named=%s played=%s" % [honest, home_fatigue, str(film), before.get("standing"), now.get("standing"), tired, named, played])
+
+
+func _mail_count(kind: String) -> int:
+	var n := 0
+	for m in client.query({"kind": "inbox", "limit": 500}).get("rows", []):
+		if String(m.get("kind", "")) == kind:
+			n += 1
+	return n
+
+
+func _teaser_from_dialog(hq, project: int) -> Dictionary:
+	var fits := true
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		hq._productions.open_teaser(_project_row(project))
+		await _frames(3)
+		fits = fits and _dialog_fits(hq._productions._tease_dialog)
+		if scale > 1.0:
+			hq._productions._tease_dialog.hide()
+	var prod = hq._productions
+	await _shot("111_franchise_scene_after_credits")
+	var cost: int = prod.teaser_cost()
+	var cash := int(client.summary().get("cash_minor", 0))
+	prod._make_teaser()
+	prod._tease_dialog.hide()
+	await _until(func() -> bool: return _project_row(project).get("teases_title") != null and int(client.summary().get("cash_minor", 0)) != cash)
+	await _shot("112_franchise_project")
+	return {"fits": fits, "cost": cost, "paid": cash - int(client.summary().get("cash_minor", 0))}

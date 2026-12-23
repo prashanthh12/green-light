@@ -8,7 +8,7 @@ Platforms write to studios with offers, and studios can approach platforms. Eith
 
 Rules: ADR 0012, rule version `t6-streaming-1` (id 21). **Every number is provisional.**
 
-This covers streaming only. Satellite, music, remake and merchandising rights are not built.
+This covers streaming only. Television, music, merchandise and remake rights followed in `T6_2_ANCILLARY_RIGHTS.md`.
 
 ## 1. What was built
 
@@ -83,4 +83,4 @@ This covers streaming only. Satellite, music, remake and merchandising rights ar
 
 ## 4. Open items
 
-See ADR 0012. The main ones are approval of the numbers and of the theatrical window, and the other ancillary rights.
+See ADR 0012. The main ones are approval of the numbers and of the theatrical window.

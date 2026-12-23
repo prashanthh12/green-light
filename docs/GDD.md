@@ -128,6 +128,8 @@ Streaming performance includes views, viewing hours, completion and rankings whe
 
 Create a universe with a title, theme, characters, continuity and planned phases. Plan films, sequels, prequels, spin-offs, crossovers and reboots. Planned projects are not automatically funded or greenlit. Track actor versus character identity, casting continuity, rights ownership, story timeline, franchise reputation and audience fatigue. Cameos and post-credit scenes may generate speculation. Other studios independently develop franchises and can collaborate on crossovers where agreements permit.
 
+Implemented in T6.3 with provisional rules (ADR 0014). A crossover with another studio needs its permission for one film, for a fixed fee. Selling a whole franchise is not built, and speculation in the media follows in T6.6.
+
 ## 16. Movie clashes and historic release days
 
 Multiple movies can release on the same day. Compare advance bookings, available screens, forecasts, audience overlap, format availability and daily collections. Producers can maintain, move or stagger release dates or negotiate additional shows. Multiple movies may succeed; a smaller third film can outperform highly anticipated releases. Record historic combined box office days without assigning permanent rivals.
@@ -180,7 +182,9 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Hourly booking tracker and OTT negotiations | Confirmed feature direction |
 | Share-based multi-distributor partnerships; no outright or state-wise rights sale | Confirmed |
 | Exact distribution/exhibition settlement and sleeper protection | Deferred / unresolved |
-| Streaming licences | Implemented with provisional rules (T6.2, ADR 0012); numbers await approval, other ancillary rights are not built |
+| Streaming licences | Implemented with provisional rules (T6.2, ADR 0012); numbers await approval |
+| Television (satellite), music, merchandise and remake rights | Implemented with provisional rules (T6.2, ADR 0013); numbers await approval |
+| Franchises, characters and crossovers | Implemented with provisional rules (T6.3, ADR 0014); numbers await approval |
 | Premium screen formats | Implemented with provisional rules (T6.1, ADR 0011); numbers and negotiated premium slots await approval |
 | New talent, historical world depth, ageing, calendar controls | Proposed details |
 | Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |

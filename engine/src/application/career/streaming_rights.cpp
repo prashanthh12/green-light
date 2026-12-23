@@ -1,5 +1,6 @@
 #include "streaming_rights.h"
 
+#include "film_facts.h"
 #include "release_operations.h"
 #include "world_data_pack.h"
 
@@ -21,88 +22,18 @@ namespace greenlight::application::career
     namespace pc = persistence::career;
     using persistence::sqlite::SqliteConnection;
     using pc::Sql;
+    using namespace rights_detail;
 
     namespace
     {
         namespace cal = core::calendar;
         constexpr std::int64_t kDay = cal::kCalMinutesPerDay;
-        constexpr std::size_t kFundsPrefix = sizeof("insufficient_funds: ") - 1U;
         constexpr std::int64_t kHistoryYears = 5;        // platforms look this far back into the film library
         constexpr std::int64_t kCandidates = 24;
         constexpr std::int64_t kOffersPerMonth = 2;
         constexpr std::int64_t kViews12WeeksPct = 78;    // of the first year, with a 12% weekly pickup
         constexpr std::int64_t kPlatformRetryDays = 180;
-        constexpr std::int64_t kUnknownFilmBp = 200;     // subscribers who have heard of a film nobody has seen or advertised
         constexpr std::int64_t kNpcShelfDays = 120;      // an NPC film no distributor took is offered to platforms after this
-
-        bool fail(std::string* error_message, std::string msg)
-        {
-            if (error_message != nullptr) *error_message = std::move(msg);
-            return false;
-        }
-
-        OpResult from_error(const std::string& why)
-        {
-            if (pc::is_insufficient_funds(why)) return OpResult::error("insufficient_funds", why.substr(kFundsPrefix));
-            return OpResult::error("failed", why);
-        }
-
-        std::string num(std::int64_t v) { return std::to_string(v); }
-        std::int64_t clampv(std::int64_t v, std::int64_t lo, std::int64_t hi) { return v < lo ? lo : (v > hi ? hi : v); }
-
-        /** a*b/c with a wide product; the callers' ranges never overflow the result. */
-        std::int64_t scaled(std::int64_t a, std::int64_t b, std::int64_t c)
-        {
-            std::int64_t out = 0;
-            return core::math::mul_div_floor(a, b, c, out) ? out : 0;
-        }
-
-        std::string date_text(std::int64_t minute) { return cal::format_date(cal::date_from_minute(minute)); }
-
-        std::string grouped(std::int64_t v)
-        {
-            std::string s = num(v);
-            for (int pos = static_cast<int>(s.size()) - 3; pos > (v < 0 ? 1 : 0); pos -= 3) s.insert(static_cast<std::size_t>(pos), ",");
-            return s;
-        }
-
-        std::int64_t unit_of(SqliteConnection& conn, const std::string& currency)
-        {
-            std::int64_t scale = 2;
-            Sql q(conn, "SELECT minor_scale FROM currency WHERE code=?;");
-            q.t(currency);
-            if (q.next()) scale = q.col_i(0);
-            std::int64_t unit = 1;
-            for (std::int64_t i = 0; i < scale; ++i) unit *= 10;
-            return unit;
-        }
-
-        /** Whole currency units for inbox text; licence amounts are always round. */
-        std::string money(SqliteConnection& conn, std::int64_t minor, const std::string& currency)
-        {
-            return currency + " " + grouped(minor / unit_of(conn, currency));
-        }
-
-        /** Keeps the first three digits, as people quote prices. */
-        std::int64_t round_price(std::int64_t minor, std::int64_t unit)
-        {
-            const std::int64_t major = minor / unit;
-            if (major < 1) return std::max<std::int64_t>(1, minor);
-            std::int64_t step = 1;
-            while (major / step >= 1000) step *= 10;
-            return major / step * step * unit;
-        }
-
-        std::string joined(const std::vector<std::string>& names)
-        {
-            std::string s;
-            for (std::size_t i = 0; i < names.size(); ++i)
-            {
-                if (i > 0) s += i + 1 == names.size() ? " and " : ", ";
-                s += names[i];
-            }
-            return s;
-        }
 
         std::string payload(std::int64_t movie_id, std::int64_t platform_id, std::int64_t negotiation_id, std::int64_t grant_id)
         {
@@ -112,32 +43,7 @@ namespace greenlight::application::career
             return s + "}";
         }
 
-        std::int64_t payload_revision(const std::string& json)
-        {
-            const std::size_t at = json.find("\"revision\":");
-            return at == std::string::npos ? -1 : std::strtoll(json.c_str() + at + 11, nullptr, 10);
-        }
-
-        // ------------------------------------------------------------ what is known about markets, platforms and films
-
-        struct MarketFacts
-        {
-            std::string name;
-            std::string language;
-            std::string language_name;
-            std::int64_t population = 0;
-        };
-
-        bool load_markets(SqliteConnection& conn, std::map<std::int64_t, MarketFacts>& out, std::string* e)
-        {
-            out.clear();
-            Sql q(conn,
-                "SELECT m.id,m.name,m.language_code,l.name,s.population FROM market m JOIN language l ON l.code=m.language_code "
-                "JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id) "
-                "ORDER BY m.id;");
-            while (q.next()) out[q.col_i(0)] = MarketFacts{q.col_t(1), q.col_t(2), q.col_t(3), q.col_i(4)};
-            return q.ok() ? true : q.fail_into(e);
-        }
+        // ------------------------------------------------------------ what is known about platforms
 
         struct Platform
         {
@@ -190,159 +96,12 @@ namespace greenlight::application::career
             return q.ok() ? true : q.fail_into(e);
         }
 
-        /** Public facts about a finished film. */
-        struct Film
-        {
-            std::int64_t movie_id = 0;
-            std::int64_t project_id = 0;
-            std::int64_t owner_id = 0;
-            std::string title;
-            std::string genre;
-            std::string language;
-            std::string language_name;
-            std::string stage;
-            std::int64_t created_at = 0;
-            std::optional<std::int64_t> first_public;        // first cinema opening or streaming start, past or planned
-            bool seen = false;                               // that day has come
-            bool run_planned = false;                        // a cinema release is booked or running
-            bool judged = false;                             // audiences have scored it
-            std::int64_t audience = 5000;                    // 0..10000
-            std::map<std::int64_t, std::int64_t> admissions; // by market
-            std::map<std::int64_t, std::int64_t> openings;   // latest cinema opening by market
-            std::map<std::int64_t, std::int64_t> awareness;  // from the film's own publicity
-        };
-
-        bool load_film(SqliteConnection& conn, std::int64_t movie_id, std::int64_t now, std::optional<Film>& out, std::string* e)
-        {
-            out.reset();
-            Film f;
-            {
-                Sql q(conn,
-                    "SELECT mv.id,mv.project_id,p.lead_company_id,mv.title,mv.genre_code,mv.language_code,l.name,p.stage,mv.created_at "
-                    "FROM movie mv JOIN project p ON p.id=mv.project_id JOIN language l ON l.code=mv.language_code WHERE mv.id=?;");
-                q.i(movie_id);
-                if (!q.next()) return q.ok() ? true : q.fail_into(e);
-                f.movie_id = q.col_i(0);
-                f.project_id = q.col_i(1);
-                f.owner_id = q.col_i(2);
-                f.title = q.col_t(3);
-                f.genre = q.col_t(4);
-                f.language = q.col_t(5);
-                f.language_name = q.col_t(6);
-                f.stage = q.col_t(7);
-                f.created_at = q.col_i(8);
-            }
-            auto public_from = [&](std::int64_t at)
-            {
-                if (!f.first_public.has_value() || at < *f.first_public) f.first_public = at;
-                if (at <= now) f.seen = true;
-            };
-            std::int64_t scored = 0, score_sum = 0;
-            {
-                Sql q(conn,
-                    "SELECT rm.market_id,r.release_at,rm.admissions_total,rm.wom,r.status FROM release_market rm JOIN release_run r ON r.id=rm.run_id "
-                    "WHERE r.movie_id=? AND rm.status<>'cancelled' ORDER BY r.id,rm.market_id;");
-                q.i(movie_id);
-                while (q.next())
-                {
-                    const std::int64_t market = q.col_i(0);
-                    public_from(q.col_i(1));
-                    f.openings[market] = std::max(f.openings[market], q.col_i(1));
-                    f.admissions[market] += q.col_i(2);
-                    if (!q.col_null(3) && q.col_i(2) > 0)
-                    {
-                        scored += q.col_i(2);
-                        score_sum += q.col_i(2) * q.col_i(3) / 100;
-                    }
-                    if (q.col_t(4) != "completed") f.run_planned = true;
-                }
-                if (!q.ok()) return q.fail_into(e);
-            }
-            if (scored > 0)
-            {
-                f.judged = true;
-                f.audience = clampv(score_sum * 100 / scored, 0, 10'000);
-            }
-            {
-                Sql q(conn, "SELECT market_id,released_at,admissions,audience_score FROM historical_release WHERE movie_id=?;");
-                q.i(movie_id);
-                if (q.next())
-                {
-                    public_from(q.col_i(1));
-                    f.openings[q.col_i(0)] = q.col_i(1);
-                    f.admissions[q.col_i(0)] += q.col_i(2);
-                    f.audience = q.col_i(3) * 100;
-                    f.judged = true;
-                }
-                if (!q.ok()) return q.fail_into(e);
-            }
-            {
-                // A film the public first met on a platform is judged by how many viewers finished it.
-                Sql q(conn,
-                    "SELECT min(g.starts_at),COALESCE(sum(t.completions),0),COALESCE(sum(t.views),0) FROM rights_grant g "
-                    "LEFT JOIN streaming_title t ON t.grant_id=g.id WHERE g.movie_id=? AND g.state IN('streaming','expired');");
-                q.i(movie_id);
-                if (q.next() && !q.col_null(0))
-                {
-                    public_from(q.col_i(0));
-                    if (!f.judged && q.col_i(2) > 0)
-                    {
-                        const std::int64_t completion = scaled(q.col_i(1), 10'000, q.col_i(2));
-                        f.audience = clampv((completion - completion_for(0)) * 100 / 55, 0, 10'000);
-                        f.judged = true;
-                    }
-                }
-                if (!q.ok()) return q.fail_into(e);
-            }
-            {
-                Sql q(conn,
-                    "SELECT a.market_id,a.awareness FROM audience_snapshot a WHERE a.project_id=? AND a.id="
-                    "(SELECT max(x.id) FROM audience_snapshot x WHERE x.project_id=a.project_id AND x.market_id=a.market_id);");
-                q.i(f.project_id);
-                while (q.next()) f.awareness[q.col_i(0)] = q.col_i(1);
-                if (!q.ok()) return q.fail_into(e);
-            }
-            out = std::move(f);
-            return true;
-        }
-
-        std::int64_t known_from_admissions(std::int64_t admissions, std::int64_t population)
-        {
-            // Even a hit sells tickets to well under 1% of a market, so what counts is people per million.
-            const std::int64_t seen_ppm = scaled(admissions, 1'000'000, std::max<std::int64_t>(1, population));
-            return kUnknownFilmBp + 8'000 * seen_ppm / (seen_ppm + 3'000);
-        }
-
-        /** Share (bp) of a market's people who have heard of the film. */
-        std::int64_t known_in(const Film& f, const std::map<std::int64_t, MarketFacts>& markets, std::int64_t market_id)
-        {
-            std::int64_t here = kUnknownFilmBp, best = 0;
-            for (const auto& [m, admissions] : f.admissions)
-            {
-                const auto it = markets.find(m);
-                if (admissions <= 0 || it == markets.end()) continue;
-                const std::int64_t k = known_from_admissions(admissions, it->second.population);
-                if (m == market_id) here = std::max(here, k);
-                best = std::max(best, k);
-            }
-            here = std::max(here, best * 45 / 100);
-            const auto aw = f.awareness.find(market_id);
-            if (aw != f.awareness.end()) here = std::max(here, aw->second);
-            return clampv(here, 0, 10'000);
-        }
-
         std::int64_t language_bp(const Film& f, const std::string& market_language, const std::vector<std::string>& offered)
         {
             const bool original = std::find(offered.begin(), offered.end(), f.language) != offered.end();
             const bool local = std::find(offered.begin(), offered.end(), market_language) != offered.end();
             if (local) return market_language == f.language ? 10'000 : kDubbedBp;
             return original ? kSubtitledBp : kOtherLanguageBp;
-        }
-
-        /** How strongly a film pulls viewers who know it is there, 0..10000. */
-        std::int64_t appeal_from(std::int64_t audience, std::int64_t star, std::int64_t genre)
-        {
-            return clampv((audience * 45 + star * 20 + genre * 35) / 100, 0, 10'000);
         }
 
         /** Of the subscribers who know the film is there, how many (ppm) will watch it. */
@@ -1262,16 +1021,6 @@ namespace greenlight::application::career
             Sql q(conn, "SELECT COALESCE(sum(views),0) FROM streaming_title WHERE grant_id=?;");
             q.i(grant_id);
             return q.one(out, e);
-        }
-
-        bool event_pending(SqliteConnection& conn, const char* kind, bool& out, std::string* e)
-        {
-            std::int64_t n = 0;
-            Sql q(conn, "SELECT count(*) FROM scheduled_event WHERE kind=? AND state='pending';");
-            q.t(kind);
-            if (!q.one(n, e)) return false;
-            out = n > 0;
-            return true;
         }
 
         std::int64_t next_monday(std::int64_t now)

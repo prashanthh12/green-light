@@ -1,6 +1,8 @@
 #include "studio_operations.h"
 
 #include "premium_formats.h"
+#include "ancillary_rights.h"
+#include "franchises.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -361,17 +363,29 @@ namespace greenlight::application::career
             const bool exclusive = role_is_exclusive(role_kind);
             const bool acting = role_kind == "lead_actor" || role_kind == "supporting_actor";
 
+            // Audiences want to see the face they know in a part, so a studio asks that person first, even for more money.
+            std::int64_t returning = 0;
+            if (acting && !franchise_performer(conn, role_id, returning, e)) return false;
+            if (returning != 0)
+            {
+                std::int64_t refused = 0;
+                Sql q(conn, "SELECT count(*) FROM talent_offer WHERE project_role_id=? AND person_id=? AND status<>'pending';");
+                q.i(role_id).i(returning);
+                if (!q.one(refused, e)) return false;
+                if (refused > 0) returning = 0;
+            }
+
             std::vector<Candidate> ranked;
             for (std::int64_t person : market.of(role_profession(role_kind)))
             {
                 const std::int64_t pop = market.pop(person, c.home_market_id);
                 const std::int64_t track = acting || role_kind == "director" ? market.record(person) : 0;
                 const std::int64_t fee = asking_tickets(role_kind, pop, acting ? track : 0) * price;
-                if (fee > fee_cap || fee < kMinFeeMinor) continue;
+                if (fee > (person == returning ? fee_cap / 2 * 3 : fee_cap) || fee < kMinFeeMinor) continue;
                 // Quality-focused studios weigh track record; others chase popularity. Cost always weighs in.
                 const std::int64_t merit = (track * prof.focus + pop * (10000 - prof.focus)) / 10000;
                 const std::int64_t cost_pressure = fee * 3000 / std::max<std::int64_t>(1, fee_cap);
-                ranked.push_back({person, fee, merit - cost_pressure});
+                ranked.push_back({person, fee, merit - cost_pressure + (person == returning ? 20'000 : 0)});
             }
             std::stable_sort(ranked.begin(), ranked.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
 
@@ -401,6 +415,7 @@ namespace greenlight::application::career
                 roll -= weights[pick];
                 ++pick;
             }
+            if (returning != 0 && top.front().id == returning) pick = 0;
             const Candidate& chosen = top[pick];
             StudioArgs args;
             args.role_id = role_id;
@@ -535,6 +550,22 @@ namespace greenlight::application::career
                 }
             }
             if (!tier.has_value()) return true;
+            // Remake rights that were paid for come before a new idea.
+            std::int64_t remake = 0;
+            if (!idle_remake_grant(ctx.conn(), c.id, ctx.now(), remake, e)) return false;
+            if (remake > 0)
+            {
+                StudioArgs again;
+                again.grant_id = remake;
+                again.title = make_movie_title(ctx.rng());
+                again.budget_tier = budget_tier_name(*tier);
+                (void)apply_studio_action(ctx, c.id, StudioAction::StartRemake, again);
+                return true;
+            }
+            // Then the studio's own series, when their audience has rested.
+            bool started = false;
+            if (!npc_franchise_film(ctx, c.id, budget_tier_name(*tier), started, e)) return false;
+            if (started) return true;
             const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
             std::string genre = roll < 50 ? prof.genre1 : prof.genre2;
             if (roll >= 80)
@@ -646,7 +677,10 @@ namespace greenlight::application::career
         // 3. A finished film nobody streams yet is offered to the platform that should value it most.
         if (!npc_license_films(ctx, company_id, e)) return false;
 
-        // 4. A new project when the slate has room.
+        // 4. Television, music and merchandise rights are offered too, and now and then a studio wants to remake a foreign film.
+        if (!npc_trade_rights(ctx, company_id, e)) return false;
+
+        // 5. A new project when the slate has room.
         std::int64_t active = 0;
         if (!count_active_projects(conn, company_id, active, e)) return false;
         if (active < prof->slate && !start_new_project(ctx, c, *prof, price, e)) return false;

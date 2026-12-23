@@ -69,6 +69,9 @@ namespace greenlight::application::career
         const std::array<const char*, 5> kExhibitorSuffix = {
             "Cinemas", "Screens", "Theatres", "Multiplex", "Picture Palaces"};
         const std::array<const char*, 4> kOttSuffix = {"Stream", "Play", "View", "Plus"};
+        const std::array<const char*, 4> kTelevisionSuffix = {"Television", "TV", "Broadcasting", "Channel"};
+        const std::array<const char*, 4> kMusicSuffix = {"Records", "Music", "Sound", "Recordings"};
+        const std::array<const char*, 4> kGoodsSuffix = {"Toys", "Goods", "Collectibles", "Brands"};
 
         const std::array<const char*, 28> kTitleAdjective = {
             "Last", "Silent", "Broken", "Golden", "Hidden", "Burning", "Endless", "Distant", "Crimson", "Wild",
@@ -189,6 +192,21 @@ namespace greenlight::application::career
         {
             const std::string tail = pick(rng, kOttSuffix);
             return prefix + tail;
+        }
+        case CompanyKind::Television:
+        {
+            const std::string tail = pick(rng, kTelevisionSuffix);
+            return compound + " " + tail;
+        }
+        case CompanyKind::Music:
+        {
+            const std::string tail = pick(rng, kMusicSuffix);
+            return compound + " " + tail;
+        }
+        case CompanyKind::Goods:
+        {
+            const std::string tail = pick(rng, kGoodsSuffix);
+            return compound + " " + tail;
         }
         case CompanyKind::Studio:
         default:

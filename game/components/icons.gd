@@ -16,6 +16,10 @@ const SHAPES := {
 	"world": "<circle cx='12' cy='12' r='8.3'/><path d='M3.7 12h16.6M12 3.7c5 5 5 11.6 0 16.6M12 3.7c-5 5-5 11.6 0 16.6'/>",
 	"companies": "<path d='M5 20V4.5h8.5V20M13.5 9.5H19V20M3.5 20h17'/><path d='M8 8h2.5M8 11.5h2.5M8 15h2.5M16.2 13v.1M16.2 16v.1'/>",
 	"talent": "<circle cx='12' cy='8' r='3.8'/><path d='M4.8 20c.4-4.4 3.2-6.4 7.2-6.4s6.8 2 7.2 6.4'/>",
+	"other_rights": "<path d='M4 4.5h7.4l8.8 8.6-7.2 7.1L4 11.6z'/><circle cx='8.1' cy='8.5' r='1.4'/>",
+	"franchises": "<rect x='3.5' y='8' width='8.5' height='12' rx='1.2'/><path d='M8 8V5.7a1.2 1.2 0 0 1 1.2-1.2h6.6A1.2 1.2 0 0 1 17 5.7v10.1a1.2 1.2 0 0 1-1.2 1.2H12'/><path d='M17 7.5h1.8a1.2 1.2 0 0 1 1.2 1.2V13'/>",
+	"television": "<rect x='3.5' y='7.5' width='17' height='11.5' rx='1.5'/><path d='m8.5 3.5 3.5 4 3.5-4'/><path d='M16.5 11v4'/>",
+	"music": "<circle cx='7.5' cy='17' r='2.7'/><circle cx='17' cy='15' r='2.7'/><path d='M10.2 17V6.5l9.5-2V15'/><path d='m10.2 10 9.5-2'/>",
 	"film_library": "<rect x='3.5' y='5' width='17' height='14' rx='1'/><path d='M7.5 5v14M16.5 5v14M3.5 9.7h4M3.5 14.3h4M16.5 9.7h4M16.5 14.3h4'/>",
 	"finances": "<ellipse cx='12' cy='6.5' rx='7' ry='2.8'/><path d='M5 6.5v11c0 1.6 3.1 2.8 7 2.8s7-1.2 7-2.8v-11M5 12c0 1.6 3.1 2.8 7 2.8s7-1.2 7-2.8'/>",
 	"exit": "<path d='M13 4.5H5v15h8M10 12h10.5M17 8.5l3.5 3.5-3.5 3.5'/>",
@@ -59,6 +63,9 @@ const EVENTS := {
 	"format.mastering_due": "screen", "format.network_review": "screen", "license.turn": "handshake", "license.lapse": "streaming",
 	"license.premiere": "streaming", "license.ends": "streaming", "license.review": "streaming", "license.payment": "money",
 	"streaming.monthly_review": "streaming", "streaming.weekly": "streaming",
+	"ancillary.turn": "handshake", "ancillary.lapse": "other_rights", "ancillary.starts": "other_rights", "ancillary.ends": "other_rights",
+	"ancillary.payment": "money", "ancillary.airing": "television", "ancillary.remake": "productions", "ancillary.monthly": "other_rights",
+	"franchise.turn": "handshake", "franchise.lapse": "franchises", "franchise.permit_end": "franchises",
 }
 
 static var _cache: Dictionary = {}
@@ -82,7 +89,7 @@ static func event_icon(kind: String) -> String:
 
 ## Inbox kinds are named after what they report ("format.approved", "award_ceremony", "release_opened"...).
 static func mail_icon(kind: String) -> String:
-	for pair in [["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
+	for pair in [["franchise", "franchises"], ["rights.royalty", "money"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
 			["script", "script"], ["release", "box_office"], ["box_office", "box_office"], ["settle", "money"], ["production", "productions"],
 			["stage", "productions"], ["campaign", "megaphone"], ["market", "world"], ["world", "world"], ["year", "world"]]:
 		if kind.find(pair[0]) >= 0:

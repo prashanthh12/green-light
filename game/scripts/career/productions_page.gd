@@ -7,6 +7,7 @@ extends VBoxContainer
 # leaves the engine. Budgets, fees and schedules are provisional (ADR 0006).
 
 const CareerTheme = preload("res://themes/career_theme.gd")
+const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
@@ -64,6 +65,12 @@ var _release_rows: VBoxContainer
 var _release_lines: Array = []  # [{market_id, check, distributors, quote}]
 var _release_project: int = 0
 var _release_formats: Label
+var _release_fatigue: Label
+var _tease_dialog: ConfirmationDialog
+var _tease_project: Dictionary = {}
+var _tease_film: OptionButton
+var _tease_who: OptionButton
+var _tease_note: Label
 
 # Premium formats (T6.1): one dialog confirms both camera rentals and masters.
 var _format_dialog: ConfirmationDialog
@@ -196,7 +203,9 @@ func _render_detail() -> void:
 	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	about.add_child(name_lbl)
 	about.add_child(CareerTheme.muted("%s, %s budget, %s" % [p.get("genre_name", ""), String(TIER_LABELS.get(String(p.get("budget_tier", "")), "")).to_lower(),
-		"pitched by a director" if String(p.get("origin_kind", "")) == "director_pitch" else "studio concept"], 13))
+		{"director_pitch": "pitched by a director", "remake": "a remake of %s" % p.get("remake_of", ""), "franchise": "from your franchise plan"}.get(String(p.get("origin_kind", "")), "studio concept")], 13))
+	if p.get("franchise_id") != null:
+		about.add_child(CareerTheme.muted(_franchise_text(p), 13))
 	if String(p.get("logline", "")) != "":
 		var logline_lbl := CareerTheme.muted(String(p.get("logline", "")), 15)
 		logline_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
@@ -231,6 +240,21 @@ func _render_detail() -> void:
 	_render_formats(p)
 	_render_team(p)
 	_render_history(p)
+
+
+# Where the film stands in its franchise, and which film its last scene introduces.
+func _franchise_text(p: Dictionary) -> String:
+	var relation := String(p.get("relation", ""))
+	var text := "Part of %s" % p.get("franchise_name", "")
+	if relation == "crossover" and p.get("partner_name") != null:
+		text += ", a crossover with %s" % p.get("partner_name")
+	elif relation != "original" and p.get("follows_title") != null:
+		text += ", a %s %s %s" % [String(FranchisesPage.RELATION_LABELS.get(relation, relation)).to_lower(), "of" if relation in ["spin_off", "reboot"] else "to", p.get("follows_title")]
+	else:
+		text += ", its first film"
+	if p.get("teases_title") != null:
+		text += ". A scene after the credits introduces %s" % p.get("teases_title")
+	return text + "."
 
 
 func _fact(grid: GridContainer, title: String, value: String, note: String) -> void:
@@ -294,6 +318,20 @@ func _render_actions(parent: Control, p: Dictionary) -> void:
 		camp.custom_minimum_size = Vector2(0, 38)
 		camp.pressed.connect(func() -> void: _open_campaign(p))
 		row.add_child(camp)
+	if p.get("franchise_id") != null:
+		var series_id := int(p.get("franchise_id", 0))
+		if stage in ["preproduction", "shooting", "postproduction"] and p.get("teases_title") == null and not _teasable(p).is_empty():
+			var tease := Button.new()
+			tease.text = "Scene After the Credits…"
+			tease.custom_minimum_size = Vector2(0, 38)
+			tease.tooltip_text = "Introduces the next film. If audiences like this one, they look forward to it."
+			tease.pressed.connect(func() -> void: open_teaser(p))
+			row.add_child(tease)
+		var series := Button.new()
+		series.text = "Open Franchise"
+		series.custom_minimum_size = Vector2(0, 38)
+		series.pressed.connect(func() -> void: hq.open_franchise(series_id))
+		row.add_child(series)
 	if stage in ["development", "preproduction", "shooting", "postproduction", "suspended"]:
 		var cancel := _action(row, "Cancel Project", "cancel_project", p)
 		CareerTheme.style_button(cancel, "danger")
@@ -445,6 +483,7 @@ func _render_team(p: Dictionary) -> void:
 	_detail.add_child(CareerTheme.heading("Cast & crew", 17))
 	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": int(p.get("id", 0)), "limit": 20})
 	var castable := String(p.get("stage", "")) == "development"
+	var characters: Array = _characters_for(p) if castable and p.get("franchise_id") != null else []
 	for r in roles.get("rows", []):
 		var line := HBoxContainer.new()
 		line.add_theme_constant_override("separation", 8)
@@ -462,7 +501,7 @@ func _render_team(p: Dictionary) -> void:
 		who.clip_text = true
 		line.add_child(who)
 		if r.get("contract_id") != null:
-			who.text = "%s, %s" % [r.get("person_name", ""), money(int(r.get("fee_minor", 0)))]
+			who.text = "%s%s, %s" % [r.get("person_name", ""), " as %s" % r.get("character_name") if r.get("character_name") != null and not castable else "", money(int(r.get("fee_minor", 0)))]
 		elif r.get("offer_id") != null:
 			who.text = "Offer to %s (%s) awaiting reply" % [r.get("offer_person_name", ""), money(int(r.get("offer_fee_minor", 0)))]
 			who.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
@@ -472,7 +511,9 @@ func _render_team(p: Dictionary) -> void:
 			withdraw.pressed.connect(func() -> void: _submit("withdraw_offer", {"offer_id": oid}, "Withdraw offer"))
 			line.add_child(withdraw)
 		else:
-			who.text = "Open"
+			who.text = "Open" if r.get("performer_name") == null else "Open, last played by %s" % r.get("performer_name")
+			who.tooltip_text = who.text
+			who.mouse_filter = Control.MOUSE_FILTER_PASS
 			who.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
 			if castable:
 				var cast := Button.new()
@@ -480,7 +521,90 @@ func _render_team(p: Dictionary) -> void:
 				var role_row: Dictionary = r
 				cast.pressed.connect(func() -> void: _open_cast(role_row, String(p.get("title", ""))))
 				line.add_child(cast)
+		if not characters.is_empty() and kind in ["lead_actor", "supporting_actor"]:
+			_character_choice(line, r, characters)
 	_detail.add_child(CareerTheme.muted("* required before a greenlight. Directors and cast are booked exclusively for their production dates.", 11))
+
+
+# The characters a film of a franchise can use: its own, and those of the franchise it meets.
+func _characters_for(p: Dictionary) -> Array:
+	var ids: Array = [int(p.get("franchise_id", 0))]
+	for x in client.query({"kind": "franchise_films", "entity_id": ids[0], "limit": 200}).get("rows", []):
+		if int(x.get("id", 0)) == int(p.get("film_id", 0)) and x.get("partner_id") != null:
+			ids.append(int(x.get("partner_id", 0)))
+	var found: Array = []
+	for id in ids:
+		found.append_array(client.query({"kind": "franchise_characters", "entity_id": id, "limit": 100}).get("rows", []))
+	return found
+
+
+func _character_choice(line: Control, role: Dictionary, characters: Array) -> void:
+	var o := OptionButton.new()
+	o.custom_minimum_size = Vector2(140, 0)
+	o.clip_text = true
+	o.fit_to_longest_item = false
+	o.tooltip_text = "The character this part plays. People like to see the same face again."
+	o.add_item("Unnamed")
+	o.set_item_metadata(0, 0)
+	for ch in characters:
+		o.add_item(String(ch.get("name", "")))
+		o.set_item_metadata(o.item_count - 1, int(ch.get("id", 0)))
+		if role.get("character_id") != null and int(role.get("character_id", 0)) == int(ch.get("id", 0)):
+			o.select(o.item_count - 1)
+	var role_id := int(role.get("id", 0))
+	o.item_selected.connect(func(i: int) -> void:
+		_submit("cast_character", {"role_id": role_id, "character_id": int(o.get_item_metadata(i))}, "Character"))
+	line.add_child(o)
+	line.move_child(o, 1)
+
+
+# Later films of the franchise that audiences have not seen yet.
+func _teasable(p: Dictionary) -> Array:
+	return client.query({"kind": "franchise_films", "entity_id": int(p.get("franchise_id", 0)), "role": "unfinished", "limit": 100}).get("rows", []).filter(
+		func(x: Dictionary) -> bool: return int(x.get("franchise_id", 0)) == int(p.get("franchise_id", 0)) and int(x.get("id", 0)) != int(p.get("film_id", 0)))
+
+
+## Chooses which film a scene after the credits introduces, and who appears in it.
+func open_teaser(p: Dictionary) -> void:
+	_tease_project = p
+	_tease_dialog.title = "Scene After the Credits - %s" % p.get("title", "")
+	_tease_film.clear()
+	for x in _teasable(p):
+		_tease_film.add_item(String(x.get("title", "")))
+		_tease_film.set_item_metadata(_tease_film.item_count - 1, int(x.get("id", 0)))
+	var present := {}
+	for r in client.query({"kind": "project_roles", "entity_id": int(p.get("id", 0)), "limit": 20}).get("rows", []):
+		if r.get("character_id") != null:
+			present[int(r.get("character_id", 0))] = true
+	_tease_who.clear()
+	_tease_who.add_item("Nobody known")
+	_tease_who.set_item_metadata(0, {})
+	for ch in client.query({"kind": "franchise_characters", "entity_id": int(p.get("franchise_id", 0)), "limit": 100}).get("rows", []):
+		if ch.get("performer_id") != null and String(ch.get("performer_status", "")) == "active" and not present.has(int(ch.get("id", 0))):
+			_tease_who.add_item("%s (%s)" % [ch.get("name", ""), ch.get("performer_name", "")])
+			_tease_who.set_item_metadata(_tease_who.item_count - 1, ch)
+	_tease_who.select(0)
+	_update_teaser()
+	_tease_dialog.popup_centered()
+
+
+func teaser_cost() -> int:
+	var rules: Dictionary = _catalogue.get("franchise", {})
+	var cost := maxi(1, int(_tease_project.get("budget_minor", 0)) * int(rules.get("teaser_pct", 1)) / 100)
+	var ch: Dictionary = _tease_who.get_item_metadata(_tease_who.selected)
+	if not ch.is_empty():
+		var q: Dictionary = client.native.get_talent_quote(int(ch.get("performer_id", 0)), "lead_actor")
+		cost += maxi(1, int(q.get("fee_minor", 0)) * int(rules.get("cameo_fee_pct", 20)) / 100)
+	return cost
+
+
+func _update_teaser() -> void:
+	_tease_note.text = "It costs %s. If audiences like this film, more people look forward to the next one; a familiar character adds to that. A film has one such scene." % money(teaser_cost())
+
+
+func _make_teaser() -> void:
+	var ch: Dictionary = _tease_who.get_item_metadata(_tease_who.selected)
+	_submit("tease_film", {"project_id": int(_tease_project.get("id", 0)), "film_id": int(_tease_film.get_item_metadata(_tease_film.selected)), "character_id": int(ch.get("id", 0))}, "Scene after the credits")
 
 
 func _render_history(p: Dictionary) -> void:
@@ -748,8 +872,40 @@ func _build_dialogs() -> void:
 	rbox.add_child(terms)
 	_release_formats = CareerTheme.muted("", 12)
 	rbox.add_child(_release_formats)
+	_release_fatigue = CareerTheme.muted("", 12)
+	rbox.add_child(_release_fatigue)
+	_release_date.item_selected.connect(func(_i: int) -> void: _update_fatigue())
 	_release_dialog.confirmed.connect(_plan_release)
 	add_child(_release_dialog)
+
+	# A scene after the credits
+	_tease_dialog = ConfirmationDialog.new()
+	_tease_dialog.ok_button_text = "Add the Scene"
+	_tease_dialog.min_size = Vector2i(540, 240)
+	var tbox := VBoxContainer.new()
+	tbox.add_theme_constant_override("separation", 10)
+	_tease_dialog.add_child(tbox)
+	var tform := GridContainer.new()
+	tform.columns = 2
+	tform.add_theme_constant_override("h_separation", 12)
+	tform.add_theme_constant_override("v_separation", 10)
+	tbox.add_child(tform)
+	tform.add_child(_label("Introduces"))
+	_tease_film = OptionButton.new()
+	tform.add_child(_tease_film)
+	tform.add_child(_label("Appearing in it"))
+	_tease_who = OptionButton.new()
+	_tease_who.item_selected.connect(func(_i: int) -> void: _update_teaser())
+	tform.add_child(_tease_who)
+	for o in [_tease_film, _tease_who]:
+		o.custom_minimum_size = Vector2(320, 0)
+		o.clip_text = true
+		o.fit_to_longest_item = false
+	_tease_note = CareerTheme.muted("", 13)
+	_tease_note.custom_minimum_size = Vector2(500, 0)
+	tbox.add_child(_tease_note)
+	_tease_dialog.confirmed.connect(_make_teaser)
+	add_child(_tease_dialog)
 
 	# Premium cameras and masters
 	_format_dialog = ConfirmationDialog.new()
@@ -760,7 +916,7 @@ func _build_dialogs() -> void:
 	_format_dialog.add_child(_format_text)
 	_format_dialog.confirmed.connect(_confirm_format_order)
 	add_child(_format_dialog)
-	for d in [_new_dialog, _cast_dialog, _pitch_dialog, _campaign_dialog, _release_dialog, _format_dialog]:
+	for d in [_new_dialog, _cast_dialog, _pitch_dialog, _campaign_dialog, _release_dialog, _tease_dialog, _format_dialog]:
 		CareerTheme.settle_dialog(d)
 
 
@@ -947,7 +1103,9 @@ func _open_release(p: Dictionary) -> void:
 		var entry := {"market_id": market_id, "check": check, "distributors": dists, "quote": quote}
 		_release_lines.append(entry)
 		dists.item_selected.connect(func(_i: int) -> void: _update_quote(entry))
-		check.toggled.connect(func(_on: bool) -> void: _update_quote(entry))
+		check.toggled.connect(func(_on: bool) -> void:
+			_update_quote(entry)
+			_update_fatigue())
 		# Start on the best-regarded distributor that would take the film.
 		for i in dists.item_count:
 			var q: Dictionary = native.get_distribution_quote(_release_project, market_id, int(dists.get_item_metadata(i)))
@@ -955,7 +1113,27 @@ func _open_release(p: Dictionary) -> void:
 				dists.select(i)
 				break
 		_update_quote(entry)
+	_update_fatigue()
 	_release_dialog.popup_centered()
+
+
+# How much anticipation the franchise's recent films cost this one on the chosen date, market by market.
+func _update_fatigue() -> void:
+	var o: Dictionary = client.native.get_franchise_outlook(_release_project, 0, int(_release_date.get_item_metadata(_release_date.selected)))
+	_release_fatigue.visible = bool(o.get("ok", false)) and int(o.get("franchise_id", 0)) > 0
+	if not _release_fatigue.visible:
+		return
+	var chosen := {}
+	for entry in _release_lines:
+		if entry["check"].button_pressed:
+			chosen[int(entry["market_id"])] = true
+	var tired: PackedStringArray = []
+	for m in o.get("markets", []):
+		if chosen.has(int(m.get("market_id", 0))) and int(m.get("fatigue", 0)) > 0:
+			tired.append("%s points in %s, %d days after %s" % [FranchisesPage.points(int(m.get("fatigue", 0))), m.get("name", ""), int(m.get("days_since", 0)), m.get("recent", "")])
+	_release_fatigue.text = "Audiences are ready for another film of %s." % o.get("franchise", "") if tired.is_empty() else "On this date audiences are still tired of %s, which costs anticipation: %s. A later date costs less. Distributors do not count this in their forecast." % [
+		o.get("franchise", ""), "; ".join(tired)]
+	_release_fatigue.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED if tired.is_empty() else CareerTheme.AMBER_WARN)
 
 
 # What the film can be shown in, so an opening date is not picked before its masters are due.

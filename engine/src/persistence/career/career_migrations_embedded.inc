@@ -1668,6 +1668,581 @@ BEGIN SELECT RAISE(ABORT,'streaming reports are immutable'); END;
 )GLSQL",
 };
 
+static const char* const kMigration010Chunks[] = {
+    R"GLSQL(-- The Greenlight career database, migration 010: T6.2 other rights in a film
+-- (ADR 0013): television, music, remake and merchandise rights. Independent
+-- buyers, talks made of immutable offer revisions, signed grants with an
+-- explicit kind, territory or language and dates, guaranteed fees fixed at
+-- signing, royalties from immutable statements, television airings, and
+-- remake projects.
+--
+-- These rights are separate from streaming licences (009): their terms differ
+-- (one network, a worldwide label, a language, a guarantee with a royalty),
+-- and they never conflict with each other or with streaming. Every one of them
+-- is exclusive for its time and territory. A grant is a licence for a limited
+-- time: the producer keeps ownership. There is no theatrical rights sale and
+-- no state-wise rights selling here.
+
+-- ------------------------------------------------------------ widened lists
+
+CREATE TABLE company_role_v2(
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  role TEXT NOT NULL CHECK(role IN('studio','distributor','exhibitor','ott','technology','television','music','merchandise')),
+  PRIMARY KEY(company_id,role)
+) WITHOUT ROWID;
+INSERT INTO company_role_v2(company_id,role) SELECT company_id,role FROM company_role;
+DROP TABLE company_role;
+ALTER TABLE company_role_v2 RENAME TO company_role;
+CREATE INDEX company_role_by_role ON company_role(role,company_id);
+
+CREATE TABLE audience_snapshot_v3(
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES project(id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  at_minute INTEGER NOT NULL,
+  awareness INTEGER NOT NULL CHECK(awareness BETWEEN 0 AND 10000),
+  anticipation INTEGER NOT NULL CHECK(anticipation BETWEEN 0 AND 10000),
+  campaign_id INTEGER REFERENCES campaign(id),
+  source TEXT NOT NULL CHECK(source IN('announcement','trailer','campaign','festival','soundtrack'))
+);
+INSERT INTO audience_snapshot_v3(id,project_id,market_id,at_minute,awareness,anticipation,campaign_id,source)
+  SELECT id,project_id,market_id,at_minute,awareness,anticipation,campaign_id,source FROM audience_snapshot;
+DROP TABLE audience_snapshot;
+ALTER TABLE audience_snapshot_v3 RENAME TO audience_snapshot;
+CREATE INDEX audience_project_market ON audience_snapshot(project_id,market_id,id);
+
+CREATE TABLE project_plan_v2(
+  project_id INTEGER PRIMARY KEY REFERENCES project(id),
+  origin_kind TEXT NOT NULL CHECK(origin_kind IN('studio_concept','director_pitch','remake')),
+  logline TEXT NOT NULL,
+  budget_tier TEXT NOT NULL CHECK(budget_tier IN('micro','low','mid','high','tentpole')),
+  production_budget_minor INTEGER NOT NULL CHECK(production_budget_minor>0),
+  planned_preproduction_at INTEGER NOT NULL,
+  preproduction_days INTEGER NOT NULL CHECK(preproduction_days>0),
+  shooting_days INTEGER NOT NULL CHECK(shooting_days>0),
+  postproduction_days INTEGER NOT NULL CHECK(postproduction_days>0),
+  greenlit_at INTEGER,
+  completed_at INTEGER,
+  cancelled_at INTEGER,
+  suspended_task_id INTEGER REFERENCES production_task(id),
+  suspended_reason TEXT,
+  pending_cost_minor INTEGER NOT NULL DEFAULT 0 CHECK(pending_cost_minor>=0),
+  pending_delay_days INTEGER NOT NULL DEFAULT 0 CHECK(pending_delay_days>=0),
+  revisions_requested INTEGER NOT NULL DEFAULT 0 CHECK(revisions_requested BETWEEN 0 AND 3),
+  draft_due INTEGER NOT NULL DEFAULT 0 CHECK(draft_due IN(0,1)),
+  incidents INTEGER NOT NULL DEFAULT 0 CHECK(incidents>=0),
+  contingency_minor INTEGER NOT NULL DEFAULT 0 CHECK(contingency_minor>=0),
+  announced_at INTEGER,
+  trailer_at INTEGER,
+  CHECK((suspended_task_id IS NULL) = (suspended_reason IS NULL))
+);
+INSERT INTO project_plan_v2(project_id,origin_kind,logline,budget_tier,production_budget_minor,planned_preproduction_at,preproduction_days,shooting_days,
+    postproduction_days,greenlit_at,completed_at,cancelled_at,suspended_task_id,suspended_reason,pending_cost_minor,pending_delay_days,revisions_requested,draft_due,
+    incidents,contingency_minor,announced_at,trailer_at)
+  SELECT project_id,origin_kind,logline,budget_tier,production_budget_minor,planned_preproduction_at,preproduction_days,shooting_days,
+    postproduction_days,greenlit_at,completed_at,cancelled_at,suspended_task_id,suspended_reason,pending_cost_minor,pending_delay_days,revisions_requested,draft_due,
+    incidents,contingency_minor,announced_at,trailer_at FROM project_plan;
+DROP TABLE project_plan;
+ALTER TABLE project_plan_v2 RENAME TO project_plan;
+
+-- ------------------------------------------------------------ buyers
+
+-- Television networks, record labels and consumer-goods companies. Remake
+-- rights are bought by studios, which need no entry here.
+CREATE TABLE ancillary_buyer(
+  company_id INTEGER PRIMARY KEY REFERENCES company(id),
+  kind TEXT NOT NULL CHECK(kind IN('satellite','music','merchandise')),
+  executive TEXT NOT NULL,
+  genre1 TEXT NOT NULL REFERENCES genre(code),
+  genre2 TEXT NOT NULL REFERENCES genre(code),
+  market_id INTEGER REFERENCES market(id), -- a network broadcasts in one market; the others sell everywhere
+  strength_bp INTEGER NOT NULL CHECK(strength_bp BETWEEN 1 AND 20000), -- networks: people reached; others: selling power, 10000 is typical
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK(genre1<>genre2),
+  CHECK((kind='satellite') = (market_id IS NOT NULL))
+);
+CREATE INDEX ancillary_buyer_by_kind ON ancillary_buyer(kind,market_id,company_id);
+
+-- ------------------------------------------------------------ talks and offers
+
+CREATE TABLE ancillary_talk(
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN('satellite','music','remake','merchandise')),
+  movie_id INTEGER NOT NULL REFERENCES movie(id),
+  seller_id INTEGER NOT NULL REFERENCES company(id),
+  buyer_id INTEGER NOT NULL REFERENCES company(id),
+  opened_by TEXT NOT NULL CHECK(opened_by IN('seller','buyer')),
+  opened_at INTEGER NOT NULL,
+  mood_bp INTEGER NOT NULL CHECK(mood_bp BETWEEN 5000 AND 15000), -- private: how keen the buyer is
+)GLSQL",
+    R"GLSQL(  status TEXT NOT NULL CHECK(status IN('open','signed','declined','withdrawn','expired')),
+  awaiting TEXT CHECK(awaiting IN('seller','buyer')),
+  closed_at INTEGER,
+  reason TEXT NOT NULL DEFAULT '',
+  CHECK(seller_id<>buyer_id),
+  CHECK((status='open') = (closed_at IS NULL)),
+  CHECK((status='open') = (awaiting IS NOT NULL))
+);
+CREATE UNIQUE INDEX ancillary_talk_one_open ON ancillary_talk(movie_id,kind,buyer_id) WHERE status='open';
+CREATE INDEX ancillary_talk_by_movie ON ancillary_talk(movie_id,kind,opened_at);
+CREATE INDEX ancillary_talk_by_seller ON ancillary_talk(seller_id,opened_at);
+CREATE INDEX ancillary_talk_by_buyer ON ancillary_talk(buyer_id,opened_at);
+
+CREATE TABLE ancillary_offer(
+  id INTEGER PRIMARY KEY,
+  talk_id INTEGER NOT NULL REFERENCES ancillary_talk(id),
+  revision INTEGER NOT NULL CHECK(revision>=1),
+  from_side TEXT NOT NULL CHECK(from_side IN('seller','buyer')),
+  is_final INTEGER NOT NULL DEFAULT 0 CHECK(is_final IN(0,1)),
+  fee_minor INTEGER NOT NULL CHECK(fee_minor>0),             -- music and merchandise: the guaranteed advance
+  currency_code TEXT NOT NULL REFERENCES currency(code),     -- the seller's currency
+  royalty_bp INTEGER NOT NULL DEFAULT 0 CHECK(royalty_bp BETWEEN 0 AND 10000), -- of the buyer's receipts
+  starts_at INTEGER NOT NULL,                                -- remakes: ignored, the rights start when they are signed
+  months INTEGER NOT NULL CHECK(months BETWEEN 1 AND 240),
+  language_code TEXT REFERENCES language(code),              -- remakes only
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL CHECK(expires_at>=created_at),
+  UNIQUE(talk_id,revision)
+);
+CREATE TABLE ancillary_offer_market(
+  offer_id INTEGER NOT NULL REFERENCES ancillary_offer(id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  PRIMARY KEY(offer_id,market_id)
+) WITHOUT ROWID;
+CREATE TRIGGER ancillary_offer_immutable BEFORE UPDATE ON ancillary_offer
+BEGIN SELECT RAISE(ABORT,'rights offers are immutable; send a new revision'); END;
+CREATE TRIGGER ancillary_offer_no_delete BEFORE DELETE ON ancillary_offer
+BEGIN SELECT RAISE(ABORT,'rights offers are immutable; send a new revision'); END;
+
+-- ------------------------------------------------------------ signed rights
+
+CREATE TABLE ancillary_grant(
+  id INTEGER PRIMARY KEY,
+  talk_id INTEGER NOT NULL UNIQUE REFERENCES ancillary_talk(id),
+  offer_id INTEGER NOT NULL UNIQUE REFERENCES ancillary_offer(id),
+  movie_id INTEGER NOT NULL REFERENCES movie(id),
+  kind TEXT NOT NULL CHECK(kind IN('satellite','music','remake','merchandise')),
+  grantor_id INTEGER NOT NULL REFERENCES company(id),
+  grantee_id INTEGER NOT NULL REFERENCES company(id),
+  language_code TEXT REFERENCES language(code),
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,                                -- exclusive end; for a remake, the last day to greenlight it
+  signed_at INTEGER NOT NULL,
+  currency_code TEXT NOT NULL REFERENCES currency(code),   -- the seller's currency
+  fee_minor INTEGER NOT NULL CHECK(fee_minor>0),
+  buyer_currency TEXT NOT NULL REFERENCES currency(code),
+  buyer_fee_minor INTEGER NOT NULL CHECK(buyer_fee_minor>0), -- the same fee, converted once at signing
+  royalty_bp INTEGER NOT NULL DEFAULT 0 CHECK(royalty_bp BETWEEN 0 AND 10000),
+  ticket_minor INTEGER NOT NULL CHECK(ticket_minor>0),       -- a cinema ticket in the seller's currency at signing: prices the statements
+  buyer_ticket_minor INTEGER NOT NULL CHECK(buyer_ticket_minor>0),
+  expected_units INTEGER NOT NULL CHECK(expected_units>=0),  -- private: the buyer's own forecast
+  state TEXT NOT NULL CHECK(state IN('draft','signed','active','used','ended')), -- used: the remake was greenlit
+  agreement_version TEXT NOT NULL,
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK(starts_at<ends_at),
+  CHECK(grantor_id<>grantee_id),
+  CHECK((kind='remake') = (language_code IS NOT NULL)),
+  CHECK(royalty_bp=0 OR kind IN('music','merchandise')),
+  CHECK(state<>'used' OR kind='remake')
+);
+CREATE INDEX ancillary_grant_by_movie ON ancillary_grant(movie_id,kind,starts_at);
+CREATE INDEX ancillary_grant_by_grantee ON ancillary_grant(grantee_id,state);
+CREATE INDEX ancillary_grant_by_grantor ON ancillary_grant(grantor_id,state);
+CREATE INDEX ancillary_grant_by_state ON ancillary_grant(state,kind,id);
+
+CREATE TABLE ancillary_market(
+  grant_id INTEGER NOT NULL REFERENCES ancillary_grant(id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  PRIMARY KEY(grant_id,market_id)
+) WITHOUT ROWID;
+
+-- A grant is written as a draft with its territory and then signed.
+CREATE TRIGGER ancillary_grant_insert_draft BEFORE INSERT ON ancillary_grant WHEN NEW.state<>'draft'
+BEGIN SELECT RAISE(ABORT,'insert the grant as a draft first'); END;
+CREATE TRIGGER ancillary_grant_needs_scope BEFORE UPDATE OF state ON ancillary_grant
+WHEN OLD.state='draft' AND NEW.state='signed' AND
+  (SELECT count(*) FROM ancillary_market WHERE grant_id=OLD.id) NOT BETWEEN
+    (CASE WHEN NEW.kind='remake' THEN 0 ELSE 1 END) AND (CASE NEW.kind WHEN 'remake' THEN 0 WHEN 'satellite' THEN 1 ELSE 1000000 END)
+BEGIN SELECT RAISE(ABORT,'the territory does not fit this kind of right'); END;
+CREATE TRIGGER ancillary_grant_no_overlap BEFORE UPDATE OF state ON ancillary_grant
+WHEN OLD.state='draft' AND NEW.state='signed' AND EXISTS(
+  SELECT 1 FROM ancillary_grant g
+  WHERE g.movie_id=NEW.movie_id AND g.id<>NEW.id AND g.state<>'draft' AND g.kind=NEW.kind
+    AND g.starts_at<NEW.ends_at AND NEW.starts_at<g.ends_at
+    AND (g.language_code=NEW.language_code OR
+         EXISTS(SELECT 1 FROM ancillary_market a JOIN ancillary_market b ON b.market_id=a.market_id WHERE a.grant_id=g.id AND b.grant_id=NEW.id)))
+BEGIN SELECT RAISE(ABORT,'overlapping rights grant'); END;
+CREATE TRIGGER ancillary_grant_states BEFORE UPDATE OF state ON ancillary_grant
+WHEN NEW.state<>OLD.state AND NOT (
+  (OLD.state='draft' AND NEW.state='signed') OR (OLD.state='signed' AND NEW.state='active') OR
+)GLSQL",
+    R"GLSQL(  (OLD.state='active' AND NEW.state='ended') OR (OLD.state='active' AND NEW.state='used'))
+BEGIN SELECT RAISE(ABORT,'invalid rights grant state change'); END;
+CREATE TRIGGER ancillary_grant_immutable BEFORE UPDATE ON ancillary_grant
+WHEN OLD.state<>'draft' AND (
+  NEW.talk_id<>OLD.talk_id OR NEW.offer_id<>OLD.offer_id OR NEW.movie_id<>OLD.movie_id OR NEW.kind<>OLD.kind OR NEW.grantor_id<>OLD.grantor_id OR
+  NEW.grantee_id<>OLD.grantee_id OR NEW.language_code IS NOT OLD.language_code OR NEW.starts_at<>OLD.starts_at OR NEW.ends_at<>OLD.ends_at OR
+  NEW.signed_at<>OLD.signed_at OR NEW.currency_code<>OLD.currency_code OR NEW.fee_minor<>OLD.fee_minor OR NEW.buyer_currency<>OLD.buyer_currency OR
+  NEW.buyer_fee_minor<>OLD.buyer_fee_minor OR NEW.royalty_bp<>OLD.royalty_bp OR NEW.ticket_minor<>OLD.ticket_minor OR
+  NEW.buyer_ticket_minor<>OLD.buyer_ticket_minor OR NEW.expected_units<>OLD.expected_units OR NEW.agreement_version<>OLD.agreement_version OR
+  NEW.rule_version_id<>OLD.rule_version_id)
+BEGIN SELECT RAISE(ABORT,'signed rights grants are immutable'); END;
+CREATE TRIGGER ancillary_grant_no_delete BEFORE DELETE ON ancillary_grant WHEN OLD.state<>'draft'
+BEGIN SELECT RAISE(ABORT,'signed rights grants are immutable'); END;
+CREATE TRIGGER ancillary_market_frozen_insert BEFORE INSERT ON ancillary_market
+WHEN (SELECT state FROM ancillary_grant WHERE id=NEW.grant_id)<>'draft'
+BEGIN SELECT RAISE(ABORT,'the territory of a signed grant is immutable'); END;
+CREATE TRIGGER ancillary_market_frozen_update BEFORE UPDATE ON ancillary_market
+BEGIN SELECT RAISE(ABORT,'the territory of a signed grant is immutable'); END;
+CREATE TRIGGER ancillary_market_frozen_delete BEFORE DELETE ON ancillary_market
+WHEN (SELECT state FROM ancillary_grant WHERE id=OLD.grant_id)<>'draft'
+BEGIN SELECT RAISE(ABORT,'the territory of a signed grant is immutable'); END;
+
+-- Fees are fixed in both currencies when the rights are signed. A royalty is
+-- added, already paid, by the statement that earned it.
+CREATE TABLE ancillary_payment(
+  id INTEGER PRIMARY KEY,
+  grant_id INTEGER NOT NULL REFERENCES ancillary_grant(id),
+  kind TEXT NOT NULL CHECK(kind IN('fee','royalty')),
+  ordinal INTEGER NOT NULL CHECK(ordinal>=1),
+  due_at INTEGER NOT NULL,
+  amount_minor INTEGER NOT NULL CHECK(amount_minor>0),
+  buyer_minor INTEGER NOT NULL CHECK(buyer_minor>0),
+  state TEXT NOT NULL CHECK(state IN('scheduled','paid')),
+  paid_at INTEGER,
+  source_key TEXT NOT NULL UNIQUE,
+  CHECK((state='paid') = (paid_at IS NOT NULL)),
+  UNIQUE(grant_id,kind,ordinal)
+);
+CREATE INDEX ancillary_payment_due ON ancillary_payment(state,due_at);
+CREATE TRIGGER ancillary_payment_fixed BEFORE UPDATE ON ancillary_payment
+WHEN OLD.state='paid' OR NEW.amount_minor<>OLD.amount_minor OR NEW.buyer_minor<>OLD.buyer_minor OR NEW.due_at<>OLD.due_at
+  OR NEW.grant_id<>OLD.grant_id OR NEW.kind<>OLD.kind OR NEW.ordinal<>OLD.ordinal
+BEGIN SELECT RAISE(ABORT,'rights payments are fixed'); END;
+CREATE TRIGGER ancillary_payment_no_delete BEFORE DELETE ON ancillary_payment
+BEGIN SELECT RAISE(ABORT,'rights payments are fixed'); END;
+
+-- ------------------------------------------------------------ results
+
+-- Running totals of an active television, music or merchandise grant.
+CREATE TABLE ancillary_performance(
+  grant_id INTEGER PRIMARY KEY REFERENCES ancillary_grant(id),
+  appeal INTEGER NOT NULL CHECK(appeal BETWEEN 0 AND 10000), -- hidden: how good the soundtrack or the products are; television: the film
+  units INTEGER NOT NULL DEFAULT 0 CHECK(units>=0),          -- viewers, albums or products
+  receipts_minor INTEGER NOT NULL DEFAULT 0 CHECK(receipts_minor>=0), -- the buyer's receipts, in the seller's currency
+  royalty_minor INTEGER NOT NULL DEFAULT 0 CHECK(royalty_minor>=0),   -- earned, first against the advance
+  paid_minor INTEGER NOT NULL DEFAULT 0 CHECK(paid_minor>=0),         -- royalties paid on top of the advance
+  reported_until INTEGER NOT NULL
+);
+
+CREATE TABLE ancillary_statement(
+  grant_id INTEGER NOT NULL REFERENCES ancillary_performance(grant_id),
+  period_start INTEGER NOT NULL,
+  period_end INTEGER NOT NULL,
+  units INTEGER NOT NULL CHECK(units>=0),
+  receipts_minor INTEGER NOT NULL CHECK(receipts_minor>=0),
+  royalty_minor INTEGER NOT NULL CHECK(royalty_minor>=0 AND royalty_minor<=receipts_minor),
+  paid_minor INTEGER NOT NULL CHECK(paid_minor>=0 AND paid_minor<=royalty_minor),
+  CHECK(period_start<period_end),
+  PRIMARY KEY(grant_id,period_start)
+) WITHOUT ROWID;
+CREATE TRIGGER ancillary_statement_immutable BEFORE UPDATE ON ancillary_statement
+BEGIN SELECT RAISE(ABORT,'royalty statements are immutable'); END;
+CREATE TRIGGER ancillary_statement_no_delete BEFORE DELETE ON ancillary_statement
+BEGIN SELECT RAISE(ABORT,'royalty statements are immutable'); END;
+
+CREATE TABLE tv_airing(
+  grant_id INTEGER NOT NULL REFERENCES ancillary_performance(grant_id),
+  ordinal INTEGER NOT NULL CHECK(ordinal>=1),
+  aired_at INTEGER NOT NULL,
+  viewers INTEGER NOT NULL CHECK(viewers>=0),
+  rating_bp INTEGER NOT NULL CHECK(rating_bp BETWEEN 0 AND 10000), -- of the people the network reaches
+  PRIMARY KEY(grant_id,ordinal)
+) WITHOUT ROWID;
+CREATE INDEX tv_airing_by_time ON tv_airing(aired_at);
+CREATE TRIGGER tv_airing_immutable BEFORE UPDATE ON tv_airing
+BEGIN SELECT RAISE(ABORT,'television ratings are immutable'); END;
+CREATE TRIGGER tv_airing_no_delete BEFORE DELETE ON tv_airing
+BEGIN SELECT RAISE(ABORT,'television ratings are immutable'); END;
+
+-- A project made from another studio's film. The original keeps its owner,
+-- credits and records.
+CREATE TABLE remake_project(
+  project_id INTEGER PRIMARY KEY REFERENCES project(id),
+  grant_id INTEGER NOT NULL REFERENCES ancillary_grant(id),
+  source_movie_id INTEGER NOT NULL REFERENCES movie(id),
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX remake_project_by_grant ON remake_project(grant_id);
+CREATE INDEX remake_project_by_source ON remake_project(source_movie_id);
+)GLSQL",
+    R"GLSQL(CREATE TRIGGER remake_project_fixed BEFORE UPDATE ON remake_project
+BEGIN SELECT RAISE(ABORT,'the source of a remake is fixed'); END;
+)GLSQL",
+};
+
+static const char* const kMigration011Chunks[] = {
+    R"GLSQL(-- The Greenlight career database, migration 011: T6.3 franchises and cinematic
+-- universes (ADR 0014). A franchise belongs to one studio and has phases,
+-- characters and films. A film in a franchise is a plan until a project makes
+-- it: plans never spend money. Story order and release order are separate.
+-- Characters are separate from the people who play them, and who played whom in
+-- a finished film never changes. Another studio's characters need a permission.
+
+-- ------------------------------------------------------------ widened lists
+
+CREATE TABLE audience_snapshot_v4(
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES project(id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  at_minute INTEGER NOT NULL,
+  awareness INTEGER NOT NULL CHECK(awareness BETWEEN 0 AND 10000),
+  anticipation INTEGER NOT NULL CHECK(anticipation BETWEEN 0 AND 10000),
+  campaign_id INTEGER REFERENCES campaign(id),
+  source TEXT NOT NULL CHECK(source IN('announcement','trailer','campaign','festival','soundtrack','franchise'))
+);
+INSERT INTO audience_snapshot_v4(id,project_id,market_id,at_minute,awareness,anticipation,campaign_id,source)
+  SELECT id,project_id,market_id,at_minute,awareness,anticipation,campaign_id,source FROM audience_snapshot;
+DROP TABLE audience_snapshot;
+ALTER TABLE audience_snapshot_v4 RENAME TO audience_snapshot;
+CREATE INDEX audience_project_market ON audience_snapshot(project_id,market_id,id);
+
+CREATE TABLE project_plan_v3(
+  project_id INTEGER PRIMARY KEY REFERENCES project(id),
+  origin_kind TEXT NOT NULL CHECK(origin_kind IN('studio_concept','director_pitch','remake','franchise')),
+  logline TEXT NOT NULL,
+  budget_tier TEXT NOT NULL CHECK(budget_tier IN('micro','low','mid','high','tentpole')),
+  production_budget_minor INTEGER NOT NULL CHECK(production_budget_minor>0),
+  planned_preproduction_at INTEGER NOT NULL,
+  preproduction_days INTEGER NOT NULL CHECK(preproduction_days>0),
+  shooting_days INTEGER NOT NULL CHECK(shooting_days>0),
+  postproduction_days INTEGER NOT NULL CHECK(postproduction_days>0),
+  greenlit_at INTEGER,
+  completed_at INTEGER,
+  cancelled_at INTEGER,
+  suspended_task_id INTEGER REFERENCES production_task(id),
+  suspended_reason TEXT,
+  pending_cost_minor INTEGER NOT NULL DEFAULT 0 CHECK(pending_cost_minor>=0),
+  pending_delay_days INTEGER NOT NULL DEFAULT 0 CHECK(pending_delay_days>=0),
+  revisions_requested INTEGER NOT NULL DEFAULT 0 CHECK(revisions_requested BETWEEN 0 AND 3),
+  draft_due INTEGER NOT NULL DEFAULT 0 CHECK(draft_due IN(0,1)),
+  incidents INTEGER NOT NULL DEFAULT 0 CHECK(incidents>=0),
+  contingency_minor INTEGER NOT NULL DEFAULT 0 CHECK(contingency_minor>=0),
+  announced_at INTEGER,
+  trailer_at INTEGER,
+  CHECK((suspended_task_id IS NULL) = (suspended_reason IS NULL))
+);
+INSERT INTO project_plan_v3(project_id,origin_kind,logline,budget_tier,production_budget_minor,planned_preproduction_at,preproduction_days,shooting_days,
+    postproduction_days,greenlit_at,completed_at,cancelled_at,suspended_task_id,suspended_reason,pending_cost_minor,pending_delay_days,revisions_requested,draft_due,
+    incidents,contingency_minor,announced_at,trailer_at)
+  SELECT project_id,origin_kind,logline,budget_tier,production_budget_minor,planned_preproduction_at,preproduction_days,shooting_days,
+    postproduction_days,greenlit_at,completed_at,cancelled_at,suspended_task_id,suspended_reason,pending_cost_minor,pending_delay_days,revisions_requested,draft_due,
+    incidents,contingency_minor,announced_at,trailer_at FROM project_plan;
+DROP TABLE project_plan;
+ALTER TABLE project_plan_v3 RENAME TO project_plan;
+
+-- ------------------------------------------------------------ franchises
+
+CREATE TABLE franchise(
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  theme TEXT NOT NULL DEFAULT '',
+  owner_id INTEGER NOT NULL REFERENCES company(id),
+  origin TEXT NOT NULL CHECK(origin IN('generated_history','career')),
+  created_at INTEGER NOT NULL,
+  standing INTEGER CHECK(standing BETWEEN 0 AND 10000), -- public: what audiences made of its films; NULL before the first verdict
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id)
+);
+CREATE UNIQUE INDEX franchise_name ON franchise(name COLLATE NOCASE);
+CREATE INDEX franchise_by_owner ON franchise(owner_id,id);
+CREATE TRIGGER franchise_no_delete BEFORE DELETE ON franchise
+BEGIN SELECT RAISE(ABORT,'franchises are permanent records'); END;
+
+CREATE TABLE franchise_phase(
+  id INTEGER PRIMARY KEY,
+  franchise_id INTEGER NOT NULL REFERENCES franchise(id),
+  ordinal INTEGER NOT NULL CHECK(ordinal>=1),
+  name TEXT NOT NULL,
+  UNIQUE(franchise_id,ordinal)
+);
+
+-- One film of a franchise. Without a project it is only a plan.
+CREATE TABLE franchise_film(
+  id INTEGER PRIMARY KEY,
+  franchise_id INTEGER NOT NULL REFERENCES franchise(id),
+  phase_id INTEGER REFERENCES franchise_phase(id),
+  relation TEXT NOT NULL CHECK(relation IN('original','sequel','prequel','spin_off','crossover','reboot')),
+  follows_id INTEGER REFERENCES franchise_film(id), -- the film it grows out of
+  partner_id INTEGER REFERENCES franchise(id),      -- the other franchise of a crossover
+  continuity INTEGER NOT NULL CHECK(continuity>=1), -- a reboot starts a new telling of the story
+  story_order INTEGER NOT NULL CHECK(story_order>=1), -- place in the story of its continuity, whatever the release order
+  title TEXT NOT NULL,                              -- while planned; afterwards the project and the film carry the title
+  genre_code TEXT NOT NULL REFERENCES genre(code),
+  created_at INTEGER NOT NULL,
+  announced_at INTEGER,                             -- told to the public, apart from the studio's own plans
+  dropped_at INTEGER,
+  project_id INTEGER UNIQUE REFERENCES project(id),
+  cast_counted_at INTEGER,                          -- when audiences reacted to who plays whom
+  buzz INTEGER NOT NULL DEFAULT 0 CHECK(buzz BETWEEN 0 AND 10000), -- from a scene after an earlier film's credits
+)GLSQL",
+    R"GLSQL(  CHECK((relation='original') = (follows_id IS NULL)),
+  CHECK((relation='crossover') = (partner_id IS NOT NULL)),
+  CHECK(partner_id IS NULL OR partner_id<>franchise_id),
+  CHECK(dropped_at IS NULL OR project_id IS NULL)
+);
+CREATE INDEX franchise_film_by_franchise ON franchise_film(franchise_id,continuity,story_order);
+CREATE INDEX franchise_film_by_partner ON franchise_film(partner_id) WHERE partner_id IS NOT NULL;
+CREATE TRIGGER franchise_film_made_is_fixed BEFORE UPDATE ON franchise_film
+WHEN OLD.project_id IS NOT NULL AND EXISTS(SELECT 1 FROM movie WHERE project_id=OLD.project_id) AND (
+  NEW.franchise_id<>OLD.franchise_id OR NEW.relation<>OLD.relation OR NEW.follows_id IS NOT OLD.follows_id OR NEW.partner_id IS NOT OLD.partner_id OR
+  NEW.continuity<>OLD.continuity OR NEW.project_id IS NOT OLD.project_id OR NEW.dropped_at IS NOT OLD.dropped_at)
+BEGIN SELECT RAISE(ABORT,'a finished film keeps its place in the franchise'); END;
+CREATE TRIGGER franchise_film_no_delete BEFORE DELETE ON franchise_film
+BEGIN SELECT RAISE(ABORT,'drop a planned film; do not delete it'); END;
+CREATE TRIGGER franchise_film_phase_matches_insert BEFORE INSERT ON franchise_film
+WHEN NEW.phase_id IS NOT NULL AND (SELECT franchise_id FROM franchise_phase WHERE id=NEW.phase_id) IS NOT NEW.franchise_id
+BEGIN SELECT RAISE(ABORT,'the phase belongs to another franchise'); END;
+CREATE TRIGGER franchise_film_phase_matches_update BEFORE UPDATE OF phase_id ON franchise_film
+WHEN NEW.phase_id IS NOT NULL AND (SELECT franchise_id FROM franchise_phase WHERE id=NEW.phase_id) IS NOT NEW.franchise_id
+BEGIN SELECT RAISE(ABORT,'the phase belongs to another franchise'); END;
+
+-- How the public's opinion of a franchise moved, and why.
+CREATE TABLE franchise_standing(
+  id INTEGER PRIMARY KEY,
+  franchise_id INTEGER NOT NULL REFERENCES franchise(id),
+  film_id INTEGER NOT NULL REFERENCES franchise_film(id),
+  reason TEXT NOT NULL CHECK(reason IN('film','dropped_plan')),
+  at_minute INTEGER NOT NULL,
+  before_standing INTEGER CHECK(before_standing BETWEEN 0 AND 10000),
+  after_standing INTEGER NOT NULL CHECK(after_standing BETWEEN 0 AND 10000),
+  UNIQUE(franchise_id,film_id,reason)
+);
+CREATE INDEX franchise_standing_by_time ON franchise_standing(franchise_id,at_minute);
+CREATE TRIGGER franchise_standing_immutable BEFORE UPDATE ON franchise_standing
+BEGIN SELECT RAISE(ABORT,'franchise standing records are immutable'); END;
+CREATE TRIGGER franchise_standing_no_delete BEFORE DELETE ON franchise_standing
+BEGIN SELECT RAISE(ABORT,'franchise standing records are immutable'); END;
+
+-- ------------------------------------------------------------ characters
+
+CREATE TABLE story_character(
+  id INTEGER PRIMARY KEY,
+  franchise_id INTEGER NOT NULL REFERENCES franchise(id),
+  name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX story_character_name ON story_character(franchise_id,name COLLATE NOCASE);
+
+-- Which character a part of a project is. Free to change until the greenlight.
+CREATE TABLE project_character(
+  project_role_id INTEGER PRIMARY KEY REFERENCES project_role(id),
+  project_id INTEGER NOT NULL REFERENCES project(id),
+  character_id INTEGER NOT NULL REFERENCES story_character(id),
+  UNIQUE(project_id,character_id)
+);
+CREATE INDEX project_character_by_character ON project_character(character_id);
+
+-- Who played whom in a finished film. A later recast never touches it.
+CREATE TABLE character_appearance(
+  movie_id INTEGER NOT NULL REFERENCES movie(id),
+  character_id INTEGER NOT NULL REFERENCES story_character(id),
+  person_id INTEGER NOT NULL REFERENCES person(id),
+  role_kind TEXT NOT NULL CHECK(role_kind IN('lead_actor','supporting_actor','cameo')),
+  billing_order INTEGER NOT NULL CHECK(billing_order>=1),
+  PRIMARY KEY(movie_id,character_id)
+) WITHOUT ROWID;
+CREATE INDEX character_appearance_by_character ON character_appearance(character_id,movie_id);
+CREATE INDEX character_appearance_by_person ON character_appearance(person_id,movie_id);
+CREATE TRIGGER character_appearance_immutable BEFORE UPDATE ON character_appearance
+BEGIN SELECT RAISE(ABORT,'who played a character in a finished film is permanent'); END;
+CREATE TRIGGER character_appearance_no_delete BEFORE DELETE ON character_appearance
+BEGIN SELECT RAISE(ABORT,'who played a character in a finished film is permanent'); END;
+
+-- A scene after the credits points at a film that is still planned.
+CREATE TABLE franchise_teaser(
+  project_id INTEGER PRIMARY KEY REFERENCES project(id),
+  film_id INTEGER NOT NULL REFERENCES franchise_film(id),
+  character_id INTEGER REFERENCES story_character(id), -- a cameo, by the last person who played the character
+  person_id INTEGER REFERENCES person(id),
+  cost_minor INTEGER NOT NULL CHECK(cost_minor>0),
+  added_at INTEGER NOT NULL,
+  CHECK((character_id IS NULL) = (person_id IS NULL))
+);
+CREATE INDEX franchise_teaser_by_film ON franchise_teaser(film_id);
+CREATE TRIGGER franchise_teaser_fixed BEFORE UPDATE ON franchise_teaser
+BEGIN SELECT RAISE(ABORT,'the scene after the credits is shot'); END;
+
+-- ------------------------------------------------------------ crossovers with other studios
+
+CREATE TABLE crossover_talk(
+  id INTEGER PRIMARY KEY,
+  franchise_id INTEGER NOT NULL REFERENCES franchise(id), -- whose characters are wanted
+  film_id INTEGER NOT NULL REFERENCES franchise_film(id), -- the planned crossover
+  owner_id INTEGER NOT NULL REFERENCES company(id),
+  asker_id INTEGER NOT NULL REFERENCES company(id),
+  opened_at INTEGER NOT NULL,
+  mood_bp INTEGER NOT NULL CHECK(mood_bp BETWEEN 5000 AND 15000), -- private: how keen the other studio is
+  status TEXT NOT NULL CHECK(status IN('open','signed','declined','withdrawn','expired')),
+  awaiting TEXT CHECK(awaiting IN('owner','asker')),
+  closed_at INTEGER,
+  reason TEXT NOT NULL DEFAULT '',
+  CHECK(owner_id<>asker_id),
+  CHECK((status='open') = (closed_at IS NULL)),
+  CHECK((status='open') = (awaiting IS NOT NULL))
+);
+)GLSQL",
+    R"GLSQL(CREATE UNIQUE INDEX crossover_talk_one_open ON crossover_talk(film_id) WHERE status='open';
+CREATE INDEX crossover_talk_by_owner ON crossover_talk(owner_id,opened_at);
+CREATE INDEX crossover_talk_by_asker ON crossover_talk(asker_id,opened_at);
+
+CREATE TABLE crossover_offer(
+  id INTEGER PRIMARY KEY,
+  talk_id INTEGER NOT NULL REFERENCES crossover_talk(id),
+  revision INTEGER NOT NULL CHECK(revision>=1),
+  from_side TEXT NOT NULL CHECK(from_side IN('owner','asker')),
+  is_final INTEGER NOT NULL DEFAULT 0 CHECK(is_final IN(0,1)),
+  fee_minor INTEGER NOT NULL CHECK(fee_minor>0),         -- in the owner's currency
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL CHECK(expires_at>=created_at),
+  UNIQUE(talk_id,revision)
+);
+CREATE TRIGGER crossover_offer_immutable BEFORE UPDATE ON crossover_offer
+BEGIN SELECT RAISE(ABORT,'crossover offers are immutable; send a new revision'); END;
+CREATE TRIGGER crossover_offer_no_delete BEFORE DELETE ON crossover_offer
+BEGIN SELECT RAISE(ABORT,'crossover offers are immutable; send a new revision'); END;
+
+-- Permission to use the characters in one film. The owner keeps the franchise.
+CREATE TABLE crossover_permit(
+  id INTEGER PRIMARY KEY,
+  talk_id INTEGER NOT NULL UNIQUE REFERENCES crossover_talk(id),
+  franchise_id INTEGER NOT NULL REFERENCES franchise(id),
+  film_id INTEGER NOT NULL REFERENCES franchise_film(id),
+  owner_id INTEGER NOT NULL REFERENCES company(id),
+  holder_id INTEGER NOT NULL REFERENCES company(id),
+  signed_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,                              -- last day to greenlight the film
+  fee_minor INTEGER NOT NULL CHECK(fee_minor>0),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  holder_fee_minor INTEGER NOT NULL CHECK(holder_fee_minor>0), -- the same fee, converted once at signing
+  holder_currency TEXT NOT NULL REFERENCES currency(code),
+  state TEXT NOT NULL CHECK(state IN('active','used','ended')),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK(signed_at<ends_at),
+  CHECK(owner_id<>holder_id)
+);
+CREATE UNIQUE INDEX crossover_permit_one_active ON crossover_permit(film_id) WHERE state='active';
+CREATE INDEX crossover_permit_by_franchise ON crossover_permit(franchise_id,state);
+CREATE TRIGGER crossover_permit_fixed BEFORE UPDATE ON crossover_permit
+WHEN NEW.talk_id<>OLD.talk_id OR NEW.franchise_id<>OLD.franchise_id OR NEW.film_id<>OLD.film_id OR NEW.owner_id<>OLD.owner_id OR NEW.holder_id<>OLD.holder_id OR
+  NEW.signed_at<>OLD.signed_at OR NEW.ends_at<>OLD.ends_at OR NEW.fee_minor<>OLD.fee_minor OR NEW.currency_code<>OLD.currency_code OR
+  NEW.holder_fee_minor<>OLD.holder_fee_minor OR NEW.holder_currency<>OLD.holder_currency OR (NEW.state<>OLD.state AND OLD.state<>'active')
+BEGIN SELECT RAISE(ABORT,'signed crossover permissions are immutable'); END;
+CREATE TRIGGER crossover_permit_no_delete BEFORE DELETE ON crossover_permit
+BEGIN SELECT RAISE(ABORT,'signed crossover permissions are immutable'); END;
+)GLSQL",
+};
+
 static const EmbeddedMigration kEmbeddedMigrations[] = {
     {1, "career_core", "1cd2a77f85c9df9f", kMigration001Chunks, 2U},
     {2, "finance_ledger", "18a71b9d8e692a15", kMigration002Chunks, 1U},
@@ -1678,4 +2253,6 @@ static const EmbeddedMigration kEmbeddedMigrations[] = {
     {7, "awards", "4e06d786ed25c065", kMigration007Chunks, 2U},
     {8, "premium_formats", "f07b56284cdd9d65", kMigration008Chunks, 3U},
     {9, "streaming_rights", "28feea75c54a982b", kMigration009Chunks, 3U},
+    {10, "ancillary_rights", "8a74b2aefc8eb232", kMigration010Chunks, 4U},
+    {11, "franchises", "6aab430943efd10c", kMigration011Chunks, 3U},
 };

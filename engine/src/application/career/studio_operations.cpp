@@ -2,7 +2,9 @@
 
 #include "awards.h"
 
+#include "franchises.h"
 #include "premium_formats.h"
+#include "ancillary_rights.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -669,6 +671,12 @@ namespace greenlight::application::career
         }
     }
 
+    OpResult studio_detail::create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
+                                           const std::string& budget_tier, const std::string& logline, const char* origin_kind)
+    {
+        return create_project_impl(ctx, actor, title, genre_code, budget_tier, logline, origin_kind);
+    }
+
     OpResult op_create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
                                const std::string& budget_tier, const std::string& logline)
     {
@@ -965,6 +973,7 @@ namespace greenlight::application::career
         {
             const std::int64_t noise = uniform_i64(ctx.rng(), -kDraftNoise, kDraftNoise);
             quality = clamp_i64(craft + noise, 0, 10000);
+            if (!remake_first_draft(conn, p.id, quality, error_message)) return false;
         }
         else
         {
@@ -1103,6 +1112,11 @@ namespace greenlight::application::career
         std::optional<std::pair<std::int64_t, std::int64_t>> estimate;
         if (!latest_script_estimate(conn, p.id, estimate, &e)) return from_error(e);
         if (!estimate.has_value()) return OpResult::error("invalid_stage", "A greenlight needs a delivered script.");
+        std::string rights;
+        if (!remake_blocks_greenlight(conn, p.id, ctx.now(), rights, &e)) return from_error(e);
+        if (!rights.empty()) return OpResult::error("invalid_stage", rights);
+        if (!franchise_blocks_greenlight(conn, p.id, ctx.now(), rights, &e)) return from_error(e);
+        if (!rights.empty()) return OpResult::error("invalid_stage", rights);
 
         std::vector<ContractRow> contracts;
         if (!active_contracts(conn, p.id, contracts, &e)) return from_error(e);
@@ -1258,6 +1272,7 @@ namespace greenlight::application::career
             return from_error(e);
         }
         if (!ctx.schedule(t1, kPriorityStageEnd, kEventStageEnd, task_ids[0], "{}", &e)) return from_error(e);
+        if (!remake_greenlit(ctx, p.id, &e) || !franchise_greenlit(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id, "{\"preproduction_task_id\":" + num(task_ids[0]) + ",\"production_start\":" + num(anchor) +
                                            ",\"completes_at\":" + num(t3) + "}");
     }
@@ -1318,6 +1333,7 @@ namespace greenlight::application::career
             in.budget_minor = p.production_budget;
             in.incidents = p.incidents;
             in.noise = uniform_i64(ctx.rng(), -kQualityNoise, kQualityNoise);
+            if (!franchise_film_finished(ctx, p.id, movie_id, e)) return false;
             const QualityResult q = compute_quality(in);
             const std::int64_t overall = q.overall;
             const std::int64_t screenplay = q.screenplay;
@@ -1716,6 +1732,7 @@ namespace greenlight::application::career
         Sql st(conn, "UPDATE project SET stage='cancelled' WHERE id=?;");
         st.i(p.id);
         if (!st.exec(&e)) return from_error(e);
+        if (!franchise_cancelled(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id, "{\"pay_or_play_minor\":" + num(paid_out) + "}");
     }
 
@@ -1754,14 +1771,16 @@ namespace greenlight::application::career
         const std::int64_t campaign_id = pc::last_insert_id(conn);
         std::int64_t aw = 0, an = 0;
         if (!latest_audience(conn, p.id, c.home_market_id, aw, an, &e)) return from_error(e);
-        if (!insert_snapshot(conn, p.id, c.home_market_id, now, std::max(aw, 300 + buzz), std::max(an, 1000 + buzz), campaign_id,
+        std::int64_t known = 0, hopes = 0; // what a remake inherits from the original
+        if (!remake_familiarity(conn, p.id, c.home_market_id, now, known, hopes, &e)) return from_error(e);
+        if (!insert_snapshot(conn, p.id, c.home_market_id, now, std::max(aw, 300 + buzz) + known, std::max(an, 1000 + buzz) + hopes, campaign_id,
                              "announcement", &e))
         {
             return from_error(e);
         }
         Sql upd(conn, "UPDATE project_plan SET announced_at=? WHERE project_id=?;");
         upd.i(now).i(p.id);
-        if (!upd.exec(&e)) return from_error(e);
+        if (!upd.exec(&e) || !franchise_announced(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id);
     }
 
@@ -2018,6 +2037,14 @@ namespace greenlight::application::career
             {StudioAction::OrderCapture, "order_capture"}, {StudioAction::OrderMastering, "order_mastering"},
             {StudioAction::OfferLicense, "offer_license"}, {StudioAction::AcceptLicense, "accept_license"},
             {StudioAction::DeclineLicense, "decline_license"}, {StudioAction::LicenseScreening, "license_screening"},
+            {StudioAction::OfferRights, "offer_rights"}, {StudioAction::AcceptRights, "accept_rights"},
+            {StudioAction::DeclineRights, "decline_rights"}, {StudioAction::StartRemake, "start_remake"},
+            {StudioAction::CreateFranchise, "create_franchise"}, {StudioAction::AddPhase, "add_phase"},
+            {StudioAction::AddCharacter, "add_character"}, {StudioAction::PlanFilm, "plan_film"},
+            {StudioAction::AnnounceFilm, "announce_film"}, {StudioAction::DropFilm, "drop_film"},
+            {StudioAction::StartFilm, "start_film"}, {StudioAction::CastCharacter, "cast_character"},
+            {StudioAction::TeaseFilm, "tease_film"}, {StudioAction::OfferCrossover, "offer_crossover"},
+            {StudioAction::AcceptCrossover, "accept_crossover"}, {StudioAction::DeclineCrossover, "decline_crossover"},
         };
     }
 
@@ -2063,6 +2090,21 @@ namespace greenlight::application::career
                      num(a.bonus_bp) + ":" + num(static_cast<std::int64_t>(a.payment_plan.size())) + ":" + a.payment_plan;
                 for (std::int64_t m : a.markets) s += "|m" + num(m);
                 for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
+            }
+            if (!a.rights_kind.empty() || a.grant_id != 0)
+            {
+                s += "|x" + num(static_cast<std::int64_t>(a.rights_kind.size())) + ":" + a.rights_kind + ":" + num(a.buyer_id) + ":" + num(a.royalty_bp) + ":" + num(a.grant_id);
+                if (a.platform_id == 0 && a.negotiation_id == 0)
+                {
+                    s += ":" + num(a.starts_at) + ":" + num(a.months);
+                    for (std::int64_t m : a.markets) s += "|m" + num(m);
+                    for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
+                }
+            }
+            if (a.franchise_id != 0 || a.film_id != 0 || a.character_id != 0 || !a.hero.empty())
+            {
+                s += "|u" + num(a.franchise_id) + ":" + num(a.film_id) + ":" + num(a.follows_id) + ":" + num(a.partner_id) + ":" + num(a.phase_id) + ":" + num(a.character_id) + ":" +
+                     num(static_cast<std::int64_t>(a.relation.size())) + ":" + a.relation + ":" + num(static_cast<std::int64_t>(a.hero.size())) + ":" + a.hero;
             }
             return s;
         }
@@ -2112,6 +2154,40 @@ namespace greenlight::application::career
         case StudioAction::AcceptLicense: r = op_accept_license(ctx, actor, a.negotiation_id); break;
         case StudioAction::DeclineLicense: r = op_decline_license(ctx, actor, a.negotiation_id); break;
         case StudioAction::LicenseScreening: r = op_license_screening(ctx, actor, a.movie_id, a.platform_id); break;
+        case StudioAction::OfferRights:
+        {
+            RightsKind kind = RightsKind::Satellite;
+            r = parse_rights_kind(a.rights_kind, kind) ? op_offer_rights(ctx, actor, kind, a.movie_id, a.buyer_id, rights_terms_from(a)) :
+                                                         OpResult::error("invalid_command", "Unknown kind of right.");
+            break;
+        }
+        case StudioAction::AcceptRights: r = op_accept_rights(ctx, actor, a.negotiation_id); break;
+        case StudioAction::DeclineRights: r = op_decline_rights(ctx, actor, a.negotiation_id); break;
+        case StudioAction::StartRemake: r = op_start_remake(ctx, actor, a.grant_id, a.title, a.budget_tier, a.logline); break;
+        case StudioAction::CreateFranchise: r = op_create_franchise(ctx, actor, a.title, a.logline, a.movie_id, a.hero); break;
+        case StudioAction::AddPhase: r = op_add_phase(ctx, actor, a.franchise_id, a.title); break;
+        case StudioAction::AddCharacter: r = op_add_character(ctx, actor, a.franchise_id, a.title, a.movie_id, a.person_id); break;
+        case StudioAction::PlanFilm:
+        {
+            FilmPlan plan;
+            plan.franchise_id = a.franchise_id;
+            plan.phase_id = a.phase_id;
+            plan.follows_id = a.follows_id;
+            plan.partner_id = a.partner_id;
+            plan.title = a.title;
+            plan.genre = a.genre;
+            r = parse_relation(a.relation, plan.relation) ? op_plan_film(ctx, actor, plan) :
+                                                            OpResult::error("invalid_command", "Unknown relation between films.");
+            break;
+        }
+        case StudioAction::AnnounceFilm: r = op_announce_film(ctx, actor, a.film_id); break;
+        case StudioAction::DropFilm: r = op_drop_film(ctx, actor, a.film_id); break;
+        case StudioAction::StartFilm: r = op_start_film(ctx, actor, a.film_id, a.budget_tier, a.logline); break;
+        case StudioAction::CastCharacter: r = op_cast_character(ctx, actor, a.role_id, a.character_id); break;
+        case StudioAction::TeaseFilm: r = op_tease_film(ctx, actor, a.project_id, a.film_id, a.character_id); break;
+        case StudioAction::OfferCrossover: r = op_offer_crossover(ctx, actor, a.film_id, a.negotiation_id, a.amount_minor); break;
+        case StudioAction::AcceptCrossover: r = op_accept_crossover(ctx, actor, a.negotiation_id); break;
+        case StudioAction::DeclineCrossover: r = op_decline_crossover(ctx, actor, a.negotiation_id); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());
