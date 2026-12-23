@@ -1,4 +1,4 @@
-// T2 career, living world, calendar and persistence tests (CR-001 .. CR-027).
+// T2 career, living world, calendar and persistence tests (CR-001 .. CR-028).
 //
 // Standalone harness in the project's test style: every case prints
 // [PASS] or [FAIL] with its id, and the exit code is the number of failures.
@@ -1443,6 +1443,58 @@ namespace
         return true;
     }
 
+    bool cr028_listing_modified_time(std::string& why)
+    {
+        const fs::path root = fresh_dir("cr028");
+        std::string a;
+        std::string b;
+        {
+            ac::CareerService svc(root);
+            if (!create_career(svc, tiny_setup(1U), a, why)) return false;
+            svc.close_career();
+            if (!create_career(svc, tiny_setup(2U), b, why)) return false;
+            svc.close_career();
+        }
+        // The file clock's epoch is not 1970 on every standard library, so compare with the system clock.
+        const auto seconds_from_now = [](const ac::CareerListing& l)
+        {
+            const auto now = std::chrono::system_clock::now().time_since_epoch();
+            return l.modified_unix - static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::seconds>(now).count());
+        };
+        constexpr std::int64_t kTolerance = 300;
+        constexpr std::int64_t kDaySeconds = 86400;
+
+        auto list = ac::CareerService::list_careers(root);
+        CHECK(list.size() == 2U, "two careers listed");
+        for (const auto& l : list)
+        {
+            const std::int64_t off = seconds_from_now(l);
+            CHECK(off >= -kTolerance && off <= kTolerance, "fresh career modified now, off by " + std::to_string(off) + " s");
+        }
+
+        const fs::path db_a = root / a / "career.sqlite3";
+        const fs::path db_b = root / b / "career.sqlite3";
+        const auto file_now = fs::file_time_type::clock::now();
+        std::error_code ec;
+        fs::last_write_time(db_a, file_now - std::chrono::hours(48), ec);
+        CHECK(!ec, "age first career");
+        fs::last_write_time(db_b, file_now - std::chrono::hours(24), ec);
+        CHECK(!ec, "age second career");
+        list = ac::CareerService::list_careers(root);
+        CHECK(list.size() == 2U && list[0].uuid == b && list[1].uuid == a, "most recently played first");
+        CHECK(list[0].modified_unix - list[1].modified_unix == kDaySeconds, "one day apart");
+        const std::int64_t aged = seconds_from_now(list[1]) + 2 * kDaySeconds;
+        CHECK(aged >= -kTolerance && aged <= kTolerance, "two days old, off by " + std::to_string(aged) + " s");
+
+        // Recent play may only be in the write-ahead log.
+        CHECK(write_bytes(plat::with_suffix(db_a, "-wal"), std::string()), "write newer -wal");
+        list = ac::CareerService::list_careers(root);
+        CHECK(list.size() == 2U && list[0].uuid == a && list[1].uuid == b, "newer -wal counts as played");
+        const std::int64_t wal = seconds_from_now(list[0]);
+        CHECK(wal >= -kTolerance && wal <= kTolerance, "-wal time used, off by " + std::to_string(wal) + " s");
+        return true;
+    }
+
     struct TestCase
     {
         const char* id;
@@ -1478,6 +1530,7 @@ namespace
         {"CR-025", "golden MVP fingerprint for cross-platform parity", cr025_golden_fingerprint},
         {"CR-026", "async runtime create/advance/cancel/reopen", cr026_async_runtime},
         {"CR-027", "timing smoke for creation and advancement", cr027_timing_smoke},
+        {"CR-028", "listing reports Unix modified times, newest first", cr028_listing_modified_time},
     };
 }
 
