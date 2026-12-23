@@ -244,7 +244,7 @@ func _estimate(p: Dictionary, lo_key: String, hi_key: String) -> String:
 
 
 func _rating(v) -> String:
-	return "-" if v == null else "%.1f%%" % (float(v) / 100.0)
+	return "-" if v == null else "%.1f%%" % CareerTheme.rounded(float(v) / 100.0, 1)
 
 
 func _render_actions(parent: Control, p: Dictionary) -> void:
@@ -385,8 +385,8 @@ func _format_row(p: Dictionary, f: Dictionary, rental: bool) -> void:
 	if int(f.get("home_screens", 0)) == 0:
 		info.text = "No screens in your home market yet · %s" % price
 	else:
-		info.text = "%.0f%% of your home audience · %s home screens · tickets +%.0f%% · %s" % [float(f.get("audience_pct", 0.0)),
-			_group(int(f.get("home_screens", 0))), float(int(f.get("home_price_bp", 10000)) - 10000) / 100.0, price]
+		info.text = "%.0f%% of your home audience · %s home screens · tickets +%.0f%% · %s" % [CareerTheme.rounded(float(f.get("audience_pct", 0.0))),
+			_group(int(f.get("home_screens", 0))), CareerTheme.rounded(float(int(f.get("home_price_bp", 10000)) - 10000) / 100.0), price]
 	var b := Button.new()
 	b.text = "Rent Cameras…" if rental else "Order Master…"
 	b.custom_minimum_size = Vector2(138, 38)
@@ -399,7 +399,8 @@ func _format_outlook(f: Dictionary) -> String:
 	if screens == 0:
 		return "No cinema in your home market has these screens yet."
 	return "About %.0f%% of your home audience would pick it. %s home screens, tickets %.0f%% above standard." % [
-		float(f.get("audience_pct", 0.0)), _group(screens), float(int(f.get("home_price_bp", 10000)) - 10000) / 100.0]
+		CareerTheme.rounded(float(f.get("audience_pct", 0.0))), _group(screens),
+		CareerTheme.rounded(float(int(f.get("home_price_bp", 10000)) - 10000) / 100.0)]
 
 
 ## Opens the order dialog for one format; confirming submits exactly what it shows.
@@ -936,7 +937,7 @@ func _open_release(p: Dictionary) -> void:
 		dists.custom_minimum_size = Vector2(240, 0)
 		var page: Dictionary = client.query({"kind": "distributors", "market_id": market_id, "limit": 50})
 		for d in page.get("rows", []):
-			dists.add_item("%s (%.0f)" % [d.get("name", ""), float(d.get("reputation", 0)) / 100.0])
+			dists.add_item("%s (%.0f)" % [d.get("name", ""), CareerTheme.rounded(float(d.get("reputation", 0)) / 100.0)])
 			dists.set_item_metadata(dists.item_count - 1, int(d.get("id", 0)))
 		line.add_child(dists)
 		var quote := CareerTheme.muted("", 12)
@@ -990,8 +991,8 @@ func _update_quote(entry: Dictionary) -> void:
 		quote.text = String(q.get("error", "No quote."))
 		quote.add_theme_color_override("font_color", CareerTheme.CORAL_ERR)
 	elif bool(q.get("accepts", false)):
-		quote.text = "Will distribute: forecast %.1f%% of the market (needs %.1f%%)." % [float(q.get("forecast_share_bp", 0)) / 100.0,
-			float(q.get("required_share_bp", 0)) / 100.0]
+		quote.text = "Will distribute: forecast %.1f%% of the market (needs %.1f%%)." % [
+			CareerTheme.rounded(float(q.get("forecast_share_bp", 0)) / 100.0, 1), CareerTheme.rounded(float(q.get("required_share_bp", 0)) / 100.0, 1)]
 		quote.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
 	else:
 		quote.text = "Declines: %s" % q.get("reason", "")

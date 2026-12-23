@@ -91,7 +91,7 @@ NPC studios use the same two actions, prices and rules as the player.
 
 ## Consequences
 
-- The fingerprint goldens change: `8587834b1a2167be` (created) and `ed70aa5f45388c1a` (one year). They are confirmed on Windows only.
+- The fingerprint goldens change: `8587834b1a2167be` (created) and `ed70aa5f45388c1a` (one year). They are identical on Windows and the Pixel 7.
 - NPC slates, cash and box office differ from T6.4 worlds with the same seed.
 - In a matched comparison the action film opened to exactly the same demand with and without formats. It earned more because people paid more, and because its good presentation helped word of mouth. The small romance lost money on formats.
 

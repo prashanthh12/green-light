@@ -362,6 +362,12 @@ static func stat(caption: String, value: String, note: String, size: int = 19, s
 	return p
 
 
+## Rounds a figure for a label, an exact half away from zero. Formatting alone
+## does not: "%.0f" % 68.5 is 69 on Windows and 68 on Android.
+static func rounded(value: float, digits: int = 0) -> float:
+	var scale := pow(10.0, digits)
+	return roundf(value * scale) / scale
+
 ## Call once after building a dialog. A wrapping label asks for an enormous
 ## height until it has a width, and a window that grew to hold it never shrinks
 ## back, which leaves the dialog's own buttons below the edge of the screen.
