@@ -4,7 +4,8 @@ extends AcceptDialog
 # a person's filmography, then a cast member from the film's credits, and
 # step back. Everything shown comes from public read models (movie_profile,
 # movie_credits, movie_markets, person_profile, person_popularity,
-# filmography); hidden quality and other studios' receipts never appear.
+# filmography, movie_versions, movie_awards, person_awards); hidden quality, jury scores and
+# other studios' receipts never appear.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
@@ -166,6 +167,12 @@ func _render_movie(movie_id: int) -> void:
 		_card(grid, "Status", status, "Opens %s" % m.get("release_at_date", "") if m.get("release_at") != null else "Not released yet")
 		_card(grid, "Studio", String(m.get("studio_name", "")), "Producer")
 
+	var versions: PackedStringArray = []
+	for v in client.query({"kind": "movie_versions", "entity_id": movie_id, "limit": 20}).get("rows", []):
+		versions.append(String(v.get("name", "")) if v.get("rating") == null else "%s (rated %d)" % [v.get("name", ""), int(v.get("rating", 0))])
+	if versions.size() > 1:
+		_body.add_child(CareerTheme.muted("Formats: %s." % ", ".join(versions), 13))
+
 	if int(m.get("is_mine", 0)) == 1 and m.get("run_id") != null:
 		var open := Button.new()
 		open.text = "Open in Box Office"
@@ -200,6 +207,7 @@ func _render_movie(movie_id: int) -> void:
 			{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
 		], "admissions", false, 150)
 		mk.money_lookup = hq._money_lookup
+	_awards_section("movie_awards", movie_id, false)
 
 
 # ------------------------------------------------------------------ person
@@ -259,6 +267,7 @@ func _render_person(person_id: int) -> void:
 	], "released", false, 190)
 	fl.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
 	_body.add_child(CareerTheme.muted("Double-click a film for its profile.", 12))
+	_awards_section("person_awards", person_id, true)
 
 	if not pops.is_empty():
 		_body.add_child(CareerTheme.heading("Popularity by market", 18, CareerTheme.ICE_PASS))
@@ -272,3 +281,23 @@ func _render_person(person_id: int) -> void:
 
 func tables() -> Array:
 	return _tables
+
+
+# Nominations and wins at the national awards; a result shows once its ceremony is held.
+func _awards_section(kind: String, id: int, with_film: bool) -> void:
+	var page: Dictionary = client.query({"kind": kind, "entity_id": id, "limit": 1})
+	if int(page.get("total", 0)) == 0:
+		return
+	var wins := int(client.query({"kind": kind, "entity_id": id, "role": "wins", "limit": 1}).get("total", 0))
+	_body.add_child(CareerTheme.heading("Awards and festivals · %d nomination(s) or selection(s), %d win(s)" % [int(page.get("total", 0)), wins], 18, CareerTheme.ICE_PASS))
+	var cols := [
+		{"key": "edition", "title": "Year", "width": 56, "expand": false},
+		{"key": "body_name", "title": "Awards", "width": 200},
+		{"key": "category_name", "title": "Category", "width": 190},
+	]
+	if with_film:
+		cols.append({"key": "title", "title": "Film", "width": 180})
+	cols.append({"key": "result", "title": "Result", "width": 104})
+	var t = _table({"kind": kind, "entity_id": id}, cols, "category", true, 150)
+	if with_film:
+		t.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("movie_id", 0))))

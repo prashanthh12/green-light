@@ -975,6 +975,430 @@ CREATE VIEW public_release AS
 )GLSQL",
 };
 
+static const char* const kMigration007Chunks[] = {
+    R"GLSQL(-- T6.4 awards and festivals (rule t6-awards-1, provisional; ADR 0010).
+-- Each market has one national award body; worlds with two or more markets
+-- also have one international body, and up to three film festivals are hosted
+-- in the largest markets. Every body holds one edition a year. Studios enter
+-- their films (paying an entry fee and, for awards, an optional campaign);
+-- only entered films are judged. Nominations (a festival's competition
+-- lineup) and winners are stored when they are decided and never change
+-- afterwards, so watching, skipping or replaying a ceremony only reads stored
+-- results and can never reroll a winner. Winners receive prize money.
+
+CREATE TABLE award_body(
+  id INTEGER PRIMARY KEY,
+  market_id INTEGER REFERENCES market(id),      -- host market; NULL for the international body
+  name TEXT NOT NULL,
+  short_name TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK(scope IN('national','international','festival')),
+  slot INTEGER NOT NULL DEFAULT 0 CHECK(slot>=0),  -- festival season slot / calendar stagger
+  founded_at INTEGER NOT NULL,
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK((scope='international')=(market_id IS NULL)),
+  UNIQUE(scope,market_id)
+);
+CREATE UNIQUE INDEX award_body_one_international ON award_body(scope) WHERE scope='international';
+
+CREATE TABLE award_event(
+  id INTEGER PRIMARY KEY,
+  body_id INTEGER NOT NULL REFERENCES award_body(id),
+  edition INTEGER NOT NULL,                      -- awards: the eligibility year; festivals: the festival year
+  eligible_from INTEGER NOT NULL,
+  eligible_until INTEGER NOT NULL,               -- exclusive; festivals: films finished by entries close
+  reminder_at INTEGER NOT NULL,                  -- entry reminder mail
+  entries_close_at INTEGER NOT NULL,
+  nominations_at INTEGER NOT NULL,               -- festivals: competition lineup announced
+  opens_at INTEGER,                              -- festivals only: the festival opens (premiere rule)
+  ceremony_at INTEGER NOT NULL,                  -- festivals: closing night prizes
+  status TEXT NOT NULL CHECK(status IN('open','nominated','complete','skipped')),
+  eligible_films INTEGER CHECK(eligible_films>=0),   -- entered films that qualified when judged
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  UNIQUE(body_id,edition),
+  CHECK(eligible_from<eligible_until AND eligible_until<=entries_close_at AND reminder_at<entries_close_at
+        AND entries_close_at<=nominations_at AND nominations_at<ceremony_at),
+  CHECK(opens_at IS NULL OR (nominations_at<opens_at AND opens_at<ceremony_at))
+);
+CREATE INDEX award_event_by_status ON award_event(status,ceremony_at);
+
+CREATE TABLE award_category(
+  id INTEGER PRIMARY KEY,
+  award_event_id INTEGER NOT NULL REFERENCES award_event(id),
+  code TEXT NOT NULL CHECK(code IN('best_film','best_director','best_lead','best_supporting','best_screenplay','grand_prize','jury_prize')),
+  name TEXT NOT NULL,
+  subject_kind TEXT NOT NULL CHECK(subject_kind IN('movie','person')),
+  display_order INTEGER NOT NULL,
+  UNIQUE(award_event_id,code)
+);
+
+-- A studio's entry of one of its films. Entries close before judging and are
+-- final; the fee and any campaign are paid when the film is entered. A film
+-- premieres at one festival at most.
+CREATE TABLE award_entry(
+  id INTEGER PRIMARY KEY,
+  award_event_id INTEGER NOT NULL REFERENCES award_event(id),
+  movie_id INTEGER NOT NULL REFERENCES movie(id),
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  entered_at INTEGER NOT NULL,
+  fee_minor INTEGER NOT NULL CHECK(fee_minor>=0),
+  campaign_minor INTEGER NOT NULL DEFAULT 0 CHECK(campaign_minor>=0),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  UNIQUE(award_event_id,movie_id)
+);
+CREATE INDEX award_entry_movie ON award_entry(movie_id);
+CREATE TRIGGER award_entry_immutable BEFORE UPDATE ON award_entry
+BEGIN SELECT RAISE(ABORT,'award entries are final'); END;
+CREATE TRIGGER award_entry_no_delete BEFORE DELETE ON award_entry
+BEGIN SELECT RAISE(ABORT,'award entries are final'); END;
+
+-- A nominee is a film (best_film) or one credited person on a film. jury_score is
+-- the jury's private assessment and never leaves the engine's read models.
+CREATE TABLE award_nomination(
+  id INTEGER PRIMARY KEY,
+  category_id INTEGER NOT NULL REFERENCES award_category(id),
+  movie_id INTEGER NOT NULL REFERENCES movie(id),
+  person_id INTEGER REFERENCES person(id),
+  company_id INTEGER NOT NULL REFERENCES company(id),   -- the film's producer
+  jury_score INTEGER NOT NULL CHECK(jury_score BETWEEN 0 AND 10000),
+  nominated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX award_nomination_unique ON award_nomination(category_id,movie_id,COALESCE(person_id,0));
+CREATE INDEX award_nomination_movie ON award_nomination(movie_id);
+CREATE INDEX award_nomination_person ON award_nomination(person_id) WHERE person_id IS NOT NULL;
+CREATE TRIGGER award_nomination_immutable BEFORE UPDATE ON award_nomination
+BEGIN SELECT RAISE(ABORT,'award nominations are immutable'); END;
+CREATE TRIGGER award_nomination_no_delete BEFORE DELETE ON award_nomination
+BEGIN SELECT RAISE(ABORT,'award nominations are immutable'); END;
+
+-- One winner per category, decided once at the ceremony, with the prize paid to
+-- the film's producer (in the producer's currency).
+CREATE TABLE award_result(
+  category_id INTEGER PRIMARY KEY REFERENCES award_category(id),
+  nomination_id INTEGER NOT NULL UNIQUE REFERENCES award_nomination(id),
+  final_score INTEGER NOT NULL,
+  finalized_at INTEGER NOT NULL,
+  prize_minor INTEGER NOT NULL DEFAULT 0 CHECK(prize_minor>=0),
+  prize_currency_code TEXT REFERENCES currency(code),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id)
+);
+CREATE TRIGGER award_result_matches_category BEFORE INSERT ON award_result
+WHEN (SELECT category_id FROM award_nomination WHERE id=NEW.nomination_id) IS NOT NEW.category_id
+BEGIN SELECT RAISE(ABORT,'the winner must be a nominee of the category'); END;
+)GLSQL",
+    R"GLSQL(CREATE TRIGGER award_result_immutable BEFORE UPDATE ON award_result
+BEGIN SELECT RAISE(ABORT,'award results are immutable; a ceremony cannot reroll winners'); END;
+CREATE TRIGGER award_result_no_delete BEFORE DELETE ON award_result
+BEGIN SELECT RAISE(ABORT,'award results are immutable; a ceremony cannot reroll winners'); END;
+
+-- Reputation changes may now come from awards and festivals as well as release verdicts.
+CREATE TABLE reputation_history_v2(
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  at_minute INTEGER NOT NULL,
+  before_rating INTEGER NOT NULL CHECK(before_rating BETWEEN 0 AND 10000),
+  after_rating INTEGER NOT NULL CHECK(after_rating BETWEEN 0 AND 10000),
+  reason TEXT NOT NULL CHECK(reason IN('release_verdict','award_nomination','award_win','festival_selection','festival_prize')),
+  run_id INTEGER REFERENCES release_run(id),
+  award_nomination_id INTEGER REFERENCES award_nomination(id),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK((reason='release_verdict')=(run_id IS NOT NULL)),
+  CHECK((reason<>'release_verdict')=(award_nomination_id IS NOT NULL)),
+  UNIQUE(company_id,reason,run_id),
+  UNIQUE(company_id,reason,award_nomination_id)
+);
+INSERT INTO reputation_history_v2(id,company_id,at_minute,before_rating,after_rating,reason,run_id,award_nomination_id,rule_version_id)
+  SELECT id,company_id,at_minute,before_rating,after_rating,reason,run_id,NULL,rule_version_id FROM reputation_history;
+DROP TABLE reputation_history;
+ALTER TABLE reputation_history_v2 RENAME TO reputation_history;
+CREATE INDEX reputation_history_by_company ON reputation_history(company_id,at_minute);
+
+-- Festival selections and prizes build buzz for a film before its release.
+CREATE TABLE audience_snapshot_v2(
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES project(id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  at_minute INTEGER NOT NULL,
+  awareness INTEGER NOT NULL CHECK(awareness BETWEEN 0 AND 10000),
+  anticipation INTEGER NOT NULL CHECK(anticipation BETWEEN 0 AND 10000),
+  campaign_id INTEGER REFERENCES campaign(id),
+  source TEXT NOT NULL CHECK(source IN('announcement','trailer','campaign','festival'))
+);
+INSERT INTO audience_snapshot_v2(id,project_id,market_id,at_minute,awareness,anticipation,campaign_id,source)
+  SELECT id,project_id,market_id,at_minute,awareness,anticipation,campaign_id,source FROM audience_snapshot;
+DROP TABLE audience_snapshot;
+ALTER TABLE audience_snapshot_v2 RENAME TO audience_snapshot;
+CREATE INDEX audience_project_market ON audience_snapshot(project_id,market_id,id);
+)GLSQL",
+};
+
+static const char* const kMigration008Chunks[] = {
+    R"GLSQL(-- The Greenlight career database, migration 008: T6.1 premium formats
+-- (ADR 0011). A catalogue of screen formats, the fictional technology
+-- companies behind them, each market's prices and appetite, each circuit's
+-- premium screens over time, native camera rentals, technology licences,
+-- mastering jobs and the approved versions they deliver.
+--
+-- Every screening has exactly one format. Show days, programme weeks and
+-- CineBook buckets therefore gain a format in their key: a film's total is
+-- always the sum of its format rows, so a premium ticket can never be counted
+-- once as premium and again as standard. Existing rows become '2d'.
+
+CREATE TABLE screen_format(
+  code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN('standard','premium')),
+  position INTEGER NOT NULL UNIQUE,
+  description TEXT NOT NULL
+) WITHOUT ROWID;
+INSERT INTO screen_format(code,name,kind,position,description) VALUES
+  ('2d','Standard 2D','standard',0,'Every screen can show it.'),
+  ('3d','3D','premium',1,'Stereoscopic picture seen through glasses. Suits spectacle; shows need extra turnaround.'),
+  ('large','Giant Screen','premium',2,'Very tall screens in large auditoriums. Few screens, so opening weeks are contested.'),
+  ('premium_av','Premium Hall','premium',3,'Brighter projection and immersive sound. Suits most films and needs no special cameras.'),
+  ('motion','Motion Seats','premium',4,'Moving seats and environmental effects in small halls. The highest ticket price, for spectacle only.'),
+  ('panoramic','Panoramic','premium',5,'Picture extended onto the side walls. Works best when shot for it.'),
+  ('film70','70mm Film','premium',6,'Large-gauge film prints in a handful of specialist halls. Suits dramas and historical films.');
+
+-- Fictional technology companies; a format cannot be ordered before it launches.
+CREATE TABLE format_partner(
+  format_code TEXT NOT NULL REFERENCES screen_format(code),
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  available_from INTEGER NOT NULL,
+  available_until INTEGER CHECK(available_until>available_from),
+  PRIMARY KEY(format_code,company_id)
+) WITHOUT ROWID;
+
+-- Premium ticket prices and taste differ by market (generated, then fixed).
+CREATE TABLE market_format(
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  format_code TEXT NOT NULL REFERENCES screen_format(code),
+  price_bp INTEGER NOT NULL CHECK(price_bp BETWEEN 10000 AND 30000),
+  appetite_bp INTEGER NOT NULL CHECK(appetite_bp BETWEEN 0 AND 20000),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  PRIMARY KEY(market_id,format_code)
+) WITHOUT ROWID;
+
+-- Premium screens are part of a circuit's screens, not extra ones: each can
+-- show its format or a standard 2D film. A change is a new row, so what a
+-- circuit offered in any past week stays on record.
+CREATE TABLE circuit_format(
+  circuit_id INTEGER NOT NULL REFERENCES cinema_circuit(id),
+  format_code TEXT NOT NULL REFERENCES screen_format(code),
+  effective_from INTEGER NOT NULL,
+  screens INTEGER NOT NULL CHECK(screens>=0),
+  avg_seats INTEGER NOT NULL CHECK(avg_seats BETWEEN 20 AND 900),
+  PRIMARY KEY(circuit_id,format_code,effective_from),
+  CHECK(format_code<>'2d')
+) WITHOUT ROWID;
+CREATE TRIGGER circuit_format_immutable BEFORE UPDATE ON circuit_format
+BEGIN SELECT RAISE(ABORT,'premium screen history is immutable; add a new row'); END;
+
+-- Shooting with a format's own cameras, decided before the shoot starts.
+CREATE TABLE capture_plan(
+  project_id INTEGER NOT NULL REFERENCES project(id),
+  format_code TEXT NOT NULL REFERENCES screen_format(code),
+  partner_id INTEGER NOT NULL REFERENCES company(id),
+  rental_minor INTEGER NOT NULL CHECK(rental_minor>0),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  ordered_at INTEGER NOT NULL,
+  PRIMARY KEY(project_id,format_code),
+  CHECK(format_code<>'2d')
+) WITHOUT ROWID;
+
+-- A licence to release one film in one format for a fixed fee. It is separate
+-- from distribution terms and takes no share of ticket receipts.
+CREATE TABLE technology_agreement(
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES project(id),
+  format_code TEXT NOT NULL REFERENCES screen_format(code),
+  partner_id INTEGER NOT NULL REFERENCES company(id),
+  licensee_id INTEGER NOT NULL REFERENCES company(id),
+  terms_version TEXT NOT NULL,
+  fee_policy TEXT NOT NULL CHECK(fee_policy IN('fixed_licence')),
+  licence_minor INTEGER NOT NULL CHECK(licence_minor>0),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  signed_at INTEGER NOT NULL,
+  CHECK(format_code<>'2d'),
+  CHECK(partner_id<>licensee_id),
+  UNIQUE(project_id,format_code)
+);
+CREATE TRIGGER technology_agreement_immutable BEFORE UPDATE ON technology_agreement
+BEGIN SELECT RAISE(ABORT,'signed technology agreements are immutable'); END;
+CREATE TRIGGER technology_agreement_no_delete BEFORE DELETE ON technology_agreement
+BEGIN SELECT RAISE(ABORT,'signed technology agreements are immutable'); END;
+
+-- Movie versions may now be premium masters. release_run refers to this table,
+-- so it is rebuilt under its own name with foreign keys checked at commit.
+PRAGMA defer_foreign_keys=ON;
+CREATE TABLE movie_version_old AS SELECT * FROM movie_version;
+DROP TABLE movie_version;
+CREATE TABLE movie_version(
+  id INTEGER PRIMARY KEY,
+  movie_id INTEGER NOT NULL REFERENCES movie(id),
+  language_code TEXT NOT NULL REFERENCES language(code),
+  runtime_minutes INTEGER NOT NULL CHECK(runtime_minutes>0),
+  format TEXT NOT NULL REFERENCES screen_format(code),
+  state TEXT NOT NULL CHECK(state IN('approved')),
+  approved_at INTEGER NOT NULL,
+  method TEXT NOT NULL DEFAULT 'original' CHECK(method IN('original','native','conversion','mastering')),
+  source_version_id INTEGER REFERENCES movie_version(id),
+  presentation INTEGER CHECK(presentation BETWEEN 0 AND 10000),
+  CHECK((format='2d')=(method='original')),
+  CHECK((method='original')=(source_version_id IS NULL)),
+  CHECK((method='original')=(presentation IS NULL)),
+)GLSQL",
+    R"GLSQL(  UNIQUE(movie_id,language_code,format)
+);
+INSERT INTO movie_version(id,movie_id,language_code,runtime_minutes,format,state,approved_at)
+  SELECT id,movie_id,language_code,runtime_minutes,format,state,approved_at FROM movie_version_old;
+DROP TABLE movie_version_old;
+
+-- Making a premium master: ordered, worked on when the partner has a free
+-- team, reviewed by the partner, then delivered as an approved version.
+CREATE TABLE mastering_job(
+  id INTEGER PRIMARY KEY,
+  agreement_id INTEGER NOT NULL UNIQUE REFERENCES technology_agreement(id),
+  project_id INTEGER NOT NULL REFERENCES project(id),
+  movie_id INTEGER NOT NULL REFERENCES movie(id),
+  partner_id INTEGER NOT NULL REFERENCES company(id),
+  format_code TEXT NOT NULL REFERENCES screen_format(code),
+  method TEXT NOT NULL CHECK(method IN('native','conversion','mastering')),
+  source_version_id INTEGER NOT NULL REFERENCES movie_version(id),
+  cost_minor INTEGER NOT NULL CHECK(cost_minor>0),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  ordered_at INTEGER NOT NULL,
+  starts_at INTEGER NOT NULL CHECK(starts_at>=ordered_at),
+  due_at INTEGER NOT NULL CHECK(due_at>starts_at),
+  reworks INTEGER NOT NULL DEFAULT 0 CHECK(reworks>=0),
+  state TEXT NOT NULL CHECK(state IN('active','approved')),
+  output_version_id INTEGER UNIQUE REFERENCES movie_version(id),
+  CHECK((state='approved')=(output_version_id IS NOT NULL)),
+  UNIQUE(project_id,format_code)
+);
+CREATE INDEX mastering_job_by_partner ON mastering_job(partner_id,state,due_at);
+
+-- Programme weeks per format.
+CREATE TABLE programme_week_v2(
+  agreement_id INTEGER NOT NULL REFERENCES exhibition_agreement(id),
+  week_start INTEGER NOT NULL,
+  format TEXT NOT NULL REFERENCES screen_format(code),
+  screens INTEGER NOT NULL CHECK(screens>=0),
+  shows_per_day INTEGER NOT NULL CHECK(shows_per_day>=0),
+  seats_per_day INTEGER NOT NULL CHECK(seats_per_day>=0),
+  set_at INTEGER NOT NULL,
+  PRIMARY KEY(agreement_id,week_start,format)
+) WITHOUT ROWID;
+INSERT INTO programme_week_v2(agreement_id,week_start,format,screens,shows_per_day,seats_per_day,set_at)
+  SELECT agreement_id,week_start,'2d',screens,shows_per_day,seats_per_day,set_at FROM programme_week;
+DROP TABLE programme_week;
+ALTER TABLE programme_week_v2 RENAME TO programme_week;
+
+-- Show days per format, each with its own price, seats and receipts.
+CREATE TABLE show_day_v2(
+  run_id INTEGER NOT NULL REFERENCES release_run(id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  day INTEGER NOT NULL,
+  format TEXT NOT NULL REFERENCES screen_format(code),
+  contract_id INTEGER NOT NULL REFERENCES distribution_contract(id),
+  shows INTEGER NOT NULL CHECK(shows>=0),
+  capacity INTEGER NOT NULL CHECK(capacity>=0),
+  price_minor INTEGER NOT NULL CHECK(price_minor>0),
+  sold INTEGER NOT NULL DEFAULT 0 CHECK(sold>=0),
+  cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled>=0),
+  gross_minor INTEGER NOT NULL DEFAULT 0 CHECK(gross_minor>=0),
+  refunded_minor INTEGER NOT NULL DEFAULT 0 CHECK(refunded_minor>=0),
+  demand INTEGER NOT NULL DEFAULT 0 CHECK(demand>=0),
+  sold_out_shows INTEGER NOT NULL DEFAULT 0 CHECK(sold_out_shows>=0),
+  recognized_at INTEGER,
+  admissions INTEGER CHECK(admissions>=0),
+  tax_minor INTEGER CHECK(tax_minor>=0),
+  net_minor INTEGER CHECK(net_minor>=0),
+  settlement_id INTEGER REFERENCES settlement(id),
+  CHECK(sold<=capacity),
+  CHECK(sold_out_shows<=shows),
+  CHECK(gross_minor=sold*price_minor),
+  CHECK(refunded_minor=cancelled*price_minor),
+  CHECK(recognized_at IS NULL OR (admissions IS NOT NULL AND tax_minor IS NOT NULL AND net_minor IS NOT NULL
+                                  AND admissions<=sold AND tax_minor+net_minor=gross_minor)),
+  CHECK(settlement_id IS NULL OR recognized_at IS NOT NULL),
+  PRIMARY KEY(run_id,market_id,day,format)
+) WITHOUT ROWID;
+INSERT INTO show_day_v2(run_id,market_id,day,format,contract_id,shows,capacity,price_minor,sold,cancelled,gross_minor,refunded_minor,
+                        demand,sold_out_shows,recognized_at,admissions,tax_minor,net_minor,settlement_id)
+  SELECT run_id,market_id,day,'2d',contract_id,shows,capacity,price_minor,sold,cancelled,gross_minor,refunded_minor,
+         demand,sold_out_shows,recognized_at,admissions,tax_minor,net_minor,settlement_id FROM show_day;
+DROP TABLE show_day;
+ALTER TABLE show_day_v2 RENAME TO show_day;
+CREATE INDEX show_day_unsettled ON show_day(contract_id,day) WHERE settlement_id IS NULL;
+CREATE INDEX show_day_by_day ON show_day(market_id,day);
+CREATE INDEX show_day_by_settlement ON show_day(settlement_id) WHERE settlement_id IS NOT NULL;
+CREATE TRIGGER show_day_recognized_frozen BEFORE UPDATE ON show_day
+WHEN OLD.recognized_at IS NOT NULL AND (
+  NEW.sold<>OLD.sold OR NEW.cancelled<>OLD.cancelled OR NEW.gross_minor<>OLD.gross_minor OR
+  NEW.refunded_minor<>OLD.refunded_minor OR NEW.capacity<>OLD.capacity OR NEW.shows<>OLD.shows OR
+  NEW.price_minor<>OLD.price_minor OR NEW.format<>OLD.format OR NEW.recognized_at IS NOT OLD.recognized_at OR
+  NEW.admissions IS NOT OLD.admissions OR NEW.tax_minor IS NOT OLD.tax_minor OR NEW.net_minor IS NOT OLD.net_minor OR
+  (OLD.settlement_id IS NOT NULL AND NEW.settlement_id IS NOT OLD.settlement_id))
+BEGIN SELECT RAISE(ABORT,'recognised show days are immutable'); END;
+CREATE TRIGGER show_day_recognized_kept BEFORE DELETE ON show_day
+WHEN OLD.recognized_at IS NOT NULL OR OLD.sold>0
+BEGIN SELECT RAISE(ABORT,'show days with bookings or receipts cannot be deleted'); END;
+
+-- CineBook buckets per format.
+CREATE TABLE booking_hour_v2(
+  run_id INTEGER NOT NULL REFERENCES release_run(id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  hour_at INTEGER NOT NULL,
+  format TEXT NOT NULL REFERENCES screen_format(code),
+  sold INTEGER NOT NULL CHECK(sold>=0),
+  cancelled INTEGER NOT NULL CHECK(cancelled>=0),
+  gross_minor INTEGER NOT NULL CHECK(gross_minor>=0),
+  refunded_minor INTEGER NOT NULL CHECK(refunded_minor>=0),
+  PRIMARY KEY(run_id,market_id,hour_at,format)
+) WITHOUT ROWID;
+)GLSQL",
+    R"GLSQL(INSERT INTO booking_hour_v2(run_id,market_id,hour_at,format,sold,cancelled,gross_minor,refunded_minor)
+  SELECT run_id,market_id,hour_at,'2d',sold,cancelled,gross_minor,refunded_minor FROM booking_hour;
+DROP TABLE booking_hour;
+ALTER TABLE booking_hour_v2 RENAME TO booking_hour;
+
+CREATE TABLE booking_day_v2(
+  run_id INTEGER NOT NULL REFERENCES release_run(id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  day INTEGER NOT NULL,
+  format TEXT NOT NULL REFERENCES screen_format(code),
+  sold INTEGER NOT NULL CHECK(sold>=0),
+  cancelled INTEGER NOT NULL CHECK(cancelled>=0),
+  gross_minor INTEGER NOT NULL CHECK(gross_minor>=0),
+  refunded_minor INTEGER NOT NULL CHECK(refunded_minor>=0),
+  PRIMARY KEY(run_id,market_id,day,format)
+) WITHOUT ROWID;
+INSERT INTO booking_day_v2(run_id,market_id,day,format,sold,cancelled,gross_minor,refunded_minor)
+  SELECT run_id,market_id,day,'2d',sold,cancelled,gross_minor,refunded_minor FROM booking_day;
+DROP TABLE booking_day;
+ALTER TABLE booking_day_v2 RENAME TO booking_day;
+
+-- What each format brought in within a settlement; the rows of one settlement
+-- add up exactly to its gross, tax and net.
+CREATE TABLE settlement_format(
+  settlement_id INTEGER NOT NULL REFERENCES settlement(id),
+  format TEXT NOT NULL REFERENCES screen_format(code),
+  admissions INTEGER NOT NULL CHECK(admissions>=0),
+  gross_minor INTEGER NOT NULL CHECK(gross_minor>=0),
+  tax_minor INTEGER NOT NULL CHECK(tax_minor>=0),
+  net_minor INTEGER NOT NULL CHECK(net_minor>=0),
+  CHECK(gross_minor=tax_minor+net_minor),
+  PRIMARY KEY(settlement_id,format)
+) WITHOUT ROWID;
+INSERT INTO settlement_format(settlement_id,format,admissions,gross_minor,tax_minor,net_minor)
+  SELECT id,'2d',admissions,gross_minor,tax_minor,net_minor FROM settlement;
+CREATE TRIGGER settlement_format_immutable BEFORE UPDATE ON settlement_format
+BEGIN SELECT RAISE(ABORT,'settlements are immutable'); END;
+CREATE TRIGGER settlement_format_no_delete BEFORE DELETE ON settlement_format
+BEGIN SELECT RAISE(ABORT,'settlements are immutable'); END;
+)GLSQL",
+};
+
 static const EmbeddedMigration kEmbeddedMigrations[] = {
     {1, "career_core", "1cd2a77f85c9df9f", kMigration001Chunks, 2U},
     {2, "finance_ledger", "18a71b9d8e692a15", kMigration002Chunks, 1U},
@@ -982,4 +1406,6 @@ static const EmbeddedMigration kEmbeddedMigrations[] = {
     {4, "studio_operations", "32abf1d1a6a7e48e", kMigration004Chunks, 3U},
     {5, "release_box_office", "ebafd8ba91f0cd48", kMigration005Chunks, 3U},
     {6, "career_outcomes", "bf7aca85d6e8b64c", kMigration006Chunks, 1U},
+    {7, "awards", "4e06d786ed25c065", kMigration007Chunks, 2U},
+    {8, "premium_formats", "f07b56284cdd9d65", kMigration008Chunks, 3U},
 };

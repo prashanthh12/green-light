@@ -155,6 +155,52 @@ namespace greenlight::application::career
         return ok;
     }
 
+    bool CareerRuntime::award_entry_options_for_player(std::int64_t award_event_id, AwardEntryOptions& out, std::string& error)
+    {
+        std::int64_t player = 0, now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (player <= 0)
+        {
+            error = "No player studio.";
+            return false;
+        }
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = award_entry_options(reader_, player, now, award_event_id, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
+    bool CareerRuntime::format_options_for_player(std::int64_t project_id, FormatOptions& out, std::string& error)
+    {
+        std::int64_t player = 0, now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = player > 0 && format_options(reader_, player, project_id, now, out, &error);
+        reader_.execute("COMMIT;");
+        if (ok && out.project_id == 0) error = "Premium formats are shown for your own projects only.";
+        return ok && out.project_id != 0;
+    }
+
     bool CareerRuntime::distribution_quote_for_player(std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,
                                                       DistributionQuote& out, std::string& error)
     {

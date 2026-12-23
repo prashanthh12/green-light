@@ -1,5 +1,6 @@
 #include "release_operations.h"
 #include "career_outcomes.h"
+#include "premium_formats.h"
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
@@ -9,6 +10,7 @@
 #include "world_data_pack.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <optional>
 #include <set>
@@ -219,6 +221,9 @@ namespace greenlight::application::career
             std::int64_t runtime = 120;
             std::int64_t quality = 5000; // hidden; used only inside the simulation
             std::string title;
+            std::string genre;
+            FormatAmounts masters{};    // presentation rating per approved premium master (0: none)
+            FormatAmounts preference{}; // share (bp) of the audience whose first choice is each premium format
             bool dirty = false;
         };
 
@@ -230,7 +235,7 @@ namespace greenlight::application::career
                 "r.release_at,r.booking_opens_at,rm.awareness,rm.anticipation,rm.star_power,rm.genre_fit,rm.language_bp,rm.wom,rm.wom_weight,"
                 "rm.admissions_total,rm.gross_total_minor,rm.last_week_demand,rm.ended_at,v.runtime_minutes,"
                 "COALESCE((SELECT qa.overall_score FROM quality_assessment qa WHERE qa.movie_id=r.movie_id ORDER BY qa.assessed_at DESC LIMIT 1),5000),"
-                "mv.title "
+                "mv.title,mv.genre_code "
                 "FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN distribution_contract c ON c.id=rm.contract_id "
                 "JOIN movie_version v ON v.id=r.version_id JOIN movie mv ON mv.id=r.movie_id "
                 "WHERE r.status IN('planned','booking','playing') ORDER BY rm.run_id,rm.market_id;");
@@ -262,6 +267,7 @@ namespace greenlight::application::career
                 r.runtime = q.col_i(22);
                 r.quality = q.col_i(23);
                 r.title = q.col_t(24);
+                r.genre = q.col_t(25);
                 out.push_back(std::move(r));
             }
             return q.ok() ? true : q.fail_into(e);
@@ -366,7 +372,7 @@ namespace greenlight::application::career
             out.reset();
             Sql q(conn,
                 "SELECT mv.id,v.id,v.runtime_minutes,v.language_code,mv.genre_code,mv.title FROM movie mv JOIN movie_version v ON v.movie_id=mv.id "
-                "WHERE mv.project_id=? AND v.state='approved' ORDER BY v.id LIMIT 1;");
+                "WHERE mv.project_id=? AND v.state='approved' AND v.format='2d' ORDER BY v.id LIMIT 1;");
             q.i(project_id);
             if (q.next()) out = FilmInputs{q.col_i(0), q.col_i(1), q.col_i(2), q.col_t(3), q.col_t(4), q.col_t(5)};
             return q.ok() ? true : q.fail_into(e);
@@ -748,6 +754,8 @@ namespace greenlight::application::career
             std::map<std::int64_t, MarketParams> markets;
             std::map<std::int64_t, std::vector<Circuit>> circuits;
             std::vector<RunMarket> rms;
+            std::map<std::int64_t, MarketFormats> market_formats;
+            std::map<std::int64_t, CircuitFormats> networks; // premium screens per circuit
             struct Note
             {
                 std::string title, body, payload;
@@ -790,35 +798,49 @@ namespace greenlight::application::career
             {
                 if (r.status != "booking" && r.status != "playing" && r.status != "ended") continue;
                 const MarketParams& m = t.markets.at(r.market_id);
-                struct Day
+                struct Row
                 {
-                    std::int64_t day, sold, gross;
+                    std::int64_t day;
+                    std::size_t format;
+                    std::string code;
+                    std::int64_t sold, gross;
                 };
-                std::vector<Day> days;
+                std::vector<Row> rows;
                 {
                     Sql q(t.conn,
-                        "SELECT day,sold,gross_minor FROM show_day WHERE run_id=? AND market_id=? AND recognized_at IS NULL AND day<? ORDER BY day;");
+                        "SELECT day,format,sold,gross_minor FROM show_day WHERE run_id=? AND market_id=? AND recognized_at IS NULL AND day<? "
+                        "ORDER BY day,format;");
                     q.i(r.run_id).i(r.market_id).i(t.today);
-                    while (q.next()) days.push_back(Day{q.col_i(0), q.col_i(1), q.col_i(2)});
+                    while (q.next()) rows.push_back(Row{q.col_i(0), format_index(q.col_t(1)), q.col_t(1), q.col_i(2), q.col_i(3)});
                     if (!q.ok()) return q.fail_into(e);
                 }
-                for (const Day& d : days)
+                for (std::size_t i = 0; i < rows.size();)
                 {
-                    const std::int64_t admissions = d.sold - d.sold * kNoShowBp / 10000;
-                    std::int64_t tax = 0;
-                    if (!mul_div(d.gross, m.tax_bp, 10000, tax)) return fail(e, "Ticket tax overflows.");
-                    const std::int64_t net = d.gross - tax;
-                    Sql u(t.conn,
-                        "UPDATE show_day SET recognized_at=?,admissions=?,tax_minor=?,net_minor=? WHERE run_id=? AND market_id=? AND day=? "
-                        "AND recognized_at IS NULL;");
-                    u.i(t.today).i(admissions).i(tax).i(net).i(r.run_id).i(r.market_id).i(d.day);
-                    if (!u.exec(e)) return false;
+                    // Every format of the day is recognised on its own row; the audience reacts once to the whole day.
+                    const std::int64_t day = rows[i].day;
+                    std::int64_t admissions = 0, presentation = 0;
+                    for (; i < rows.size() && rows[i].day == day; ++i)
+                    {
+                        const Row& d = rows[i];
+                        const std::int64_t attended = d.sold - d.sold * kNoShowBp / 10000;
+                        std::int64_t tax = 0;
+                        if (!mul_div(d.gross, m.tax_bp, 10000, tax)) return fail(e, "Ticket tax overflows.");
+                        const std::int64_t net = d.gross - tax;
+                        Sql u(t.conn,
+                            "UPDATE show_day SET recognized_at=?,admissions=?,tax_minor=?,net_minor=? WHERE run_id=? AND market_id=? AND day=? "
+                            "AND format=? AND recognized_at IS NULL;");
+                        u.i(t.today).i(attended).i(tax).i(net).i(r.run_id).i(r.market_id).i(d.day).t(d.code);
+                        if (!u.exec(e)) return false;
+                        admissions += attended;
+                        r.gross_total += d.gross;
+                        if (d.format != kStandardFormat && d.format < kFormatCount) presentation += attended * (r.masters[d.format] - kNeutralRating);
+                    }
                     r.admissions_total += admissions;
-                    r.gross_total += d.gross;
                     if (admissions > 0)
                     {
                         const std::int64_t q = r.quality;
                         std::int64_t sat = q + (q >= r.anticipation ? (q - r.anticipation) * 20 / 100 : -(r.anticipation - q) * 40 / 100);
+                        sat += presentation / admissions * kPresentationEffectPct / 100; // a poor conversion disappoints, a fine master delights
                         sat += uniform_i64(t.ectx.rng(), -kSatisfactionNoise, kSatisfactionNoise);
                         sat = clampv(sat, 0, 10000);
                         const std::int64_t w0 = r.wom.has_value() ? r.wom_weight : 0;
@@ -878,17 +900,42 @@ namespace greenlight::application::career
             return true;
         }
 
+        /** Shows a day on one screen, including the format's extra turnaround (0 if the film does not fit). */
+        std::int64_t shows_per_screen(const RunMarket& r, std::size_t format)
+        {
+            return shows_per_screen_for_runtime(r.runtime + format_rule(format).extra_turnaround);
+        }
+
+        /** A circuit's premium screens, never more in total than the circuit has. */
+        CircuitFormats premium_screens(const Tick& t, const Circuit& c)
+        {
+            CircuitFormats out{};
+            const auto it = t.networks.find(c.id);
+            if (it == t.networks.end()) return out;
+            std::int64_t room = c.screens;
+            for (std::size_t f = 1; f < kFormatCount; ++f)
+            {
+                out[f] = it->second[f];
+                out[f].screens = std::min(out[f].screens, room);
+                room -= out[f].screens;
+            }
+            return out;
+        }
+
         /**
          * Sets the programme for one Friday-to-Thursday week in one market. Each
-         * circuit splits screen-time among the eligible films in proportion to
-         * forecast demand, with headroom and caps. Screens already needed for
-         * tickets sold are a floor, and no circuit gives out more screens than
-         * it has, so shows never overlap and bookings never exceed seats.
+         * circuit first gives its premium screens to films with an approved
+         * master in that format, then splits its remaining screen-time among the
+         * eligible films in proportion to forecast demand, with headroom and
+         * caps. Screens already needed for tickets sold are a floor, and no
+         * circuit gives out more screens than it has, premium or not, so shows
+         * never overlap and bookings never exceed seats.
          */
         bool programme_market(Tick& t, std::int64_t market_id, std::int64_t from, std::int64_t to, std::string* e)
         {
             const auto cit = t.circuits.find(market_id);
             if (cit == t.circuits.end() || cit->second.empty()) return true;
+            const std::vector<Circuit>& circuits = cit->second;
             const MarketParams& m = t.markets.at(market_id);
             std::vector<RunMarket*> films;
             for (RunMarket& r : t.rms)
@@ -900,8 +947,9 @@ namespace greenlight::application::career
             }
             if (films.empty()) return true;
 
-            // Forecast demand per film over the week, and the most seats already sold on any day.
-            std::vector<std::int64_t> forecast(films.size(), 0), max_sold(films.size(), 0);
+            // Forecast demand per film over the week, and the most seats already sold on any day per format.
+            std::vector<std::int64_t> forecast(films.size(), 0);
+            std::vector<FormatAmounts> sold_sum(films.size()), sold_max(films.size());
             std::int64_t pool = 0;
             for (std::int64_t day = from; day <= to; day += kDay)
             {
@@ -916,83 +964,195 @@ namespace greenlight::application::career
             }
             for (std::size_t i = 0; i < films.size(); ++i)
             {
-                Sql q(t.conn, "SELECT COALESCE(sum(sold),0),COALESCE(max(sold),0) FROM show_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ?;");
+                sold_sum[i].fill(0);
+                sold_max[i].fill(0);
+                Sql q(t.conn, "SELECT format,sum(sold),max(sold) FROM show_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ? GROUP BY format ORDER BY format;");
                 q.i(films[i]->run_id).i(market_id).i(from).i(to);
-                if (!q.next()) return q.ok() ? fail(e, "show_day aggregate returned no row") : q.fail_into(e);
-                forecast[i] = std::max(forecast[i], q.col_i(0));
-                max_sold[i] = q.col_i(1);
+                std::int64_t all = 0;
+                while (q.next())
+                {
+                    const std::size_t f = format_index(q.col_t(0));
+                    if (f >= kFormatCount) return fail(e, "Show day in an unknown format.");
+                    sold_sum[i][f] = q.col_i(1);
+                    sold_max[i][f] = q.col_i(2);
+                    all += q.col_i(1);
+                }
+                if (!q.ok()) return q.fail_into(e);
+                forecast[i] = std::max(forecast[i], all);
             }
             std::int64_t market_screens = 0;
-            for (const Circuit& c : cit->second) market_screens += c.screens;
+            FormatAmounts market_premium{};
+            std::vector<CircuitFormats> premium(circuits.size());
+            for (std::size_t k = 0; k < circuits.size(); ++k)
+            {
+                market_screens += circuits[k].screens;
+                premium[k] = premium_screens(t, circuits[k]);
+                for (std::size_t f = 1; f < kFormatCount; ++f) market_premium[f] += premium[k][f].screens;
+            }
             if (market_screens <= 0 || pool <= 0) return true;
             const std::int64_t days_in_window = (to - from) / kDay + 1;
+            auto expired = [&](const RunMarket& f) { return f.release_at + kMaxRunWeeks * 7 * kDay <= from; };
 
-            std::vector<std::int64_t> shows_total(films.size(), 0), seats_total(films.size(), 0);
-            for (const Circuit& c : cit->second)
+            // Seats a circuit must keep for tickets already sold (its share of the market), as whole screens.
+            auto screens_for_sold = [&](std::int64_t sold, std::int64_t screens, std::int64_t of, std::int64_t seats_per_screen) {
+                std::int64_t keep = 0;
+                if (sold <= 0 || of <= 0 || seats_per_screen <= 0 || !mul_div(sold, screens, of, keep)) return std::int64_t{0};
+                keep += 1; // round up so every circuit keeps at least its share
+                return (keep + seats_per_screen - 1) / seats_per_screen;
+            };
+
+            std::vector<FormatAmounts> forecast_premium(films.size());
+            for (std::size_t i = 0; i < films.size(); ++i)
             {
-                std::vector<std::int64_t> want(films.size(), 0), floor(films.size(), 0);
+                forecast_premium[i].fill(0);
+                for (std::size_t f = 1; f < kFormatCount; ++f)
+                {
+                    if (films[i]->masters[f] <= 0) continue;
+                    if (!mul_div(forecast[i], films[i]->preference[f], 10000, forecast_premium[i][f])) return fail(e, "Premium forecast overflows.");
+                    forecast_premium[i][f] = std::max(forecast_premium[i][f], sold_sum[i][f]);
+                }
+            }
+
+            // Pass 1: premium screens, inside what standard bookings leave free.
+            std::vector<std::vector<std::int64_t>> standard_floor(circuits.size(), std::vector<std::int64_t>(films.size(), 0));
+            std::vector<std::vector<FormatAmounts>> given(circuits.size(), std::vector<FormatAmounts>(films.size(), FormatAmounts{}));
+            std::vector<FormatAmounts> premium_seats(films.size(), FormatAmounts{});
+            for (std::size_t k = 0; k < circuits.size(); ++k)
+            {
+                const Circuit& c = circuits[k];
+                std::int64_t reserved = 0;
+                std::vector<FormatAmounts> floor(films.size(), FormatAmounts{});
                 for (std::size_t i = 0; i < films.size(); ++i)
                 {
                     const RunMarket& f = *films[i];
-                    const std::int64_t slots = shows_per_screen_for_runtime(f.runtime);
-                    if (slots == 0) continue;
-                    const bool expired = f.release_at + kMaxRunWeeks * 7 * kDay <= from;
-                    if (max_sold[i] > 0)
+                    standard_floor[k][i] =
+                        screens_for_sold(sold_max[i][kStandardFormat], c.screens, market_screens, c.avg_seats * shows_per_screen(f, kStandardFormat));
+                    reserved += standard_floor[k][i];
+                    for (std::size_t x = 1; x < kFormatCount; ++x)
                     {
-                        // Seats this circuit must keep for tickets already sold (its share of the market).
-                        std::int64_t keep = 0;
-                        if (mul_div(max_sold[i], c.screens, market_screens, keep))
-                        {
-                            keep += 1; // round up so every circuit keeps at least its share
-                            const std::int64_t per_screen = c.avg_seats * slots;
-                            floor[i] = (keep + per_screen - 1) / per_screen;
-                        }
+                        const CircuitFormat& hall = premium[k][x];
+                        if (hall.screens <= 0) continue;
+                        floor[i][x] = std::min(hall.screens, screens_for_sold(sold_max[i][x], hall.screens, market_premium[x],
+                                                                              hall.avg_seats * shows_per_screen(f, x)));
+                        reserved += floor[i][x];
                     }
-                    if (expired || forecast[i] <= 0) continue;
+                }
+                std::int64_t room = std::max<std::int64_t>(0, c.screens - reserved);
+                for (std::size_t x = 1; x < kFormatCount; ++x)
+                {
+                    const CircuitFormat& hall = premium[k][x];
+                    if (hall.screens <= 0) continue;
+                    std::vector<std::int64_t> extra(films.size(), 0);
+                    std::int64_t floors = 0, wanted = 0;
+                    for (std::size_t i = 0; i < films.size(); ++i)
+                    {
+                        const RunMarket& f = *films[i];
+                        floors += floor[i][x];
+                        const std::int64_t one_screen = hall.avg_seats * shows_per_screen(f, x) * days_in_window;
+                        std::int64_t need = 0;
+                        if (forecast_premium[i][x] <= 0 || one_screen <= 0 || expired(f)) continue;
+                        if (!mul_div(forecast_premium[i][x], hall.screens, market_premium[x], need)) continue;
+                        if (need * 10000 < kMinOccupancyToBookBp * one_screen) continue;
+                        const std::int64_t screens = (need * kScreenHeadroomBp / 10000 + one_screen - 1) / one_screen;
+                        extra[i] = std::max<std::int64_t>(0, std::min(hall.screens, screens) - floor[i][x]);
+                        wanted += extra[i];
+                    }
+                    const std::int64_t free = std::min(room, std::max<std::int64_t>(0, hall.screens - floors));
+                    if (wanted > free) extra = apportion(free, extra);
+                    for (std::size_t i = 0; i < films.size(); ++i)
+                    {
+                        room -= extra[i];
+                        given[k][i][x] = floor[i][x] + extra[i];
+                        premium_seats[i][x] += given[k][i][x] * shows_per_screen(*films[i], x) * hall.avg_seats;
+                    }
+                }
+            }
+
+            // Pass 2: standard screens for everyone the premium halls do not seat.
+            std::vector<std::int64_t> forecast_standard(films.size(), 0);
+            for (std::size_t i = 0; i < films.size(); ++i)
+            {
+                forecast_standard[i] = forecast[i];
+                for (std::size_t x = 1; x < kFormatCount; ++x)
+                {
+                    forecast_standard[i] -= std::min(forecast_premium[i][x], premium_seats[i][x] * days_in_window);
+                }
+                forecast_standard[i] = std::max(forecast_standard[i], sold_sum[i][kStandardFormat]);
+            }
+            std::vector<FormatAmounts> shows_total(films.size(), FormatAmounts{}), seats_total(films.size(), FormatAmounts{});
+            for (std::size_t k = 0; k < circuits.size(); ++k)
+            {
+                const Circuit& c = circuits[k];
+                const std::vector<std::int64_t>& floor = standard_floor[k];
+                std::int64_t premium_used = 0;
+                for (std::size_t i = 0; i < films.size(); ++i)
+                {
+                    for (std::size_t x = 1; x < kFormatCount; ++x) premium_used += given[k][i][x];
+                }
+                std::vector<std::int64_t> want(films.size(), 0);
+                for (std::size_t i = 0; i < films.size(); ++i)
+                {
+                    const RunMarket& f = *films[i];
+                    const std::int64_t slots = shows_per_screen(f, kStandardFormat);
+                    if (slots == 0 || expired(f) || forecast_standard[i] <= 0) continue;
                     std::int64_t need = 0;
-                    if (!mul_div(forecast[i], c.screens, market_screens, need)) continue;
+                    if (!mul_div(forecast_standard[i], c.screens, market_screens, need)) continue;
                     const std::int64_t one_screen = c.avg_seats * slots * days_in_window;
                     if (need * 10000 < kMinOccupancyToBookBp * one_screen) continue;
                     std::int64_t raw = 0;
-                    if (!mul_div(forecast[i], c.screens * kScreenHeadroomBp / 10000, pool, raw)) raw = c.screens;
+                    if (!mul_div(forecast_standard[i], c.screens * kScreenHeadroomBp / 10000, pool, raw)) raw = c.screens;
                     std::int64_t s = std::max<std::int64_t>(1, raw + 1);
                     s = std::min(s, std::max<std::int64_t>(1, c.screens * kMaxScreensPerFilmBp / 10000));
                     want[i] = s;
                 }
                 // Wanted screens fit the tracked share of the circuit; floors are kept whatever happens.
-                const std::int64_t cap = std::max<std::int64_t>(1, c.screens * kMaxTrackedScreensBp / 10000);
+                const std::int64_t cap = std::max<std::int64_t>(1, c.screens * kMaxTrackedScreensBp / 10000 - premium_used);
                 std::int64_t used = 0;
                 for (std::int64_t s : want) used += s;
                 if (used > cap) want = apportion(cap, want);
-                std::vector<std::int64_t> screens(films.size(), 0);
                 std::int64_t floors = 0, extra = 0;
+                std::vector<std::int64_t> above(films.size(), 0);
                 for (std::size_t i = 0; i < films.size(); ++i)
                 {
                     floors += floor[i];
-                    extra += std::max<std::int64_t>(0, want[i] - floor[i]);
+                    above[i] = std::max<std::int64_t>(0, want[i] - floor[i]);
+                    extra += above[i];
                 }
-                const std::int64_t room = std::max<std::int64_t>(0, c.screens - floors);
-                std::vector<std::int64_t> above(films.size(), 0);
-                for (std::size_t i = 0; i < films.size(); ++i) above[i] = std::max<std::int64_t>(0, want[i] - floor[i]);
+                const std::int64_t room = std::max<std::int64_t>(0, c.screens - floors - premium_used);
                 if (extra > room) above = apportion(room, above);
-                for (std::size_t i = 0; i < films.size(); ++i) screens[i] = floor[i] + above[i];
 
                 for (std::size_t i = 0; i < films.size(); ++i)
                 {
                     RunMarket& f = *films[i];
+                    given[k][i][kStandardFormat] = floor[i] + above[i];
+                    std::int64_t all = 0;
+                    for (std::int64_t s : given[k][i]) all += s;
                     std::int64_t agreement = 0;
-                    if (!agreement_for(t, f, c.id, screens[i] > 0, agreement, e)) return false;
+                    if (!agreement_for(t, f, c.id, all > 0, agreement, e)) return false;
                     if (agreement == 0) continue; // never showed it and does not now
-                    const std::int64_t shows = screens[i] * shows_per_screen_for_runtime(f.runtime);
-                    const std::int64_t seats = shows * c.avg_seats;
-                    Sql up(t.conn,
-                        "INSERT INTO programme_week(agreement_id,week_start,screens,shows_per_day,seats_per_day,set_at) VALUES(?,?,?,?,?,?) "
-                        "ON CONFLICT(agreement_id,week_start) DO UPDATE SET screens=excluded.screens,shows_per_day=excluded.shows_per_day,"
-                        "seats_per_day=excluded.seats_per_day,set_at=excluded.set_at;");
-                    up.i(agreement).i(from).i(screens[i]).i(shows).i(seats).i(t.today);
-                    if (!up.exec(e)) return false;
-                    shows_total[i] += shows;
-                    seats_total[i] += seats;
+                    for (std::size_t x = 0; x < kFormatCount; ++x)
+                    {
+                        if (x != kStandardFormat && f.masters[x] <= 0) continue;
+                        const std::int64_t screens = given[k][i][x];
+                        const std::int64_t shows = screens * shows_per_screen(f, x);
+                        const std::int64_t seats = shows * (x == kStandardFormat ? c.avg_seats : premium[k][x].avg_seats);
+                        if (x != kStandardFormat && screens == 0)
+                        {
+                            Sql zero(t.conn,
+                                "UPDATE programme_week SET screens=0,shows_per_day=0,seats_per_day=0,set_at=? WHERE agreement_id=? AND week_start=? AND format=?;");
+                            zero.i(t.today).i(agreement).i(from).t(format_rule(x).code);
+                            if (!zero.exec(e)) return false;
+                            continue;
+                        }
+                        Sql up(t.conn,
+                            "INSERT INTO programme_week(agreement_id,week_start,format,screens,shows_per_day,seats_per_day,set_at) VALUES(?,?,?,?,?,?,?) "
+                            "ON CONFLICT(agreement_id,week_start,format) DO UPDATE SET screens=excluded.screens,shows_per_day=excluded.shows_per_day,"
+                            "seats_per_day=excluded.seats_per_day,set_at=excluded.set_at;");
+                        up.i(agreement).i(from).t(format_rule(x).code).i(screens).i(shows).i(seats).i(t.today);
+                        if (!up.exec(e)) return false;
+                        shows_total[i][x] += shows;
+                        seats_total[i][x] += seats;
+                    }
                 }
             }
 
@@ -1001,22 +1161,29 @@ namespace greenlight::application::career
                 RunMarket& f = *films[i];
                 const std::int64_t first = std::max(from, f.release_at);
                 const std::int64_t last_day = std::min(to, f.release_at + kMaxRunWeeks * 7 * kDay - kDay);
-                for (std::int64_t day = first; day <= last_day; day += kDay)
+                for (std::size_t x = 0; x < kFormatCount; ++x)
                 {
-                    if (shows_total[i] <= 0)
+                    if (x != kStandardFormat && f.masters[x] <= 0) continue;
+                    const char* code = format_rule(x).code;
+                    std::int64_t price = m.price;
+                    if (x != kStandardFormat && !mul_div(m.price, t.market_formats[market_id][x].price_bp, 10000, price)) return fail(e, "Ticket price overflows.");
+                    for (std::int64_t day = first; day <= last_day; day += kDay)
                     {
-                        // Unsold show days that lost their screens disappear; sold ones keep capacity.
-                        Sql del(t.conn, "DELETE FROM show_day WHERE run_id=? AND market_id=? AND day=? AND sold=0 AND recognized_at IS NULL;");
-                        del.i(f.run_id).i(market_id).i(day);
-                        if (!del.exec(e)) return false;
-                        continue;
+                        if (shows_total[i][x] <= 0)
+                        {
+                            // Unsold show days that lost their screens disappear; sold ones keep capacity.
+                            Sql del(t.conn, "DELETE FROM show_day WHERE run_id=? AND market_id=? AND day=? AND format=? AND sold=0 AND recognized_at IS NULL;");
+                            del.i(f.run_id).i(market_id).i(day).t(code);
+                            if (!del.exec(e)) return false;
+                            continue;
+                        }
+                        Sql sd(t.conn,
+                            "INSERT INTO show_day(run_id,market_id,day,format,contract_id,shows,capacity,price_minor) VALUES(?,?,?,?,?,?,?,?) "
+                            "ON CONFLICT(run_id,market_id,day,format) DO UPDATE SET shows=max(excluded.shows,CASE WHEN sold>0 THEN 1 ELSE 0 END),"
+                            "capacity=max(excluded.capacity,sold);");
+                        sd.i(f.run_id).i(market_id).i(day).t(code).i(f.contract_id).i(shows_total[i][x]).i(seats_total[i][x]).i(price);
+                        if (!sd.exec(e)) return false;
                     }
-                    Sql sd(t.conn,
-                        "INSERT INTO show_day(run_id,market_id,day,contract_id,shows,capacity,price_minor) VALUES(?,?,?,?,?,?,?) "
-                        "ON CONFLICT(run_id,market_id,day) DO UPDATE SET shows=max(excluded.shows,CASE WHEN sold>0 THEN 1 ELSE 0 END),"
-                        "capacity=max(excluded.capacity,sold);");
-                    sd.i(f.run_id).i(market_id).i(day).i(f.contract_id).i(shows_total[i]).i(seats_total[i]).i(m.price);
-                    if (!sd.exec(e)) return false;
                 }
             }
             return true;
@@ -1179,18 +1346,24 @@ namespace greenlight::application::career
                 if (!q.ok()) return q.fail_into(e);
             }
             if (terms.empty()) return fail(e, "Contract " + num(contract_id) + " has no signed terms.");
-            struct Day
+            struct Day // one format on one show day
             {
-                std::int64_t day, admissions, gross, tax, net;
+                std::int64_t day;
+                std::size_t format;
+                std::int64_t admissions, gross, tax, net;
             };
             std::vector<Day> days;
             {
                 Sql q(t.conn,
-                    "SELECT day,admissions,gross_minor,tax_minor,net_minor FROM show_day WHERE contract_id=? AND settlement_id IS NULL "
-                    "AND recognized_at IS NOT NULL AND day<? ORDER BY day;");
+                    "SELECT day,format,admissions,gross_minor,tax_minor,net_minor FROM show_day WHERE contract_id=? AND settlement_id IS NULL "
+                    "AND recognized_at IS NOT NULL AND day<? ORDER BY day,format;");
                 q.i(contract_id).i(t.today);
-                while (q.next()) days.push_back(Day{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4)});
+                while (q.next()) days.push_back(Day{q.col_i(0), format_index(q.col_t(1)), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5)});
                 if (!q.ok()) return q.fail_into(e);
+                for (const Day& d : days)
+                {
+                    if (d.format >= kFormatCount) return fail(e, "Receipts in an unknown format.");
+                }
             }
             if (days.empty()) return true;
 
@@ -1221,19 +1394,27 @@ namespace greenlight::application::career
                 const Terms& tm = terms_for(days[i].day);
                 std::size_t j = i;
                 std::int64_t admissions = 0, gross = 0, tax = 0, net = 0;
-                std::map<std::int64_t, std::int64_t> weight; // circuit -> seats offered over the period
+                std::map<std::int64_t, FormatAmounts> weight; // circuit -> seats offered over the period, per format
+                std::array<Day, kFormatCount> by_format{};
+                std::array<bool, kFormatCount> present{};
                 while (j < days.size() && &terms_for(days[j].day) == &tm)
                 {
                     admissions += days[j].admissions;
                     gross += days[j].gross;
                     tax += days[j].tax;
                     net += days[j].net;
+                    const std::size_t x = days[j].format;
+                    present[x] = true;
+                    by_format[x].admissions += days[j].admissions;
+                    by_format[x].gross += days[j].gross;
+                    by_format[x].tax += days[j].tax;
+                    by_format[x].net += days[j].net;
                     Sql q(t.conn,
                         "SELECT a.circuit_id,p.seats_per_day FROM programme_week p JOIN exhibition_agreement a ON a.id=p.agreement_id "
-                        "WHERE a.run_id=? AND a.contract_id=? AND p.week_start=(SELECT max(p2.week_start) FROM programme_week p2 "
+                        "WHERE a.run_id=? AND a.contract_id=? AND p.format=? AND p.week_start=(SELECT max(p2.week_start) FROM programme_week p2 "
                         "WHERE p2.agreement_id=p.agreement_id AND p2.week_start<=?) ORDER BY a.circuit_id;");
-                    q.i(run_id).i(contract_id).i(days[j].day);
-                    while (q.next()) weight[q.col_i(0)] += q.col_i(1);
+                    q.i(run_id).i(contract_id).t(format_rule(x).code).i(days[j].day);
+                    while (q.next()) weight[q.col_i(0)][x] += q.col_i(1);
                     if (!q.ok()) return q.fail_into(e);
                     ++j;
                 }
@@ -1245,16 +1426,34 @@ namespace greenlight::application::career
                 std::int64_t home = prod_share;
                 if (fx_num != fx_den && !mul_div(prod_share, fx_num, fx_den, home)) return fail(e, "FX conversion overflows.");
 
-                // Circuit allocation (largest remainder): gross by seats offered, tax by gross, exhibitor share by net.
-                std::vector<std::int64_t> circuit_ids, w;
-                for (const auto& [cid, seats] : weight)
-                {
-                    circuit_ids.push_back(cid);
-                    w.push_back(seats);
-                }
+                // Circuit allocation (largest remainder): each format's gross by the seats offered in that format,
+                // tax by gross, exhibitor share by net.
+                std::vector<std::int64_t> circuit_ids;
+                for (const auto& entry : weight) circuit_ids.push_back(entry.first);
                 if (circuit_ids.empty() && gross > 0) return fail(e, "Receipts without any programmed circuit.");
-                const std::vector<std::int64_t> gross_c = apportion(gross, w);
-                const std::vector<std::int64_t> adm_c = apportion(admissions, w);
+                std::vector<std::int64_t> gross_c(circuit_ids.size(), 0), adm_c(circuit_ids.size(), 0);
+                for (std::size_t x = 0; x < kFormatCount; ++x)
+                {
+                    if (!present[x]) continue;
+                    std::vector<std::int64_t> w, all;
+                    std::int64_t offered = 0;
+                    for (const auto& entry : weight)
+                    {
+                        w.push_back(entry.second[x]);
+                        offered += entry.second[x];
+                        std::int64_t seats = 0;
+                        for (std::int64_t s : entry.second) seats += s;
+                        all.push_back(seats);
+                    }
+                    const std::vector<std::int64_t>& share = offered > 0 ? w : all;
+                    const std::vector<std::int64_t> g = apportion(by_format[x].gross, share);
+                    const std::vector<std::int64_t> a = apportion(by_format[x].admissions, share);
+                    for (std::size_t k = 0; k < circuit_ids.size(); ++k)
+                    {
+                        gross_c[k] += g[k];
+                        adm_c[k] += a[k];
+                    }
+                }
                 const std::vector<std::int64_t> tax_c = apportion(tax, gross_c);
                 std::vector<std::int64_t> net_c(circuit_ids.size(), 0);
                 for (std::size_t k = 0; k < circuit_ids.size(); ++k) net_c[k] = gross_c[k] - tax_c[k];
@@ -1269,6 +1468,13 @@ namespace greenlight::application::career
                     .t(prod.currency).i(fx_num).i(fx_den).i(home).i(t.today).t(key);
                 if (!s.exec(e)) return false;
                 const std::int64_t sid = pc::last_insert_id(t.conn);
+                for (std::size_t x = 0; x < kFormatCount; ++x)
+                {
+                    if (!present[x]) continue;
+                    Sql sf(t.conn, "INSERT INTO settlement_format(settlement_id,format,admissions,gross_minor,tax_minor,net_minor) VALUES(?,?,?,?,?,?);");
+                    sf.i(sid).t(format_rule(x).code).i(by_format[x].admissions).i(by_format[x].gross).i(by_format[x].tax).i(by_format[x].net);
+                    if (!sf.exec(e)) return false;
+                }
                 std::int64_t line = 1;
                 auto add_line = [&](const char* kind, std::optional<std::int64_t> company, std::optional<std::int64_t> circuit, std::int64_t amount,
                                     std::int64_t adm, std::int64_t g, std::int64_t tx) {
@@ -1516,81 +1722,125 @@ namespace greenlight::application::career
                 const MarketParams& m = t.markets.at(r.market_id);
                 struct Row
                 {
-                    std::int64_t day, shows, capacity, price, sold, cancelled, gross, refunded, sold_out;
+                    std::int64_t day;
+                    std::size_t format;
+                    std::int64_t shows, capacity, price, sold, cancelled, gross, refunded, sold_out, demand;
                 };
                 std::vector<Row> rows;
                 {
                     Sql q(t.conn,
-                        "SELECT day,shows,capacity,price_minor,sold,cancelled,gross_minor,refunded_minor,sold_out_shows FROM show_day "
-                        "WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ? AND recognized_at IS NULL ORDER BY day;");
+                        "SELECT day,format,shows,capacity,price_minor,sold,cancelled,gross_minor,refunded_minor,sold_out_shows FROM show_day "
+                        "WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ? AND recognized_at IS NULL ORDER BY day,format;");
                     q.i(r.run_id).i(r.market_id).i(t.today).i(t.today + kBookingWindowDays * kDay);
                     while (q.next())
                     {
-                        rows.push_back(Row{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5), q.col_i(6), q.col_i(7),
-                                           q.col_i(8)});
+                        rows.push_back(Row{q.col_i(0), format_index(q.col_t(1)), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5), q.col_i(6), q.col_i(7),
+                                           q.col_i(8), q.col_i(9), 0});
                     }
                     if (!q.ok()) return q.fail_into(e);
                 }
-                std::int64_t day_sold = 0, day_cancelled = 0, day_gross = 0, day_refunded = 0;
-                for (Row& row : rows)
+                FormatAmounts day_sold{}, day_cancelled{}, day_gross{}, day_refunded{};
+                for (std::size_t i = 0; i < rows.size();)
                 {
-                    const std::int64_t ahead = (row.day - t.today) / kDay;
-                    const std::int64_t demand = demand_for(r, m, row.day, sums[std::make_pair(r.market_id, row.day)]);
-                    if (ahead == 1 && row.sold > 0)
-                    {
-                        const std::int64_t c = row.sold * kCancelBp / 10000;
-                        row.sold -= c;
-                        row.cancelled += c;
-                        row.gross -= c * row.price;
-                        row.refunded += c * row.price;
-                        day_cancelled += c;
-                        day_refunded += c * row.price;
-                    }
+                    std::size_t j = i;
+                    while (j < rows.size() && rows[j].day == rows[i].day) ++j;
+                    const std::int64_t ahead = (rows[i].day - t.today) / kDay;
+                    const std::int64_t demand = demand_for(r, m, rows[i].day, sums[std::make_pair(r.market_id, rows[i].day)]);
                     std::int64_t target = 0;
                     if (!mul_div(demand, kCumulativeAdvanceBp[ahead], 10000, target)) target = demand;
-                    const std::int64_t sell = clampv(target - row.sold, 0, row.capacity - row.sold);
-                    row.sold += sell;
-                    row.gross += sell * row.price;
-                    day_sold += sell;
-                    day_gross += sell * row.price;
-                    if (row.capacity > 0 && row.sold >= row.capacity)
+                    auto sell_up_to = [&](Row& row, std::int64_t goal) {
+                        if (ahead == 1 && row.sold > 0)
+                        {
+                            const std::int64_t c = row.sold * kCancelBp / 10000;
+                            row.sold -= c;
+                            row.cancelled += c;
+                            row.gross -= c * row.price;
+                            row.refunded += c * row.price;
+                            day_cancelled[row.format] += c;
+                            day_refunded[row.format] += c * row.price;
+                        }
+                        const std::int64_t sell = clampv(goal - row.sold, 0, row.capacity - row.sold);
+                        row.sold += sell;
+                        row.gross += sell * row.price;
+                        day_sold[row.format] += sell;
+                        day_gross[row.format] += sell * row.price;
+                    };
+                    // One audience, split by first choice: premium seats sell to those who prefer them, and
+                    // everyone they cannot seat takes a standard ticket. No ticket is counted in two formats.
+                    std::int64_t premium_sold = 0, premium_choice = 0;
+                    Row* standard = nullptr;
+                    for (std::size_t k = i; k < j; ++k)
                     {
-                        row.sold_out = row.shows;
+                        Row& row = rows[k];
+                        if (row.format >= kFormatCount) return fail(e, "Show day in an unknown format.");
+                        if (row.format == kStandardFormat)
+                        {
+                            standard = &row;
+                            continue;
+                        }
+                        std::int64_t goal = 0;
+                        if (!mul_div(demand, r.preference[row.format], 10000, row.demand) ||
+                            !mul_div(row.demand, kCumulativeAdvanceBp[ahead], 10000, goal))
+                        {
+                            return fail(e, "Premium demand overflows.");
+                        }
+                        sell_up_to(row, goal);
+                        premium_sold += row.sold;
+                        premium_choice += row.demand;
                     }
-                    else if (ahead == 0 && row.capacity > 0)
+                    if (standard != nullptr)
                     {
-                        const std::int64_t occ = row.sold * 10000 / row.capacity;
-                        row.sold_out = occ > 8500 ? std::min(row.shows, row.shows * (occ - 8500) / 1500) : 0;
+                        standard->demand = std::max<std::int64_t>(0, demand - premium_choice);
+                        sell_up_to(*standard, target - premium_sold);
                     }
-                    Sql u(t.conn,
-                        "UPDATE show_day SET sold=?,cancelled=?,gross_minor=?,refunded_minor=?,demand=?,sold_out_shows=? "
-                        "WHERE run_id=? AND market_id=? AND day=?;");
-                    u.i(row.sold).i(row.cancelled).i(row.gross).i(row.refunded).i(demand).i(row.sold_out).i(r.run_id).i(r.market_id).i(row.day);
-                    if (!u.exec(e)) return false;
+                    for (std::size_t k = i; k < j; ++k)
+                    {
+                        Row& row = rows[k];
+                        if (row.capacity > 0 && row.sold >= row.capacity)
+                        {
+                            row.sold_out = row.shows;
+                        }
+                        else if (ahead == 0 && row.capacity > 0)
+                        {
+                            const std::int64_t occ = row.sold * 10000 / row.capacity;
+                            row.sold_out = occ > 8500 ? std::min(row.shows, row.shows * (occ - 8500) / 1500) : 0;
+                        }
+                        Sql u(t.conn,
+                            "UPDATE show_day SET sold=?,cancelled=?,gross_minor=?,refunded_minor=?,demand=?,sold_out_shows=? "
+                            "WHERE run_id=? AND market_id=? AND day=? AND format=?;");
+                        u.i(row.sold).i(row.cancelled).i(row.gross).i(row.refunded).i(row.demand).i(row.sold_out).i(r.run_id).i(r.market_id).i(row.day)
+                            .t(format_rule(row.format).code);
+                        if (!u.exec(e)) return false;
+                    }
+                    i = j;
                 }
-                if (day_sold == 0 && day_cancelled == 0) continue;
-                Sql bd(t.conn,
-                    "INSERT INTO booking_day(run_id,market_id,day,sold,cancelled,gross_minor,refunded_minor) VALUES(?,?,?,?,?,?,?) "
-                    "ON CONFLICT(run_id,market_id,day) DO UPDATE SET sold=sold+excluded.sold,cancelled=cancelled+excluded.cancelled,"
-                    "gross_minor=gross_minor+excluded.gross_minor,refunded_minor=refunded_minor+excluded.refunded_minor;");
-                bd.i(r.run_id).i(r.market_id).i(t.today).i(day_sold).i(day_cancelled).i(day_gross).i(day_refunded);
-                if (!bd.exec(e)) return false;
                 const bool live = t.today >= r.booking_opens_at && t.today <= r.release_at + kLiveWindowDaysAfter * kDay;
-                if (!live) continue;
                 const std::vector<std::int64_t> weights(std::begin(kHourBp), std::end(kHourBp));
-                const std::vector<std::int64_t> hs = apportion(day_sold, weights);
-                const std::vector<std::int64_t> hc = apportion(day_cancelled, weights);
-                const std::vector<std::int64_t> hg = apportion(day_gross, weights);
-                const std::vector<std::int64_t> hr = apportion(day_refunded, weights);
-                for (std::size_t h = 0; h < 24U; ++h)
+                for (std::size_t x = 0; x < kFormatCount; ++x)
                 {
-                    if (hs[h] == 0 && hc[h] == 0) continue;
-                    Sql bh(t.conn,
-                        "INSERT INTO booking_hour(run_id,market_id,hour_at,sold,cancelled,gross_minor,refunded_minor) VALUES(?,?,?,?,?,?,?) "
-                        "ON CONFLICT(run_id,market_id,hour_at) DO UPDATE SET sold=sold+excluded.sold,cancelled=cancelled+excluded.cancelled,"
+                    if (day_sold[x] == 0 && day_cancelled[x] == 0) continue;
+                    const char* code = format_rule(x).code;
+                    Sql bd(t.conn,
+                        "INSERT INTO booking_day(run_id,market_id,day,format,sold,cancelled,gross_minor,refunded_minor) VALUES(?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT(run_id,market_id,day,format) DO UPDATE SET sold=sold+excluded.sold,cancelled=cancelled+excluded.cancelled,"
                         "gross_minor=gross_minor+excluded.gross_minor,refunded_minor=refunded_minor+excluded.refunded_minor;");
-                    bh.i(r.run_id).i(r.market_id).i(t.today + static_cast<std::int64_t>(h) * 60).i(hs[h]).i(hc[h]).i(hg[h]).i(hr[h]);
-                    if (!bh.exec(e)) return false;
+                    bd.i(r.run_id).i(r.market_id).i(t.today).t(code).i(day_sold[x]).i(day_cancelled[x]).i(day_gross[x]).i(day_refunded[x]);
+                    if (!bd.exec(e)) return false;
+                    if (!live) continue;
+                    const std::vector<std::int64_t> hs = apportion(day_sold[x], weights);
+                    const std::vector<std::int64_t> hc = apportion(day_cancelled[x], weights);
+                    const std::vector<std::int64_t> hg = apportion(day_gross[x], weights);
+                    const std::vector<std::int64_t> hr = apportion(day_refunded[x], weights);
+                    for (std::size_t h = 0; h < 24U; ++h)
+                    {
+                        if (hs[h] == 0 && hc[h] == 0) continue;
+                        Sql bh(t.conn,
+                            "INSERT INTO booking_hour(run_id,market_id,hour_at,format,sold,cancelled,gross_minor,refunded_minor) VALUES(?,?,?,?,?,?,?,?) "
+                            "ON CONFLICT(run_id,market_id,hour_at,format) DO UPDATE SET sold=sold+excluded.sold,cancelled=cancelled+excluded.cancelled,"
+                            "gross_minor=gross_minor+excluded.gross_minor,refunded_minor=refunded_minor+excluded.refunded_minor;");
+                        bh.i(r.run_id).i(r.market_id).i(t.today + static_cast<std::int64_t>(h) * 60).t(code).i(hs[h]).i(hc[h]).i(hg[h]).i(hr[h]);
+                        if (!bh.exec(e)) return false;
+                    }
                 }
             }
             return true;
@@ -1619,13 +1869,28 @@ namespace greenlight::application::career
     bool handle_release_daily(EventContext& ectx, std::string* error_message)
     {
         SqliteConnection& conn = ectx.conn();
-        Tick t{ectx, conn, cal::start_of_day(ectx.event().due_minute), {}, {}, {}};
+        Tick t{ectx, conn, cal::start_of_day(ectx.event().due_minute), {}, {}, {}, {}, {}, {}};
         if (!load_markets(conn, t.markets, error_message)) return false;
         if (!load_circuits(conn, t.circuits, error_message)) return false;
         if (!load_active_run_markets(conn, t.rms, error_message)) return false;
         for (const RunMarket& r : t.rms)
         {
             if (t.markets.count(r.market_id) == 0U) return fail(error_message, "Release market without exhibition parameters.");
+        }
+        {
+            std::map<std::int64_t, FormatAmounts> masters;
+            if (!load_market_formats(conn, t.market_formats, error_message) || !load_circuit_formats(conn, t.today, t.networks, error_message) ||
+                !load_run_masters(conn, masters, error_message))
+            {
+                return false;
+            }
+            for (RunMarket& r : t.rms)
+            {
+                const auto it = masters.find(r.run_id);
+                if (it == masters.end()) continue;
+                r.masters = it->second;
+                r.preference = premium_preferences(r.genre, r.masters, t.market_formats[r.market_id]);
+            }
         }
 
         if (!recognise(t, error_message)) return false;

@@ -329,7 +329,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 6, "migration 006 is the latest");
+            CHECK(pc::latest_career_schema_version() == 8, "migration 008 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -371,7 +371,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 6, "upgraded to schema 6");
+        CHECK(scalar(c, "PRAGMA user_version;") == 8, "upgraded to schema 8");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");
@@ -1101,8 +1101,12 @@ namespace
         const ac::CommandResult too_long = studio(svc, ac::StudioAction::Greenlight, project_args(a));
         CHECK(!too_long.ok && too_long.error_code == "schedule_conflict", "wait beyond the limit rejected (" + too_long.error_code + ")");
         CHECK(stage_of(c, a) == "development", "A still in development");
-        CHECK(c.execute(("UPDATE resource_reservation SET ends_at=" + n(x_busy_until) + " WHERE person_id=" + n(x) + " AND project_id=" + n(b) + ";").c_str()),
-              "fixture restored");
+        // X stays busy on B past A's pre-production (so the wait is real) but well within the limit.
+        const std::int64_t prep_days = scalar(c, "SELECT preproduction_days FROM project_plan WHERE project_id=" + n(a) + ";");
+        const std::int64_t x_free = std::max(x_busy_until, now + (prep_days + 20) * kDay);
+        CHECK(x_free <= now + 90 * kDay, "fixture: X's booking fits the wait limit");
+        CHECK(c.execute(("UPDATE resource_reservation SET ends_at=" + n(x_free) + " WHERE person_id=" + n(x) + " AND project_id=" + n(b) + ";").c_str()),
+              "fixture: X busy on B past A's pre-production");
 
         // Within the limit: greenlit now, production starts once the whole team is free.
         const ac::CommandResult ga = studio(svc, ac::StudioAction::Greenlight, project_args(a));
@@ -1112,7 +1116,7 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM resource_reservation r JOIN resource_reservation s ON s.person_id=r.person_id AND s.id<r.id "
                         "WHERE r.state='active' AND s.state='active' AND r.exclusive=1 AND s.exclusive=1 AND r.starts_at<s.ends_at AND s.starts_at<r.ends_at;") == 0,
               "no overlapping exclusive bookings");
-        CHECK(scalar(c, "SELECT starts_at FROM resource_reservation WHERE person_id=" + n(x) + " AND project_id=" + n(a) + ";") >= x_busy_until,
+        CHECK(scalar(c, "SELECT starts_at FROM resource_reservation WHERE person_id=" + n(x) + " AND project_id=" + n(a) + ";") >= x_free,
               "X joins A after finishing B");
         CHECK(scalar(c, "SELECT planned_end FROM production_task WHERE project_id=" + n(a) + " AND kind='preproduction';") ==
                   start + scalar(c, "SELECT preproduction_days FROM project_plan WHERE project_id=" + n(a) + ";") * kDay,

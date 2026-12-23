@@ -2,6 +2,8 @@
 #define GREENLIGHT_APPLICATION_CAREER_CAREER_RUNTIME_H
 
 #include "career_service.h"
+#include "awards.h"
+#include "premium_formats.h"
 #include "release_operations.h"
 
 #include <atomic>
@@ -98,6 +100,10 @@ namespace greenlight::application::career
         /** Whether a distributor would take the player's film in a market, from public forecasts (read connection). */
         bool distribution_quote_for_player(std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,
                                            DistributionQuote& out, std::string& error);
+        /** What the player may enter in an award or festival edition, priced for the player (read connection). */
+        bool award_entry_options_for_player(std::int64_t award_event_id, AwardEntryOptions& out, std::string& error);
+        /** Premium cameras and masters the player could order for its own project, priced and dated (read connection). */
+        bool format_options_for_player(std::int64_t project_id, FormatOptions& out, std::string& error);
         const std::filesystem::path& careers_root() const noexcept { return root_; }
 
         /** Test seam: runs `fn` on the worker with exclusive access to the service. */

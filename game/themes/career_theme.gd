@@ -95,6 +95,20 @@ static func muted(text: String, size: int = 13) -> Label:
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	return l
 
+## Call once after building a dialog. A wrapping label asks for an enormous
+## height until it has a width, and a window that grew to hold it never shrinks
+## back, which leaves the dialog's own buttons below the edge of the screen.
+static func settle_dialog(d: Window) -> void:
+	for l in d.find_children("*", "Label", true, false):
+		if l.autowrap_mode != TextServer.AUTOWRAP_OFF and l.custom_minimum_size.x <= 0.0 and l.get_parent() is VBoxContainer:
+			var width := maxf(120.0, float(d.min_size.x) - 48.0)
+			l.custom_minimum_size.x = width
+			l.size = Vector2(width, 0.0)
+			# Hidden labels keep the height they measured at zero width; new text makes them measure again.
+			var text: String = l.text
+			l.text = ""
+			l.text = text
+
 static func panel(bg: Color = BG_PANEL) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.add_theme_stylebox_override("panel", make_box(bg, BG_ACCENT, 1, 6, 14, 12))

@@ -1,7 +1,8 @@
 extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-012, GD-T3-001 ..
-# GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008): drives the real
+# GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
+# GD-T6-013): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Exit code = number of failed checks.
@@ -208,6 +209,8 @@ func _run_all() -> void:
 	await _run_t3(uuid)
 	await _run_t4(uuid)
 	await _run_t5(uuid)
+	await _run_t6(uuid)
+	UiSettings.forget_career(uuid)
 
 	_remove_tree(smoke_abs)
 	_remove_tree(ProjectSettings.globalize_path(EXPORT_PATH.get_base_dir()))
@@ -370,6 +373,7 @@ func _run_t4(uuid: String) -> void:
 				"amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
 			if bool(o.get("ok", false)):
 				break
+	await _premium_cameras(project)
 	var greenlit := false
 	var stage := ""
 	var notes := ""
@@ -404,6 +408,10 @@ func _run_t4(uuid: String) -> void:
 	hq.show_page_named("Productions")
 	await _frames(3)
 	var prod = hq._productions
+	var tight: Array = await _tight_dialogs(hq, project)
+	_check("GD-T6-013", "every Productions dialog opens inside the window with its buttons in reach, at 100% and 130%", tight.is_empty(), str(tight))
+	await _premium_masters(hq, project)
+	prod = hq._productions
 	prod._open_release(_project_row(project))
 	await _frames(3)
 	await _shot("40_plan_release")
@@ -510,6 +518,8 @@ func _run_t4(uuid: String) -> void:
 	_check("GD-T4-006", "weekly chart lists the film; no hidden quality or rival receipts in read models",
 		chart_found and leaks == "" and not rival_private, "chart=%s leak=%s rival_private=%s" % [chart_found, leaks, rival_private])
 
+	await _premium_box_office(hq, run_id)
+
 	# Save and reopen mid-run: the daily box office tick resumes.
 	var at := int(client.summary().get("current_minute", 0))
 	await _wait(client.close_career(_cb))
@@ -521,6 +531,231 @@ func _run_t4(uuid: String) -> void:
 		bool(r.get("ok", false)) and bool(resumed.get("ok", false)) and last_day >= at, "last_day=%d at=%d %s" % [last_day, at, str(resumed)])
 	await _wait(client.close_career(_cb))
 
+
+
+# ------------------------------------------------- T6.1 premium formats
+
+func _format_options(project: int) -> Array:
+	return client.native.get_format_options(project).get("formats", [])
+
+
+func _format_option(project: int, code: String) -> Dictionary:
+	for f in _format_options(project):
+		if String(f.get("code", "")) == code:
+			return f
+	return {}
+
+
+# The cheapest format the film may use now that has screens at home.
+func _pick_format(project: int, allowed_key: String, price_key: String) -> Dictionary:
+	var best := {}
+	for f in _format_options(project):
+		if bool(f.get(allowed_key, false)) and int(f.get("home_screens", 0)) > 0 and (best.is_empty() or int(f.get(price_key, 0)) < int(best.get(price_key, 0))):
+			best = f
+	return best
+
+
+# Cameras are rented in development, at the quoted price, once.
+func _premium_cameras(project: int) -> void:
+	var formats := _format_options(project)
+	var codes: Array = []
+	for f in formats:
+		codes.append(String(f.get("code", "")))
+	var pick := _pick_format(project, "can_capture", "capture_minor")
+	var code := String(pick.get("code", ""))
+	var before := int(client.summary().get("cash_minor", 0))
+	var r := await _wait(client.studio_command("order_capture", {"project_id": project, "format": code}, _cb))
+	var paid := before - int(client.summary().get("cash_minor", 0))
+	var again := await _wait(client.studio_command("order_capture", {"project_id": project, "format": code}, _cb))
+	var early := await _wait(client.studio_command("order_mastering", {"project_id": project, "format": code}, _cb))
+	var rival: Array = client.query({"kind": "industry_projects", "limit": 1}).get("rows", [])
+	var rival_options: Dictionary = client.native.get_format_options(int(rival[0].get("id", 0)) if not rival.is_empty() else 0)
+	_check("GD-T6-009", "premium cameras are rented before the shoot at the quoted price; masters wait for the finished film; rivals' options stay private",
+		codes == ["3d", "large", "premium_av", "motion", "panoramic", "film70"] and bool(r.get("ok", false)) and paid == int(pick.get("capture_minor", -1))
+		and not bool(again.get("ok", true)) and not bool(early.get("ok", true)) and String(_format_option(project, code).get("method", "")) == "native"
+		and not rival.is_empty() and not bool(rival_options.get("ok", true)) and (rival_options.get("formats", []) as Array).is_empty(),
+		"codes=%s pick=%s paid=%d order=%s rival=%s" % [str(codes), str(pick), paid, str(r), str(rival_options)])
+
+
+# A dialog whose buttons are below the edge of the window cannot be confirmed.
+func _dialog_fits(d: Window) -> bool:
+	var view: Vector2 = get_tree().root.get_visible_rect().size
+	return d.visible and d.position.x >= 0 and d.position.y >= 0 and d.position.x + d.size.x <= view.x + 0.5 and d.position.y + d.size.y <= view.y + 0.5
+
+
+# Opens every Productions dialog for the first time, as the player would, and names those that do not fit.
+func _tight_dialogs(hq, project: int) -> Array:
+	var tight: Array = []
+	var role: Dictionary = client.query({"kind": "project_roles", "entity_id": project, "limit": 1}).get("rows", [{}])[0]
+	var row := _project_row(project)
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Productions")
+		await _frames(3)
+		var prod = hq._productions
+		var openers := {
+			"New Project": [prod._new_dialog, func() -> void: prod._open_new_project()],
+			"Casting": [prod._cast_dialog, func() -> void: prod._open_cast(role, "Smoke Reel")],
+			"Pitches": [prod._pitch_dialog, func() -> void: prod._open_pitches()],
+			"Campaign": [prod._campaign_dialog, func() -> void: prod._open_campaign(row)],
+			"Plan Release": [prod._release_dialog, func() -> void: prod._open_release(row)],
+			"Order Master": [prod._format_dialog, func() -> void: prod.open_format_order(row, _format_option(project, "3d"), false)],
+		}
+		for name in openers:
+			var d: AcceptDialog = openers[name][0]
+			openers[name][1].call()
+			await _frames(3)
+			if not _dialog_fits(d):
+				tight.append("%s at %d%%: %s from %s in %s" % [name, int(scale * 100.0), str(d.size), str(d.position), str(get_tree().root.get_visible_rect().size)])
+			d.hide()
+	UiSettings.apply_scale(get_tree(), 1.0)
+	hq.show_page_named("Productions")
+	await _frames(3)
+	return tight
+
+
+# One master is ordered through the Productions dialog, a second by command; both arrive.
+func _premium_masters(hq, project: int) -> void:
+	var prod = hq._productions
+	var first := _pick_format(project, "can_order", "total_minor")
+	var code := String(first.get("code", ""))
+	var before := int(client.summary().get("cash_minor", 0))
+	prod._detail.get_parent().scroll_vertical = 380
+	await _shot("44_premium_formats")
+	prod.open_format_order(_project_row(project), first, false)
+	await _frames(3)
+	await _shot("45_format_order")
+	var dialogs_fit := _dialog_fits(prod._format_dialog)
+	var shown: String = prod._format_text.text
+	var honest: bool = shown.find(prod.money(int(first.get("total_minor", 0)))) >= 0 and shown.find(String(first.get("ready_at_date", "")).substr(0, 10)) >= 0
+	prod._format_dialog.get_ok_button().pressed.emit()
+	for _i in 600:
+		if String(_format_option(project, code).get("job_state", "")) != "":
+			break
+		await get_tree().process_frame
+	await _frames(3)
+	var paid := before - int(client.summary().get("cash_minor", 0))
+	var codes: Array = [code]
+	var second := _pick_format(project, "can_order", "total_minor")
+	if not second.is_empty():
+		var r := await _wait(client.studio_command("order_mastering", {"project_id": project, "format": String(second.get("code", ""))}, _cb))
+		if bool(r.get("ok", false)):
+			codes.append(String(second.get("code", "")))
+	hq.show_page_named("Productions")
+	await _frames(3)
+	hq._productions._open_release(_project_row(project))
+	await _frames(2)
+	var pending_note: String = hq._productions._release_formats.text
+	dialogs_fit = dialogs_fit and _dialog_fits(hq._productions._release_dialog)
+	hq._productions._release_dialog.hide()
+	var approved := 0
+	for _i in 9:
+		approved = 0
+		for c in codes:
+			if String(_format_option(project, c).get("job_state", "")) == "approved":
+				approved += 1
+		if approved == codes.size():
+			break
+		await _advance_days(10)
+	var mail := 0
+	var linked := 0
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	for m in client.query({"kind": "inbox", "limit": 100}).get("rows", []):
+		if String(m.get("kind", "")) != "format.approved":
+			continue
+		mail += 1
+		if await _mail_offers(hq, m, "Open Project"):
+			linked += 1
+	hq.open_project(project)
+	await _frames(3)
+	hq._productions._detail.get_parent().scroll_vertical = 380
+	await _shot("46_masters_approved")
+	_check("GD-T6-010", "the order and release dialogs fit the window; the order costs and takes what it shows; approved masters arrive by mail with a link to the film",
+		code != "" and honest and paid == int(first.get("total_minor", -1)) and codes.size() == 2 and approved == 2 and mail == 2 and linked == 2
+		and pending_note.find("Being made") >= 0 and dialogs_fit,
+		"honest=%s paid=%d codes=%s approved=%d mail=%d linked=%d dialogs_fit=%s note=%s first=%s" % [honest, paid, str(codes), approved, mail, linked,
+			dialogs_fit, pending_note, str(first)])
+
+
+# Opens a mail as the player does: the action button must be there and the mail must become read.
+func _mail_offers(hq, mail: Dictionary, button: String) -> bool:
+	hq._show_mail(mail)
+	var found := false
+	for b in hq._inbox_actions.get_children():
+		if b is Button and not b.is_queued_for_deletion() and b.text == button:
+			found = true
+	for _i in 300:
+		await get_tree().process_frame
+		var unread := false
+		for u in client.query({"kind": "inbox", "role": "unread", "limit": 200}).get("rows", []):
+			unread = unread or int(u.get("id", 0)) == int(mail.get("id", 0))
+		if not unread:
+			return found
+	return false
+
+
+# Premium and standard receipts add up to the film's box office, and the screens show them.
+func _premium_box_office(hq, run_id: int) -> void:
+	var split: Array = client.query({"kind": "box_office_formats", "entity_id": run_id, "limit": 100}).get("rows", [])
+	var gross := {}
+	var premium := 0
+	var premium_market := 0
+	for row in split:
+		var market := int(row.get("market_id", 0))
+		gross[market] = int(gross.get(market, 0)) + int(row.get("gross_minor", 0))
+		if String(row.get("code", "")) != "2d" and int(row.get("gross_minor", 0)) > 0:
+			premium += int(row.get("gross_minor", 0))
+			premium_market = market
+	var sums_ok := not gross.is_empty()
+	for m in client.query({"kind": "release_markets", "entity_id": run_id, "limit": 50}).get("rows", []):
+		if int(m.get("gross_total_minor", 0)) != int(gross.get(int(m.get("market_id", 0)), 0)):
+			sums_ok = false
+	var leak := ""
+	for kind in ["formats", "format_networks", "box_office_formats", "movie_versions", "mastering_jobs"]:
+		var l := _leaks(client.query({"kind": kind, "limit": 200}))
+		if l != "":
+			leak = l
+	var movie := int(client.query({"kind": "releases", "role": "mine", "limit": 1}).get("rows", [{}])[0].get("movie_id", 0))
+	var versions := int(client.query({"kind": "movie_versions", "entity_id": movie, "limit": 10}).get("total", 0))
+	hq.open_release(run_id)
+	await _frames(3)
+	var bo = hq.box_office()
+	var split_text: String = bo._format_split()
+	var errors: PackedStringArray = []
+	for t in bo.tables():
+		if t._error.visible:
+			errors.append(t._error.text)
+	bo._run_detail.get_parent().scroll_vertical = 640
+	for i in range(bo._run_detail.get_child_count()):
+		if bo._run_detail.get_child(i) is TabContainer:
+			bo._run_detail.get_child(i).current_tab = 1
+	await _shot("47_run_formats")
+	_check("GD-T6-011", "premium and standard receipts add up to the film's box office; no hidden figures",
+		sums_ok and premium > 0 and split_text.begins_with("Audience by format: Standard 2D") and versions == 3 and leak == "" and errors.is_empty(),
+		"sums=%s premium=%d split='%s' versions=%d leak=%s errors=%s" % [sums_ok, premium, split_text, versions, leak, ", ".join(errors)])
+
+	hq.open_premium_formats()
+	bo = hq.box_office()
+	bo.select_market(premium_market)
+	await _frames(3)
+	await _shot("48_premium_formats")
+	var networks: int = bo._networks_table.rows().size()
+	var in_premium: int = bo._premium_table.rows().size()
+	var tree := get_tree()
+	UiSettings.apply_scale(tree, 1.3)
+	await _frames(4)
+	var fits: bool = hq.layout_fits()
+	var need: Vector2 = hq.layout_need()
+	await _shot("49_premium_formats_large_interface")
+	hq.show_page_named("Productions")
+	await _frames(4)
+	var prod_fits: bool = hq.layout_fits()
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T6-012", "the Premium Formats tab lists six networks and the films in them; it and Productions fit at 130%",
+		networks == 6 and in_premium > 0 and fits and prod_fits and hq.EVENT_LABELS.has("format.mastering_due") and hq.ROLE_LABELS.has("technology"),
+		"networks=%d films=%d fits=%s need=%s productions=%s" % [networks, in_premium, fits, str(need), prod_fits])
 
 
 # T5: the loop closes. The run ends, the result goes on the public record,
@@ -690,6 +925,304 @@ func _run_t5(uuid: String) -> void:
 	_check("GD-T5-008", "the interface size setting scales every screen; navigation and Home scroll to fit",
 		scale_ok and is_equal_approx(tree.root.content_scale_factor, 1.0) and UiSettings.size_index(1.15) == 2 and UiSettings.size_index(5.0) == 3,
 		"base=%s scaled=%s tight=%s" % [str(base_size), str(scaled_size), str(tight)])
+	app.show_main_menu()
+	await _frames(2)
+	await _wait(client.close_career(_cb))
+
+
+# T6.4: national awards decided on the calendar, a ceremony that only replays
+# stored results, and awards on profiles.
+const AWARD_PRIVATE := ["jury", "final_score", "quality", "overall_score"]
+
+
+func _award_leak(page: Dictionary) -> String:
+	for row in page.get("rows", []):
+		for k in row.keys():
+			for f in AWARD_PRIVATE + HIDDEN:
+				if String(k).find(f) >= 0:
+					return String(k)
+	return ""
+
+
+func _profile_rows(prof, kind: String) -> Array:
+	for t in prof.tables():
+		if String(t.base_request.get("kind", "")) == kind:
+			return t.rows()
+	return []
+
+
+func _winner_ids(award_event_id: int) -> Array:
+	var ids: Array = []
+	for row in client.query({"kind": "award_nominations", "entity_id": award_event_id, "limit": 200}).get("rows", []):
+		if int(row.get("is_winner", 0)) == 1:
+			ids.append(int(row.get("id", 0)))
+	ids.sort()
+	return ids
+
+
+func _run_t6(uuid: String) -> void:
+	var r := await _wait(client.open_career(uuid, _cb))
+	if not bool(r.get("ok", false)):
+		_check("GD-T6-001", "career reopened for T6 checks", false, str(r))
+		return
+	app.show_hq()
+	await _frames(2)
+	var hq = app.current_screen()
+	var markets := int(client.summary().get("markets", 0))
+	var editions: Dictionary = client.query({"kind": "award_editions", "limit": 100})
+	var open_bodies := {}
+	for e in editions.get("rows", []):
+		if String(e.get("status", "")) == "open":
+			open_bodies[int(e.get("body_id", 0))] = true
+	hq.show_page_named("Awards")
+	await _frames(3)
+	var page = hq.awards()
+	var listed: int = page.tables()[0].rows().size() if page != null and not page.tables().is_empty() else 0
+	var bodies := {}
+	for e in editions.get("rows", []):
+		bodies[int(e.get("body_id", 0))] = String(e.get("scope", ""))
+	var scopes := {"national": 0, "international": 0, "festival": 0}
+	for sc in bodies.values():
+		scopes[sc] = int(scopes.get(sc, 0)) + 1
+	_check("GD-T6-001", "national awards in every market, the international awards and three festivals take entries; no jury scores",
+		page != null and open_bodies.size() == bodies.size() and int(scopes["national"]) == markets and int(scopes["international"]) == 1
+		and int(scopes["festival"]) == mini(3, markets) and listed > 0 and _award_leak(editions) == "",
+		"open bodies=%d scopes=%s listed=%d leak=%s" % [open_bodies.size(), str(scopes), listed, _award_leak(editions)])
+
+	# Enter a film through the Awards page (the studio command path): fee and optional campaign paid from cash.
+	var entry_eid := 0
+	var entry_movie := 0
+	var entry_opts: Dictionary = {}
+	for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 20}).get("rows", []):
+		var o: Dictionary = client.native.get_award_entry_options(int(e.get("id", 0)))
+		for f in o.get("films", []):
+			if entry_movie == 0 and bool(o.get("open", false)) and not bool(f.get("entered", false)) and String(f.get("blocked", "")) == "":
+				entry_eid = int(e.get("id", 0))
+				entry_movie = int(f.get("movie_id", 0))
+				entry_opts = o
+	var entered_ok := false
+	var paid := 0
+	var expected_paid := 0
+	var entry_detail := "no open edition with a qualifying film"
+	if entry_eid > 0:
+		hq.open_awards(entry_eid)
+		await _frames(4)
+		page = hq.awards()
+		var offered: bool = page.entry_movie_ids().has(entry_movie)
+		await _shot("59_awards_entries")
+		var scale := 1
+		for _i in int(client.summary().get("minor_scale", 2)):
+			scale *= 10
+		var campaign_whole := int(entry_opts.get("campaign_half_minor", 0)) / scale if bool(entry_opts.get("campaigns_allowed", false)) else 0
+		var cash_before := int(client.summary().get("available_minor", 0))
+		var pressed: bool = page.press_enter(entry_movie, campaign_whole)
+		var t_entry := Time.get_ticks_msec()
+		var listed_entries := 0
+		while Time.get_ticks_msec() - t_entry < 15000:
+			await get_tree().process_frame
+			listed_entries = int(client.query({"kind": "award_entries", "entity_id": entry_eid, "limit": 5}).get("total", 0))
+			if listed_entries > 0:
+				break
+		await _frames(4)
+		paid = cash_before - int(client.summary().get("available_minor", 0))
+		expected_paid = int(entry_opts.get("fee_minor", 0)) + campaign_whole * scale
+		var again: Dictionary = client.native.get_award_entry_options(entry_eid)
+		var now_entered := false
+		for f in again.get("films", []):
+			if int(f.get("movie_id", 0)) == entry_movie and bool(f.get("entered", false)):
+				now_entered = true
+		entered_ok = offered and pressed and listed_entries == 1 and now_entered
+		entry_detail = "edition=%d movie=%d offered=%s pressed=%s entries=%d entered=%s paid=%d expected=%d" % [entry_eid, entry_movie, offered, pressed,
+			listed_entries, now_entered, paid, expected_paid]
+	_check("GD-T6-007", "the player enters a film from the Awards page; the fee and campaign are paid",
+		entered_ok and paid == expected_paid, entry_detail)
+
+	# Advance to the next award date until a ceremony has been held.
+	var held := {}
+	var fest_held := {}
+	for _i in 40:
+		held = {}
+		fest_held = {}
+		for d in client.query({"kind": "award_editions", "role": "complete", "limit": 50}).get("rows", []):
+			if String(d.get("scope", "")) == "national" and held.is_empty():
+				held = d
+			if String(d.get("scope", "")) == "festival" and fest_held.is_empty():
+				fest_held = d
+		if not held.is_empty() and not fest_held.is_empty():
+			break
+		var now := int(client.summary().get("current_minute", 0))
+		var next := -1
+		for e in client.query({"kind": "award_editions", "limit": 100}).get("rows", []):
+			var st := String(e.get("status", ""))
+			var at := int(e.get("ceremony_at", 0)) if st == "nominated" else (int(e.get("nominations_at", 0)) if st == "open" else -1)
+			if at > now and (next < 0 or at < next):
+				next = at
+		if next < 0:
+			break
+		r = await _wait(client.advance_to(next + 60, false, _cb), 240.0)
+		if not bool(r.get("ok", false)):
+			break
+	var eid := int(held.get("id", 0))
+	var noms: Dictionary = client.query({"kind": "award_nominations", "entity_id": eid, "limit": 200})
+	var per_cat := {}
+	for n in noms.get("rows", []):
+		per_cat[int(n.get("category_id", 0))] = int(per_cat.get(int(n.get("category_id", 0)), 0)) + 1
+	var cats_ok := per_cat.size() == 5
+	for c in per_cat.values():
+		cats_ok = cats_ok and c >= 1 and c <= 5
+	var winners := _winner_ids(eid)
+	_check("GD-T6-002", "nominations and a ceremony on the calendar: five categories, one stored winner each",
+		eid > 0 and cats_ok and winners.size() == 5 and int(noms.get("total", 0)) == int(held.get("nominations", -1)) and _award_leak(noms) == "",
+		"edition=%s cats=%s winners=%d leak=%s %s" % [str(held.get("body_name", "")), str(per_cat), winners.size(), _award_leak(noms), str(r)])
+	if eid <= 0:
+		await _wait(client.close_career(_cb))
+		return
+
+	app.show_hq()
+	await _frames(2)
+	hq = app.current_screen()
+	hq.open_awards(eid)
+	await _frames(4)
+	page = hq.awards()
+	var hidden_first: bool = not page.results_visible()
+	var shown_rows: int = page.nominee_rows().size()
+	await _shot("60_awards_edition")
+	_check("GD-T6-003", "the Awards page shows the edition's nominees and keeps results hidden until watched",
+		int(page.selected_edition().get("id", 0)) == eid and shown_rows == int(noms.get("total", 0)) and hidden_first,
+		"selected=%s rows=%d hidden=%s" % [str(page.selected_edition().get("id")), shown_rows, hidden_first])
+
+	# Watch the ceremony; skip through one category; then replay and skip to the results.
+	var cer = hq.ceremony()
+	var started: bool = hq.watch_ceremony(eid, 10.0)
+	await _frames(20)
+	await _shot("61_ceremony_nominees")
+	cer.next_category()
+	var t0 := Time.get_ticks_msec()
+	while cer.is_playing() and not cer.is_showing_results() and Time.get_ticks_msec() - t0 < 60000:
+		await get_tree().process_frame
+	await _shot("62_ceremony_results")
+	var first_watch: Array = cer.revealed_winners.duplicate()
+	first_watch.sort()
+	cer.play(eid, 40.0)
+	await _frames(3)
+	cer.show_results()
+	var replay: Array = cer.revealed_winners.duplicate()
+	replay.sort()
+	cer.close()
+	await _frames(3)
+	var after := _winner_ids(eid)
+	page = hq.awards()
+	_check("GD-T6-004", "the ceremony reveals the stored winners; Next, Skip and Watch again never reroll them",
+		started and first_watch == winners and replay == winners and after == winners and not cer.visible and page != null and page.results_visible(),
+		"started=%s watched=%s replay=%s stored=%s" % [started, str(first_watch), str(replay), str(winners)])
+
+	# Awards on profiles.
+	var best_film := 0
+	var winner_person := 0
+	for n in client.query({"kind": "award_nominations", "entity_id": eid, "limit": 200}).get("rows", []):
+		if int(n.get("is_winner", 0)) == 1:
+			if String(n.get("category_code", "")) == "best_film":
+				best_film = int(n.get("movie_id", 0))
+			elif winner_person == 0 and n.get("person_id") != null:
+				winner_person = int(n.get("person_id", 0))
+	hq.show_movie(best_film)
+	await _frames(4)
+	var prof = hq.profile()
+	var movie_awards: Array = _profile_rows(prof, "movie_awards")
+	var film_won := false
+	for a in movie_awards:
+		if String(a.get("category_code", "")) == "best_film" and int(a.get("is_winner", 0)) == 1:
+			film_won = true
+	await _shot("63_movie_profile_awards")
+	prof.show_person(winner_person)
+	await _frames(4)
+	var person_awards: Array = _profile_rows(prof, "person_awards")
+	var person_won := false
+	for a in person_awards:
+		if int(a.get("is_winner", 0)) == 1 and int(a.get("award_event_id", 0)) == eid:
+			person_won = true
+	var leak := _award_leak(client.query({"kind": "movie_awards", "entity_id": best_film, "limit": 50})) + \
+		_award_leak(client.query({"kind": "person_awards", "entity_id": winner_person, "limit": 50}))
+	prof.hide()
+	_check("GD-T6-005", "film and talent profiles list nominations and wins, public facts only",
+		film_won and person_won and leak == "", "film=%s person=%s leak=%s" % [film_won, person_won, leak])
+
+	# Mail links to the Awards page without spoiling winners; the layout fits at 130%.
+	var mail: Array = client.query({"kind": "inbox", "limit": 200}).get("rows", [])
+	var award_mail := 0
+	var linked := 0
+	var spoiled := false
+	for m in mail:
+		var kind := String(m.get("kind", ""))
+		if kind == "award_nominations" or kind == "award_ceremony":
+			award_mail += 1
+			if hq.current_page_name() != "Inbox":
+				hq.show_page_named("Inbox")
+				await _frames(2)
+			if await _mail_offers(hq, m, "Open Awards"):
+				linked += 1
+			if kind == "award_ceremony" and String(m.get("body", "")).find("Best ") >= 0:
+				spoiled = true
+	var tree := get_tree()
+	UiSettings.apply_scale(tree, 1.3)
+	hq.open_awards(eid)
+	await _frames(4)
+	var fits: bool = hq.layout_fits()
+	hq.watch_ceremony(eid, 40.0)
+	await _frames(6)
+	var stage_need: Vector2 = cer.get_combined_minimum_size()
+	var view: Vector2 = tree.root.get_visible_rect().size
+	# The show covers the whole window and its content fits inside it.
+	var stage_fits: bool = stage_need.x <= view.x + 0.5 and stage_need.y <= view.y + 0.5 and cer.size.x >= view.x - 1.0 and cer.size.y >= view.y - 1.0
+	await _shot("64_ceremony_large_interface")
+	cer.close()
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T6-006", "award mail links to the edition without naming winners; Awards and the ceremony fit at 130%",
+		award_mail > 0 and linked == award_mail and not spoiled and fits and stage_fits and hq.EVENT_LABELS.has("awards.ceremony"),
+		"mail=%d linked=%d spoiled=%s fits=%s stage=%s size=%s view=%s" % [award_mail, linked, spoiled, fits, str(stage_need), str(cer.size), str(view)])
+
+	# A festival: lineup of up to eight films, a closing night with the Jury Prize then the Grand Prize.
+	var feid := int(fest_held.get("id", 0))
+	var lineup: Dictionary = client.query({"kind": "award_nominations", "entity_id": feid, "limit": 50})
+	var fest_winners := _winner_ids(feid)
+	page = hq.awards()
+	page.select_scope("festival")
+	hq.open_awards(feid)
+	await _frames(4)
+	page = hq.awards()
+	var lineup_rows: int = page.nominee_rows().size()
+	var fest_started: bool = hq.watch_ceremony(feid, 10.0)
+	await _frames(20)
+	await _shot("65_festival_closing_night")
+	var prizes: Array = []
+	for c in cer.categories:
+		prizes.append(String(c.get("name", "")))
+	cer.show_results()
+	var fest_revealed: Array = cer.revealed_winners.duplicate()
+	fest_revealed.sort()
+	await _frames(3)
+	await _shot("66_festival_results")
+	cer.close()
+	await _frames(3)
+	page = hq.awards()
+	page.select_edition(feid)
+	await _frames(4)
+	await _shot("67_festival_page")
+	var prize_rows := 0
+	for row in page.nominee_rows():
+		if row.get("prize_name") != null and int(row.get("prize_minor", 0)) > 0:
+			prize_rows += 1
+	# The international awards span every market.
+	var intl: Array = client.query({"kind": "award_editions", "role": "international", "limit": 5}).get("rows", [])
+	var intl_ok: bool = not intl.is_empty() and String(intl[0].get("market_code", "")) == "ALL"
+	_check("GD-T6-008", "a festival lineup and closing night (Jury Prize, then Grand Prize) with prize money; the international awards span all markets",
+		feid > 0 and fest_started and int(lineup.get("total", 0)) >= 3 and int(lineup.get("total", 0)) <= 8 and lineup_rows == int(lineup.get("total", 0))
+		and prizes == ["Jury Prize", "Grand Prize"] and fest_revealed == fest_winners and fest_winners.size() == 2 and prize_rows == 2 and intl_ok
+		and _award_leak(lineup) == "",
+		"festival=%s lineup=%d shown=%d prizes=%s revealed=%s stored=%s prize_rows=%d intl=%s" % [str(fest_held.get("body_name", "")), int(lineup.get("total", 0)),
+			lineup_rows, str(prizes), str(fest_revealed), str(fest_winners), prize_rows, intl_ok])
+	page.select_scope("")
 	app.show_main_menu()
 	await _frames(2)
 	await _wait(client.close_career(_cb))

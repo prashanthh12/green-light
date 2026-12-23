@@ -61,6 +61,12 @@ var _release_date: OptionButton
 var _release_rows: VBoxContainer
 var _release_lines: Array = []  # [{market_id, check, distributors, quote}]
 var _release_project: int = 0
+var _release_formats: Label
+
+# Premium formats (T6.1): one dialog confirms both camera rentals and masters.
+var _format_dialog: ConfirmationDialog
+var _format_text: Label
+var _format_order: Dictionary = {}  # {action, args, label}
 
 
 func setup(p_hq, selected_project: int) -> void:
@@ -209,6 +215,7 @@ func _render_detail() -> void:
 		_fact(grid, "Audience", _rating(p.get("awareness")) + " aware", _rating(p.get("anticipation")) + " anticipation")
 
 	_render_actions(p)
+	_render_formats(p)
 	_render_team(p)
 	_render_history(p)
 
@@ -295,6 +302,134 @@ func _action(row: Control, label: String, action: String, p: Dictionary) -> Butt
 		_submit(action, {"project_id": pid}, label))
 	row.add_child(b)
 	return b
+
+
+# Premium formats (T6.1, provisional rules). Cameras are rented before the shoot,
+# masters ordered once the film is finished; every price, date and refusal comes
+# from the engine's own quote, so the page never promises what an order would not do.
+func _render_formats(p: Dictionary) -> void:
+	var stage := String(p.get("stage", ""))
+	if stage == "cancelled":
+		return
+	var opts: Dictionary = client.native.get_format_options(int(p.get("id", 0)))
+	if not bool(opts.get("ok", false)):
+		return
+	var formats: Array = opts.get("formats", [])
+	var before_shoot := stage == "development" or stage == "preproduction"
+	var finished := stage == "release_ready" or stage == "released"
+	var rows: Array = []
+	var shot_with: PackedStringArray = []
+	for f in formats:
+		if bool(f.get("capture_ordered", false)):
+			shot_with.append(String(f.get("name", "")))
+		if before_shoot and bool(f.get("capture_offered", false)):
+			rows.append(f)
+		elif finished:
+			rows.append(f)
+		elif stage == "catalogue" and String(f.get("job_state", "")) == "approved":
+			rows.append(f)
+	if rows.is_empty() and shot_with.is_empty() and stage == "catalogue":
+		return
+	_detail.add_child(CareerTheme.heading("Premium formats", 17, CareerTheme.ICE_PASS))
+	if before_shoot:
+		_detail.add_child(CareerTheme.muted("Shooting with a format's own cameras makes its master cheaper, faster and better looking. Premium Hall and Motion Seats need no cameras; order those once the film is finished.", 12))
+	elif finished:
+		_detail.add_child(CareerTheme.muted("Premium tickets cost more, but they do not bring in more people: the same audience spreads over the formats. Each master is a fixed price.", 12))
+	elif stage != "catalogue":
+		_detail.add_child(CareerTheme.muted("%s Masters are ordered once the film is finished." % (
+			"Shot with %s cameras." % ", ".join(shot_with) if not shot_with.is_empty() else "No premium cameras on this shoot."), 12))
+	for f in rows:
+		_format_row(p, f, before_shoot)
+
+
+func _format_row(p: Dictionary, f: Dictionary, rental: bool) -> void:
+	var line := HBoxContainer.new()
+	line.add_theme_constant_override("separation", 10)
+	_detail.add_child(line)
+	var name_lbl := Label.new()
+	name_lbl.text = String(f.get("name", ""))
+	name_lbl.custom_minimum_size = Vector2(112, 0)
+	line.add_child(name_lbl)
+	var info := CareerTheme.muted("", 12)
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	line.add_child(info)
+	var job := String(f.get("job_state", ""))
+	if job == "approved":
+		info.text = "Master approved, presentation rated %d of 100." % int(f.get("rating", 0))
+		info.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
+		return
+	if job == "active":
+		info.text = "%s is making the master%s. Due %s." % [f.get("partner_name", ""),
+			"; it was sent back once for changes" if int(f.get("reworks", 0)) > 0 else "", String(f.get("ready_at_date", "")).substr(0, 10)]
+		info.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+		return
+	if rental and bool(f.get("capture_ordered", false)):
+		info.text = "Cameras rented for %s." % money(int(f.get("capture_minor", 0)))
+		info.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
+		return
+	var reason := String(f.get("capture_reason" if rental else "order_reason", ""))
+	if reason != "":
+		info.text = reason
+		return
+	var price := money(int(f.get("capture_minor" if rental else "total_minor", 0)))
+	if int(f.get("home_screens", 0)) == 0:
+		info.text = "No screens in your home market yet · %s" % price
+	else:
+		info.text = "%.0f%% of your home audience · %s home screens · tickets +%.0f%% · %s" % [float(f.get("audience_pct", 0.0)),
+			_group(int(f.get("home_screens", 0))), float(int(f.get("home_price_bp", 10000)) - 10000) / 100.0, price]
+	var b := Button.new()
+	b.text = "Rent Cameras…" if rental else "Order Master…"
+	b.custom_minimum_size = Vector2(138, 38)
+	b.pressed.connect(func() -> void: open_format_order(p, f, rental))
+	line.add_child(b)
+
+
+func _format_outlook(f: Dictionary) -> String:
+	var screens := int(f.get("home_screens", 0))
+	if screens == 0:
+		return "No cinema in your home market has these screens yet."
+	return "About %.0f%% of your home audience would pick it. %s home screens, tickets %.0f%% above standard." % [
+		float(f.get("audience_pct", 0.0)), _group(screens), float(int(f.get("home_price_bp", 10000)) - 10000) / 100.0]
+
+
+## Opens the order dialog for one format; confirming submits exactly what it shows.
+func open_format_order(p: Dictionary, f: Dictionary, rental: bool) -> void:
+	var name := String(f.get("name", ""))
+	var lines: PackedStringArray = [_format_outlook(f), ""]
+	if rental:
+		_format_dialog.title = "Rent %s Cameras - %s" % [name, p.get("title", "")]
+		_format_dialog.ok_button_text = "Rent Cameras"
+		lines.append("Rental from %s: %s, paid now and counted in the film's costs." % [f.get("partner_name", ""), money(int(f.get("capture_minor", 0)))])
+		lines.append("The %s master itself is ordered after post-production." % name)
+	else:
+		_format_dialog.title = "Order %s Master - %s" % [name, p.get("title", "")]
+		_format_dialog.ok_button_text = "Order Master"
+		match String(f.get("method", "")):
+			"native": lines.append("The film was shot for %s, so this is a native master: the best result for the lowest price." % name)
+			"conversion": lines.append("The film was not shot for %s, so it has to be converted. Conversions cost more, take longer and usually look weaker." % name)
+			_: lines.append("%s needs no special cameras. The partner prepares picture and sound for its halls." % name)
+		lines.append("")
+		lines.append("%s licence (%s): %s" % [name, f.get("partner_name", ""), money(int(f.get("licence_minor", 0)))])
+		lines.append("Making the master: %s" % money(int(f.get("mastering_minor", 0))))
+		lines.append("Total, paid now: %s" % money(int(f.get("total_minor", 0))))
+		lines.append("")
+		lines.append("Ready on %s. The partner may send it back once, which adds ten days at no charge." % String(f.get("ready_at_date", "")).substr(0, 10))
+		lines.append("The fixed fee is the whole price; the partner takes no share of ticket sales.")
+	_format_text.text = "\n".join(lines)
+	_format_order = {"action": "order_capture" if rental else "order_mastering",
+		"args": {"project_id": int(p.get("id", 0)), "format": String(f.get("code", ""))},
+		"label": "%s camera rental" % name if rental else "%s master order" % name}
+	_format_dialog.popup_centered()
+
+
+func _confirm_format_order() -> void:
+	if _format_order.is_empty():
+		return
+	var order := _format_order
+	_format_order = {}
+	_submit(String(order["action"]), order["args"], String(order["label"]))
 
 
 func _render_team(p: Dictionary) -> void:
@@ -461,7 +596,7 @@ func _build_dialogs() -> void:
 	_cast_dialog = AcceptDialog.new()
 	_cast_dialog.title = "Casting"
 	_cast_dialog.ok_button_text = "Close"
-	_cast_dialog.min_size = Vector2i(900, 560)
+	_cast_dialog.min_size = Vector2i(900, 480)
 	var cast_box := VBoxContainer.new()
 	cast_box.add_theme_constant_override("separation", 8)
 	_cast_dialog.add_child(cast_box)
@@ -508,7 +643,7 @@ func _build_dialogs() -> void:
 	_pitch_dialog = AcceptDialog.new()
 	_pitch_dialog.title = "Director Pitches"
 	_pitch_dialog.ok_button_text = "Close"
-	_pitch_dialog.min_size = Vector2i(900, 520)
+	_pitch_dialog.min_size = Vector2i(900, 480)
 	var pitch_box := VBoxContainer.new()
 	pitch_box.add_theme_constant_override("separation", 8)
 	_pitch_dialog.add_child(pitch_box)
@@ -570,7 +705,7 @@ func _build_dialogs() -> void:
 	_release_dialog = ConfirmationDialog.new()
 	_release_dialog.title = "Plan Release"
 	_release_dialog.ok_button_text = "Plan Release"
-	_release_dialog.min_size = Vector2i(860, 520)
+	_release_dialog.min_size = Vector2i(860, 480)
 	var rbox := VBoxContainer.new()
 	rbox.add_theme_constant_override("separation", 8)
 	_release_dialog.add_child(rbox)
@@ -586,7 +721,7 @@ func _build_dialogs() -> void:
 	rbox.add_child(CareerTheme.heading("Markets and distributors", 16, CareerTheme.ICE_PASS))
 	rbox.add_child(CareerTheme.muted("A distributor takes a film only if its forecast share of the market is worth the screens. Each market needs one.", 12))
 	var rscroll := ScrollContainer.new()
-	rscroll.custom_minimum_size = Vector2(0, 230)
+	rscroll.custom_minimum_size = Vector2(0, 200)
 	rscroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rbox.add_child(rscroll)
 	_release_rows = VBoxContainer.new()
@@ -598,8 +733,22 @@ func _build_dialogs() -> void:
 		int(rules.get("test_distributor_bp", 0)) / 100], 12)
 	terms.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 	rbox.add_child(terms)
+	_release_formats = CareerTheme.muted("", 12)
+	rbox.add_child(_release_formats)
 	_release_dialog.confirmed.connect(_plan_release)
 	add_child(_release_dialog)
+
+	# Premium cameras and masters
+	_format_dialog = ConfirmationDialog.new()
+	_format_dialog.min_size = Vector2i(560, 300)
+	_format_text = Label.new()
+	_format_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_format_text.custom_minimum_size = Vector2(520, 0)
+	_format_dialog.add_child(_format_text)
+	_format_dialog.confirmed.connect(_confirm_format_order)
+	add_child(_format_dialog)
+	for d in [_new_dialog, _cast_dialog, _pitch_dialog, _campaign_dialog, _release_dialog, _format_dialog]:
+		CareerTheme.settle_dialog(d)
 
 
 func _label(text: String) -> Label:
@@ -756,6 +905,7 @@ func _open_release(p: Dictionary) -> void:
 			_release_date.add_item(String(di.get("long_date", "")))
 			_release_date.set_item_metadata(_release_date.item_count - 1, t)
 	_release_date.select(0)
+	_release_formats.text = _release_formats_text(_release_project)
 	for c in _release_rows.get_children():
 		c.queue_free()
 	_release_lines = []
@@ -793,6 +943,21 @@ func _open_release(p: Dictionary) -> void:
 				break
 		_update_quote(entry)
 	_release_dialog.popup_centered()
+
+
+# What the film can be shown in, so an opening date is not picked before its masters are due.
+func _release_formats_text(project_id: int) -> String:
+	var opts: Dictionary = client.native.get_format_options(project_id)
+	var ready: PackedStringArray = ["Standard 2D"]
+	var due: PackedStringArray = []
+	for f in opts.get("formats", []):
+		match String(f.get("job_state", "")):
+			"approved": ready.append(String(f.get("name", "")))
+			"active": due.append("%s (due %s)" % [f.get("name", ""), String(f.get("ready_at_date", "")).substr(0, 10)])
+	var text := "Formats ready: %s." % ", ".join(ready)
+	if not due.is_empty():
+		text += " Being made: %s. A master that arrives after opening joins the next programme week." % ", ".join(due)
+	return text
 
 
 func _update_quote(entry: Dictionary) -> void:

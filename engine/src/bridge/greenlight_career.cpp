@@ -231,6 +231,8 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_studio_catalogue"), &GreenlightCareer::get_studio_catalogue);
     ClassDB::bind_method(D_METHOD("get_distribution_quote", "project_id", "market_id", "distributor_id"),
                          &GreenlightCareer::get_distribution_quote);
+    ClassDB::bind_method(D_METHOD("get_award_entry_options", "award_event_id"), &GreenlightCareer::get_award_entry_options);
+    ClassDB::bind_method(D_METHOD("get_format_options", "project_id"), &GreenlightCareer::get_format_options);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -461,6 +463,11 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     a.logline = to_std(String(args.get("logline", "")));
     // T4 release planning: release_at (sim minute) and assignments [{market_id, distributor_id}, ...].
     a.release_at = int64_t(args.get("release_at", int64_t(0)));
+    // T6.4 award and festival entries (campaign in amount_minor).
+    a.award_event_id = int64_t(args.get("award_event_id", int64_t(0)));
+    a.movie_id = int64_t(args.get("movie_id", int64_t(0)));
+    // T6.1 premium formats (screen_format.code).
+    a.format = to_std(String(args.get("format", "")));
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
     {
@@ -508,6 +515,100 @@ Dictionary GreenlightCareer::get_distribution_quote(int64_t project_id, int64_t 
     d["push_awareness"] = q.push_awareness;
     d["reason"] = to_godot(q.reason);
     d["error"] = to_godot(error);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_award_entry_options(int64_t award_event_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::AwardEntryOptions o;
+    std::string error;
+    const bool ok = runtime_->award_entry_options_for_player(award_event_id, o, error);
+    d["ok"] = ok;
+    d["error"] = to_godot(error);
+    d["award_event_id"] = o.award_event_id;
+    d["open"] = o.open;
+    d["entries_close_at"] = o.entries_close_at;
+    d["campaigns_allowed"] = o.campaigns_allowed;
+    d["currency_code"] = to_godot(o.currency);
+    d["fee_minor"] = o.fee_minor;
+    d["campaign_half_minor"] = o.campaign_half_minor;
+    d["campaign_max_minor"] = o.campaign_max_minor;
+    d["campaign_max_bonus"] = o.campaign_max_bonus;
+    Array films;
+    for (const ac::AwardEntryOption &f : o.films)
+    {
+        Dictionary fd;
+        fd["movie_id"] = f.movie_id;
+        fd["title"] = to_godot(f.title);
+        fd["entered"] = f.entered;
+        fd["campaign_minor"] = f.campaign_minor;
+        fd["blocked"] = to_godot(f.blocked);
+        films.push_back(fd);
+    }
+    d["films"] = films;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_format_options(int64_t project_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::FormatOptions o;
+    std::string error;
+    const bool ok = runtime_->format_options_for_player(project_id, o, error);
+    d["ok"] = ok;
+    d["error"] = to_godot(error);
+    d["project_id"] = o.project_id;
+    d["title"] = to_godot(o.title);
+    d["stage"] = to_godot(o.stage);
+    d["runtime_minutes"] = o.runtime;
+    d["currency_code"] = to_godot(o.currency);
+    d["available_minor"] = o.available_minor;
+    Array formats;
+    for (const ac::FormatOption &f : o.formats)
+    {
+        const ac::FormatRule &rule = ac::format_rule(f.index);
+        Dictionary fd;
+        fd["code"] = String(rule.code);
+        fd["name"] = String(rule.name);
+        fd["partner_id"] = f.partner_id;
+        fd["partner_name"] = to_godot(f.partner_name);
+        fd["launched"] = f.launched;
+        fd["fit_pct"] = f.fit_bp / 100;
+        fd["audience_pct"] = double(f.audience_bp) / 100.0;
+        fd["home_screens"] = f.home_screens;
+        fd["home_price_bp"] = f.home_price_bp;
+        fd["capture_offered"] = f.capture_offered;
+        fd["capture_ordered"] = f.capture_ordered;
+        fd["can_capture"] = f.can_capture;
+        fd["capture_minor"] = f.capture_minor;
+        fd["capture_reason"] = to_godot(f.capture_reason);
+        fd["method"] = to_godot(f.method);
+        fd["licence_minor"] = f.licence_minor;
+        fd["mastering_minor"] = f.mastering_minor;
+        fd["total_minor"] = f.licence_minor + f.mastering_minor;
+        fd["ready_at"] = f.ready_at;
+        fd["ready_at_date"] = to_godot(greenlight::core::calendar::format_minute(f.ready_at));
+        fd["can_order"] = f.can_order;
+        fd["order_reason"] = to_godot(f.order_reason);
+        fd["job_state"] = to_godot(f.job_state);
+        fd["reworks"] = f.reworks;
+        fd["rating"] = f.rating / 100;
+        formats.push_back(fd);
+    }
+    d["formats"] = formats;
     return d;
 }
 

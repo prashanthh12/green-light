@@ -160,6 +160,18 @@ Exhibition agreements are separate and define exhibitor obligations and compensa
 
 Physical screens belong to cinemas, not movies. `screen_format` lists capabilities and `movie_version` declares the actual delivery format. Each screening has one reporting format through its version; combinations such as premium 3D are distinct categories. Luxury seats are a tier/amenity, not necessarily a separate format. Capacity and compatibility changes affect future shows; preserve booked inventory and historical snapshots. Use `[starts_at, blocked_until)` including runtime and turnaround; no overlapping shows on a physical screen. A theatre's operating calendar and certification rules are engine validations. Re-release creates a new `release_run`, including compatible masters, renewed contracts and release dates.
 
+**Implemented (T6.1, migration `008_premium_formats.sql`, provisional rules `t6-formats-1`, ADR 0011):**
+- `screen_format`: standard 2D and six premium formats. `format_partner` holds the fictional technology company and launch date of each.
+- `market_format`: ticket price and appetite per market and format.
+- `circuit_format`: a circuit's premium screens over time. They are part of the circuit's screens; a change is a new row.
+- `capture_plan`: native cameras rented before the shoot.
+- `technology_agreement`: one fixed-fee licence per film and format; immutable and never deleted. No share of receipts.
+- `mastering_job`: the work, its due date and whether it was sent back. An approved job points to its `movie_version`.
+- `movie_version`: gained `method`, `source_version_id` and `presentation` (the partner's rating).
+- `programme_week`, `show_day`, `booking_hour` and `booking_day`: the format is part of the key. A film's total is the sum of its format rows, so nothing is counted twice.
+- `settlement_format`: each format's share of a settlement. The rows add up to its gross, tax and net; immutable.
+- Ledger accounts: `5600 Premium formats` and `4500 Technology licensing`.
+
 ## 10. CineBook and theatrical accounting
 
 ```mermaid
@@ -246,6 +258,22 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 | award_nomination | id, category_id, movie_id, person_id nullable, credit_id nullable | Typed candidate identity |
 | award_result | id, category_id, nomination_id, rank, finalized_at | Unique ranks as policy permits; no reroll |
 | industry_record | id, record_kind, scope_key, movie_id, run_id, achieved_at, value, currency_code nullable | Derived from validated facts; tie policy pending |
+
+**Implemented (T6.4, migration `007_awards.sql`, provisional rules `t6-awards-1`, ADR 0010 and its addendum):**
+- `award_body`: scope `national` (one per market), `international` (exactly one, no market) or `festival` (three, hosted by the largest markets).
+- `award_event`: one edition per body and year. It holds:
+  - the eligibility window and the reminder, entries-close, nomination, festival opening and ceremony dates, with checks on their order;
+  - its status: `open`, `nominated`, `complete` or `skipped`.
+- `award_category`: adds `grand_prize` and `jury_prize` for festivals.
+- `award_entry`: plays the planned `award_submission` role. One row per edition and film, with the fee, the campaign and the currency; immutable and never deleted. Only entered films are judged.
+- `award_nomination`: holds the hidden jury score; immutable.
+- `award_result`:
+  - one winner per category, with `prize_minor` and `prize_currency_code`;
+  - a trigger requires the winner to be a nominee of its category;
+  - immutable, so playback cannot reroll a result.
+- `reputation_history`: gained the reasons `award_nomination`, `award_win`, `festival_selection` and `festival_prize`.
+- `audience_snapshot`: gained the source `festival` for festival buzz.
+- Ledger accounts: `4400 Award prizes` and `5500 Awards and festivals`.
 
 Rights scopes: overlapping time intervals + intersecting market sets + intersecting language sets + incompatible exclusivity are rejected by C++ within the write transaction. A renewal is a new grant. A fixed signed license does not automatically reprice. Festival entries and premieres use event/submission records; series, owned OTT/cinemas, cloud sync and additional ancillary rights remain future options. News uses authorized visibility; offline saves are not intended to be tamper-proof.
 

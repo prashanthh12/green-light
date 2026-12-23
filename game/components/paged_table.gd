@@ -5,6 +5,7 @@ extends VBoxContainer
 #   fmt: "text" (default), "int", "date" (uses <key>_date), "datetime",
 #        "money" (whole units, uses money_lookup by currency), "pct_bp",
 #        "rating" (0..10000 shown as 0..100.0), "bool"
+#   fallback: another key shown when the column's value is null
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 
@@ -194,6 +195,8 @@ func _format(row: Dictionary, c: Dictionary) -> String:
 	var key := String(c.get("key", ""))
 	var fmt := String(c.get("fmt", "text"))
 	var v = row.get(key)
+	if v == null and c.has("fallback"):
+		v = row.get(String(c.get("fallback")))
 	if v == null:
 		return "-"
 	if c.has("list_labels"):

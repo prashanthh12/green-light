@@ -200,7 +200,7 @@ namespace greenlight::persistence::career
             if (r.kind == "inbox")
             {
                 q.select =
-                    "i.id,i.kind,i.created_at,i.title,i.body,i.read_at,d.id AS decision_id,d.status AS decision_status,"
+                    "i.id,i.kind,i.created_at,i.title,i.body,i.read_at,i.payload_json,d.id AS decision_id,d.status AS decision_status,"
                     "d.blocking,d.options_json";
                 q.from = "inbox_item i LEFT JOIN decision d ON d.inbox_item_id=i.id";
                 q.where.push_back("i.company_id=" + player);
@@ -531,8 +531,12 @@ namespace greenlight::persistence::career
                 q.select =
                     "d.run_id,d.market_id,mk.code AS market_code,mk.currency_code,mv.title,d.day AS played_at,(d.day-r.release_at)/1440+1 AS day_of_release,d.shows,d.capacity,d.sold,"
                     "d.cancelled,d.capacity-d.sold AS seats_left,d.price_minor,d.gross_minor,d.refunded_minor,d.admissions,d.sold_out_shows,"
-                    "(d.recognized_at IS NOT NULL) AS final,CASE WHEN d.capacity>0 THEN d.sold*10000/d.capacity ELSE 0 END AS occupancy_bp";
-                q.from = "show_day d JOIN release_run r ON r.id=d.run_id JOIN market mk ON mk.id=d.market_id JOIN movie mv ON mv.id=r.movie_id";
+                    "d.premium_gross_minor,(d.recognized_at IS NOT NULL) AS final,CASE WHEN d.capacity>0 THEN d.sold*10000/d.capacity ELSE 0 END AS occupancy_bp";
+                // One row per day: a day's formats add up, each ticket in exactly one of them.
+                q.from = "(SELECT run_id,market_id,day,sum(shows) AS shows,sum(capacity) AS capacity,sum(sold) AS sold,sum(cancelled) AS cancelled,"
+                         "min(price_minor) AS price_minor,sum(gross_minor) AS gross_minor,sum(refunded_minor) AS refunded_minor,sum(admissions) AS admissions,"
+                         "sum(sold_out_shows) AS sold_out_shows,min(recognized_at) AS recognized_at,sum(CASE WHEN format<>'2d' THEN gross_minor ELSE 0 END) "
+                         "AS premium_gross_minor FROM show_day GROUP BY run_id,market_id,day) d JOIN release_run r ON r.id=d.run_id JOIN market mk ON mk.id=d.market_id JOIN movie mv ON mv.id=r.movie_id";
                 if (r.entity_id > 0) add_int_filter(q, "d.run_id=?", r.entity_id);
                 if (r.market_id > 0) add_int_filter(q, "d.market_id=?", r.market_id);
                 if (r.kind == "cinebook") q.where.push_back("d.recognized_at IS NULL");
@@ -546,7 +550,8 @@ namespace greenlight::persistence::career
             if (r.kind == "cinebook_hourly")
             {
                 q.select = "h.run_id,h.market_id,mk.code AS market_code,mk.currency_code,h.hour_at,h.sold,h.cancelled,h.gross_minor,h.refunded_minor";
-                q.from = "booking_hour h JOIN market mk ON mk.id=h.market_id";
+                q.from = "(SELECT run_id,market_id,hour_at,sum(sold) AS sold,sum(cancelled) AS cancelled,sum(gross_minor) AS gross_minor,"
+                         "sum(refunded_minor) AS refunded_minor FROM booking_hour GROUP BY run_id,market_id,hour_at) h JOIN market mk ON mk.id=h.market_id";
                 // The daily tick books a whole day at once; CineBook reveals each hour only once it has passed.
                 q.where.push_back("h.hour_at<" + now);
                 if (r.entity_id > 0) add_int_filter(q, "h.run_id=?", r.entity_id);
@@ -575,7 +580,7 @@ namespace greenlight::persistence::career
                     "r.release_at," + from_day + " AS week_from," + to_day + " AS week_until,(" + to_day + "-r.release_at)/1440+1 AS days_in_release,"
                     "(SELECT COALESCE(sum(s.gross_minor),0) FROM show_day s WHERE " + window + ") AS week_gross_minor,"
                     "(SELECT COALESCE(sum(s.admissions),0) FROM show_day s WHERE " + window + ") AS week_admissions,"
-                    "(SELECT COALESCE(max(s.shows),0) FROM show_day s WHERE " + window + ") AS shows_per_day,"
+                    "(SELECT COALESCE(max(n),0) FROM (SELECT sum(s.shows) AS n FROM show_day s WHERE " + window + " GROUP BY s.day)) AS shows_per_day,"
                     "rm.gross_total_minor AS total_gross_minor,rm.admissions_total AS total_admissions,"
                     "CASE WHEN rm.wom IS NULL THEN NULL ELSE rm.wom/100 END AS audience_score";
                 q.from = "release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie mv ON mv.id=r.movie_id JOIN company co ON co.id=r.producer_id "
@@ -610,7 +615,9 @@ namespace greenlight::persistence::career
             {
                 q.select =
                     "ci.id,ci.name,ci.exhibitor_id,co.name AS exhibitor_name,co.reputation,ci.market_id,mk.code AS market_code,mk.name AS market_name,"
-                    "ci.venues,ci.screens,ci.avg_seats,ci.screens*ci.avg_seats AS seats,ci.format,"
+                    "ci.venues,ci.screens,ci.avg_seats,ci.screens*ci.avg_seats AS seats,(SELECT COALESCE(sum(cf.screens),0) FROM circuit_format cf "
+                    "WHERE cf.circuit_id=ci.id AND cf.effective_from=(SELECT max(y.effective_from) FROM circuit_format y WHERE y.circuit_id=cf.circuit_id "
+                    "AND y.format_code=cf.format_code AND y.effective_from<=" + now + ")) AS premium_screens,"
                     "(SELECT count(DISTINCT a.run_id) FROM exhibition_agreement a WHERE a.circuit_id=ci.id AND a.status='active') AS films_showing";
                 q.from = "cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id JOIN market mk ON mk.id=ci.market_id";
                 if (r.market_id > 0) add_int_filter(q, "ci.market_id=?", r.market_id);
@@ -625,15 +632,15 @@ namespace greenlight::persistence::career
             {
                 q.select =
                     "a.id AS agreement_id,a.run_id,ci.id AS circuit_id,ci.name AS circuit_name,co.name AS exhibitor_name,mk.code AS market_code,"
-                    "p.week_start AS week_from,p.screens,p.shows_per_day,p.seats_per_day,ci.screens AS circuit_screens";
-                q.from = "programme_week p JOIN exhibition_agreement a ON a.id=p.agreement_id JOIN cinema_circuit ci ON ci.id=a.circuit_id "
+                    "p.week_start AS week_from,p.format,sf.name AS format_name,p.screens,p.shows_per_day,p.seats_per_day,ci.screens AS circuit_screens";
+                q.from = "programme_week p JOIN screen_format sf ON sf.code=p.format JOIN exhibition_agreement a ON a.id=p.agreement_id JOIN cinema_circuit ci ON ci.id=a.circuit_id "
                          "JOIN company co ON co.id=ci.exhibitor_id JOIN market mk ON mk.id=ci.market_id";
                 if (r.entity_id > 0) add_int_filter(q, "a.run_id=?", r.entity_id);
                 if (r.market_id > 0) add_int_filter(q, "ci.market_id=?", r.market_id);
                 q.sorts = {{"week", "p.week_start"}, {"screens", "p.screens"}};
                 q.default_sort = "week";
                 q.default_ascending = false;
-                q.tiebreak = "ci.id";
+                q.tiebreak = "ci.id,sf.position";
                 return true;
             }
             if (r.kind == "distributors")
@@ -667,15 +674,117 @@ namespace greenlight::persistence::career
                 q.tiebreak = "rm.run_id,rm.market_id";
                 return true;
             }
+            // ---------------------------------------------------------------- T6.1 premium formats
+            // Formats, screens, prices and a film's approved versions are public. A studio's rentals, fees and
+            // unfinished masters are its own business and shown only to the player for its own films.
+            const std::string network_now =
+                "cf.effective_from=(SELECT max(y.effective_from) FROM circuit_format y WHERE y.circuit_id=cf.circuit_id AND y.format_code=cf.format_code "
+                "AND y.effective_from<=" + now + ")";
+            if (r.kind == "formats")
+            {
+                q.select =
+                    "sf.code,sf.name,sf.description,sf.position,co.id AS partner_id,co.name AS partner_name,co.reputation AS partner_reputation,"
+                    "(fp.available_from<=" + now + ") AS launched,"
+                    "(SELECT COALESCE(sum(cf.screens),0) FROM circuit_format cf WHERE cf.format_code=sf.code AND " + network_now + ") AS screens,"
+                    "(SELECT count(*) FROM movie_version v WHERE v.format=sf.code) AS masters,"
+                    "(SELECT count(*) FROM movie_version v JOIN release_run r ON r.movie_id=v.movie_id WHERE v.format=sf.code AND r.status IN('booking','playing')) "
+                    "AS showing_now";
+                q.from = "screen_format sf JOIN format_partner fp ON fp.format_code=sf.code JOIN company co ON co.id=fp.company_id";
+                q.where.push_back("sf.kind='premium'");
+                add_text_filter(q, "sf.name", r.text);
+                q.sorts = {{"position", "sf.position"}, {"screens", "screens"}, {"name", "sf.name COLLATE NOCASE"}};
+                q.default_sort = "position";
+                q.tiebreak = "sf.code";
+                return true;
+            }
+            if (r.kind == "format_networks")
+            {
+                q.select =
+                    "mf.market_id,mk.code AS market_code,mk.name AS market_name,sf.code,sf.name,sf.position,mf.price_bp,mf.appetite_bp,mk.currency_code,"
+                    "(SELECT s.avg_ticket_price_minor*mf.price_bp/10000 FROM market_snapshot s WHERE s.market_id=mf.market_id ORDER BY s.at_minute DESC LIMIT 1) "
+                    "AS ticket_price_minor,"
+                    "(SELECT COALESCE(sum(cf.screens),0) FROM circuit_format cf JOIN cinema_circuit ci ON ci.id=cf.circuit_id WHERE ci.market_id=mf.market_id "
+                    "AND cf.format_code=mf.format_code AND " + network_now + ") AS screens,"
+                    "(SELECT count(DISTINCT r.id) FROM movie_version v JOIN release_run r ON r.movie_id=v.movie_id JOIN release_market rm ON rm.run_id=r.id "
+                    "WHERE v.format=mf.format_code AND rm.market_id=mf.market_id AND rm.status IN('planned','booking','playing')) AS films_booked,"
+                    "(fp.available_from<=" + now + ") AS launched";
+                q.from = "market_format mf JOIN market mk ON mk.id=mf.market_id JOIN screen_format sf ON sf.code=mf.format_code "
+                         "JOIN format_partner fp ON fp.format_code=mf.format_code";
+                if (r.market_id > 0) add_int_filter(q, "mf.market_id=?", r.market_id);
+                if (!r.role.empty()) add_text_param_filter(q, "mf.format_code=?", r.role);
+                q.sorts = {{"position", "sf.position"}, {"screens", "screens"}, {"market", "mf.market_id"}};
+                q.default_sort = "position";
+                q.tiebreak = "mf.market_id";
+                return true;
+            }
+            if (r.kind == "box_office_formats")
+            {
+                // Recognised receipts per format; a run's rows add up to its gross in that market.
+                q.select =
+                    "d.run_id,r.project_id,r.movie_id,mv.title,co.name AS producer_name,(" + own_run + ") AS is_mine,d.market_id,mk.code AS market_code,"
+                    "mk.currency_code,sf.code,sf.name,sf.position,d.shows,d.capacity,d.sold,d.admissions,d.gross_minor,d.days,"
+                    "CASE WHEN d.capacity>0 THEN d.sold*10000/d.capacity ELSE 0 END AS occupancy_bp,"
+                    "CASE WHEN rm.gross_total_minor>0 THEN d.gross_minor*100/rm.gross_total_minor ELSE 0 END AS share_pct,"
+                    "(SELECT v.presentation/100 FROM movie_version v WHERE v.movie_id=r.movie_id AND v.format=d.format) AS rating";
+                q.from = "(SELECT run_id,market_id,format,count(*) AS days,sum(shows) AS shows,sum(capacity) AS capacity,sum(sold) AS sold,"
+                         "sum(admissions) AS admissions,sum(gross_minor) AS gross_minor FROM show_day WHERE recognized_at IS NOT NULL "
+                         "GROUP BY run_id,market_id,format) d JOIN release_run r ON r.id=d.run_id JOIN release_market rm ON rm.run_id=d.run_id "
+                         "AND rm.market_id=d.market_id JOIN movie mv ON mv.id=r.movie_id JOIN company co ON co.id=r.producer_id "
+                         "JOIN market mk ON mk.id=d.market_id JOIN screen_format sf ON sf.code=d.format";
+                if (r.entity_id > 0) add_int_filter(q, "d.run_id=?", r.entity_id);
+                if (r.market_id > 0) add_int_filter(q, "d.market_id=?", r.market_id);
+                if (r.role == "premium") q.where.push_back("sf.kind='premium'");
+                else if (!r.role.empty()) add_text_param_filter(q, "sf.code=?", r.role);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"position", "sf.position"}, {"gross", "d.gross_minor"}, {"admissions", "d.admissions"}, {"title", "mv.title COLLATE NOCASE"}};
+                q.default_sort = "position";
+                q.tiebreak = "d.market_id,d.run_id";
+                return true;
+            }
+            if (r.kind == "movie_versions")
+            {
+                q.select =
+                    "v.id,v.movie_id,mv.project_id,mv.title,sf.code,sf.name,sf.position,v.method,v.approved_at,v.runtime_minutes,l.name AS language_name,"
+                    "v.presentation/100 AS rating";
+                q.from = "movie_version v JOIN movie mv ON mv.id=v.movie_id JOIN screen_format sf ON sf.code=v.format JOIN language l ON l.code=v.language_code";
+                if (r.entity_id > 0) add_int_filter(q, "v.movie_id=?", r.entity_id);
+                if (!r.role.empty()) add_text_param_filter(q, "sf.code=?", r.role);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"position", "sf.position"}, {"approved", "v.approved_at"}, {"rating", "v.presentation"}};
+                q.default_sort = "position";
+                q.tiebreak = "v.id";
+                return true;
+            }
+            if (r.kind == "mastering_jobs")
+            {
+                q.select =
+                    "j.id,j.project_id,j.movie_id,mv.title,sf.code,sf.name,co.name AS partner_name,j.method,j.state,j.ordered_at,j.starts_at,j.due_at,j.reworks,"
+                    "j.cost_minor,a.licence_minor,j.cost_minor+a.licence_minor AS total_minor,j.currency_code,"
+                    "(SELECT v.presentation/100 FROM movie_version v WHERE v.id=j.output_version_id) AS rating";
+                q.from = "mastering_job j JOIN technology_agreement a ON a.id=j.agreement_id JOIN movie mv ON mv.id=j.movie_id "
+                         "JOIN screen_format sf ON sf.code=j.format_code JOIN company co ON co.id=j.partner_id";
+                q.where.push_back("a.licensee_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "j.project_id=?", r.entity_id);
+                if (!r.role.empty()) add_text_param_filter(q, "j.state=?", r.role);
+                q.sorts = {{"due", "j.due_at"}, {"ordered", "j.ordered_at"}};
+                q.default_sort = "due";
+                q.default_ascending = false;
+                q.tiebreak = "j.id DESC";
+                return true;
+            }
             // ---------------------------------------------------------------- T5 career standing
             if (r.kind == "reputation_history")
             {
                 // Public: the trade press reports why a studio's standing moved.
                 q.select =
                     "h.id,h.company_id,co.name AS company_name,h.at_minute AS changed_at,h.before_rating,h.after_rating,"
-                    "h.after_rating-h.before_rating AS change,h.reason,h.run_id,mv.title,r.verdict,f.audience_score";
+                    "h.after_rating-h.before_rating AS change,h.reason,h.run_id,COALESCE(mv.title,amv.title) AS title,r.verdict,f.audience_score,"
+                    "ac.name AS award_category,ab.name AS award_body,ae.edition AS award_edition";
                 q.from = "reputation_history h JOIN company co ON co.id=h.company_id LEFT JOIN release_run r ON r.id=h.run_id "
-                         "LEFT JOIN movie mv ON mv.id=r.movie_id LEFT JOIN film_result f ON f.run_id=h.run_id";
+                         "LEFT JOIN movie mv ON mv.id=r.movie_id LEFT JOIN film_result f ON f.run_id=h.run_id "
+                         "LEFT JOIN award_nomination an ON an.id=h.award_nomination_id LEFT JOIN movie amv ON amv.id=an.movie_id "
+                         "LEFT JOIN award_category ac ON ac.id=an.category_id LEFT JOIN award_event ae ON ae.id=ac.award_event_id "
+                         "LEFT JOIN award_body ab ON ab.id=ae.body_id";
                 if (r.entity_id > 0) add_int_filter(q, "h.company_id=?", r.entity_id);
                 else q.where.push_back("h.company_id=" + player);
                 q.sorts = {{"at", "h.at_minute"}, {"change", "change"}};
@@ -786,6 +895,93 @@ namespace greenlight::persistence::career
                 q.default_sort = "rating";
                 q.default_ascending = false;
                 q.tiebreak = "pp.market_id";
+                return true;
+            }
+            // ---------------------------------------------------------------- T6.4 awards and festivals (jury scores never leave the engine)
+            if (r.kind == "award_editions")
+            {
+                const std::string in_event =
+                    "FROM award_nomination n JOIN award_category c ON c.id=n.category_id WHERE c.award_event_id=e.id AND c.code<>'jury_prize'";
+                q.select =
+                    "e.id,e.body_id,b.name AS body_name,b.short_name,b.scope,mk.id AS market_id,COALESCE(mk.code,'ALL') AS market_code,"
+                    "COALESCE(mk.name,'All markets') AS market_name,e.edition,e.status,e.eligible_from,e.eligible_until,e.reminder_at,"
+                    "e.entries_close_at,e.nominations_at,e.opens_at,e.ceremony_at,e.eligible_films,"
+                    "(SELECT count(*) FROM award_entry x WHERE x.award_event_id=e.id) AS entries,"
+                    "(SELECT count(*) FROM award_entry x WHERE x.award_event_id=e.id AND x.company_id=" + player + ") AS my_entries,"
+                    "(SELECT count(*) " + in_event + ") AS nominations,"
+                    "(SELECT count(*) " + in_event + " AND n.company_id=" + player + ") AS my_nominations,"
+                    "(SELECT count(*) FROM award_result ar JOIN award_nomination n ON n.id=ar.nomination_id JOIN award_category c ON c.id=ar.category_id "
+                    "WHERE c.award_event_id=e.id AND n.company_id=" + player + ") AS my_wins,"
+                    "(SELECT mv.title FROM award_result ar JOIN award_category c ON c.id=ar.category_id AND c.code IN('best_film','grand_prize') "
+                    "JOIN award_nomination n ON n.id=ar.nomination_id JOIN movie mv ON mv.id=n.movie_id WHERE c.award_event_id=e.id) AS best_film";
+                q.from = "award_event e JOIN award_body b ON b.id=e.body_id LEFT JOIN market mk ON mk.id=b.market_id";
+                if (r.market_id > 0) add_int_filter(q, "b.market_id=?", r.market_id);
+                if (r.entity_id > 0) add_int_filter(q, "e.id=?", r.entity_id);
+                if (r.role == "open" || r.role == "nominated" || r.role == "complete" || r.role == "skipped") add_text_param_filter(q, "e.status=?", r.role);
+                else if (r.role == "decided") q.where.push_back("e.status IN('nominated','complete','skipped')");
+                else if (r.role == "national" || r.role == "international" || r.role == "festival") add_text_param_filter(q, "b.scope=?", r.role);
+                add_text_filter(q, "b.name", r.text);
+                q.sorts = {{"ceremony", "e.ceremony_at"}, {"edition", "e.edition"}, {"market", "mk.id"}, {"entries", "e.entries_close_at"}};
+                q.default_sort = "ceremony";
+                q.default_ascending = false;
+                q.tiebreak = "b.id,e.id";
+                return true;
+            }
+            if (r.kind == "award_nominations" || r.kind == "movie_awards" || r.kind == "person_awards")
+            {
+                const char* need = r.kind == "award_nominations" ? "award_nominations requires entity_id (award event)."
+                                   : r.kind == "movie_awards"    ? "movie_awards requires entity_id (movie)."
+                                                                 : "person_awards requires entity_id (person).";
+                if (r.entity_id <= 0) return fail(error_message, need);
+                // A festival's lineup is one row per film; the prize it won (Grand or Jury Prize) is on that row.
+                const std::string won =
+                    "CASE WHEN b.scope='festival' THEN (SELECT c2.name FROM award_result r2 JOIN award_nomination n2 ON n2.id=r2.nomination_id "
+                    "JOIN award_category c2 ON c2.id=r2.category_id WHERE c2.award_event_id=e.id AND n2.movie_id=n.movie_id ORDER BY c2.display_order LIMIT 1) "
+                    "WHEN ar.nomination_id IS NOT NULL THEN c.name END";
+                const std::string prize =
+                    "CASE WHEN b.scope='festival' THEN (SELECT r2.prize_minor FROM award_result r2 JOIN award_nomination n2 ON n2.id=r2.nomination_id "
+                    "JOIN award_category c2 ON c2.id=r2.category_id WHERE c2.award_event_id=e.id AND n2.movie_id=n.movie_id ORDER BY c2.display_order LIMIT 1) "
+                    "ELSE ar.prize_minor END";
+                const std::string prize_currency =
+                    "CASE WHEN b.scope='festival' THEN (SELECT r2.prize_currency_code FROM award_result r2 JOIN award_nomination n2 ON n2.id=r2.nomination_id "
+                    "JOIN award_category c2 ON c2.id=r2.category_id WHERE c2.award_event_id=e.id AND n2.movie_id=n.movie_id ORDER BY c2.display_order LIMIT 1) "
+                    "ELSE ar.prize_currency_code END";
+                q.select =
+                    "n.id,e.id AS award_event_id,b.name AS body_name,b.scope,COALESCE(mk.code,'ALL') AS market_code,e.edition,e.status,e.ceremony_at,"
+                    "c.id AS category_id,c.code AS category_code,CASE WHEN b.scope='festival' THEN 'In Competition' ELSE c.name END AS category_name,"
+                    "c.display_order,c.subject_kind,n.movie_id,mv.title,n.person_id,p.name AS person_name,n.company_id,co.name AS studio_name,"
+                    "(n.company_id=" + player + ") AS is_mine,((" + won + ") IS NOT NULL) AS is_winner,(" + won + ") AS prize_name,"
+                    "(" + prize + ") AS prize_minor,(" + prize_currency + ") AS prize_currency,"
+                    "CASE WHEN (" + won + ") IS NOT NULL THEN CASE WHEN b.scope='festival' THEN (" + won + ") ELSE 'Winner' END "
+                    "WHEN b.scope='festival' THEN 'Selected' ELSE 'Nominee' END AS result,"
+                    "(SELECT count(*) FROM award_result x JOIN award_category cx ON cx.id=x.category_id WHERE cx.award_event_id=e.id)>0 AS decided";
+                q.from = "award_nomination n JOIN award_category c ON c.id=n.category_id JOIN award_event e ON e.id=c.award_event_id "
+                         "JOIN award_body b ON b.id=e.body_id LEFT JOIN market mk ON mk.id=b.market_id JOIN movie mv ON mv.id=n.movie_id "
+                         "JOIN company co ON co.id=n.company_id LEFT JOIN person p ON p.id=n.person_id LEFT JOIN award_result ar ON ar.nomination_id=n.id";
+                q.where.push_back("c.code<>'jury_prize'");
+                if (r.kind == "award_nominations") add_int_filter(q, "e.id=?", r.entity_id);
+                else if (r.kind == "movie_awards") add_int_filter(q, "n.movie_id=?", r.entity_id);
+                else add_int_filter(q, "n.person_id=?", r.entity_id);
+                if (r.role == "wins") q.where.push_back("(" + won + ") IS NOT NULL");
+                if (r.market_id > 0) add_int_filter(q, "b.market_id=?", r.market_id);
+                q.sorts = {{"category", "e.ceremony_at DESC,c.display_order"}, {"ceremony", "e.ceremony_at"}};
+                q.default_sort = "category";
+                q.tiebreak = "n.id";
+                return true;
+            }
+            if (r.kind == "award_entries")
+            {
+                // The player's own entries (fees and campaigns are the player's private spending).
+                q.select =
+                    "x.id,x.award_event_id,b.name AS body_name,b.scope,e.edition,e.status,e.entries_close_at,x.movie_id,mv.title,x.entered_at,"
+                    "x.fee_minor,x.campaign_minor,x.currency_code";
+                q.from = "award_entry x JOIN award_event e ON e.id=x.award_event_id JOIN award_body b ON b.id=e.body_id JOIN movie mv ON mv.id=x.movie_id";
+                q.where.push_back("x.company_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "x.award_event_id=?", r.entity_id);
+                q.sorts = {{"entered", "x.entered_at"}};
+                q.default_sort = "entered";
+                q.default_ascending = false;
+                q.tiebreak = "x.id";
                 return true;
             }
             return fail(error_message, "Unknown query kind: " + r.kind);
