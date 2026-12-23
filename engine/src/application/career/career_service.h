@@ -26,7 +26,7 @@ namespace greenlight::application::career
         std::string world_preset;
         std::int64_t current_minute = 0;
         std::string current_date;
-        std::int64_t modified_unix = 0;
+        std::int64_t modified_unix = 0; // last write to the save, Unix seconds (UTC)
         bool readable = false;
         std::string error;
     };

@@ -6,6 +6,7 @@
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
+#include "../../core/platform/file_time.h"
 #include "../../core/platform/utf8_path.h"
 #include "../../persistence/career/career_schema.h"
 #include "../../persistence/sqlite/sqlite_configuration.h"
@@ -190,7 +191,7 @@ namespace greenlight::application::career
                 const auto tw = fs::last_write_time(wal, tec);
                 if (!tec && tw > t) t = tw;
             }
-            l.modified_unix = std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count();
+            l.modified_unix = plat::unix_seconds_from_file_time(t);
 
             SqliteConnection conn;
             if (conn.open(plat::utf8_from_path(db)) && conn.execute("PRAGMA query_only=1;"))
