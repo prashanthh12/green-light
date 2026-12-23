@@ -233,6 +233,7 @@ void GreenlightCareer::_bind_methods()
                          &GreenlightCareer::get_distribution_quote);
     ClassDB::bind_method(D_METHOD("get_award_entry_options", "award_event_id"), &GreenlightCareer::get_award_entry_options);
     ClassDB::bind_method(D_METHOD("get_format_options", "project_id"), &GreenlightCareer::get_format_options);
+    ClassDB::bind_method(D_METHOD("get_license_quote", "args"), &GreenlightCareer::get_license_quote);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -439,6 +440,25 @@ int64_t GreenlightCareer::submit_mark_inbox_read(const String &command_id, int64
     return submit(std::move(job));
 }
 
+namespace
+{
+    /** T6.2 licence terms: starts_at (sim minute), months, markets [id, ...], languages [code, ...], exclusive, payment_plan, bonus_bp. */
+    void read_license_args(const Dictionary &args, ac::StudioArgs &a)
+    {
+        a.platform_id = int64_t(args.get("platform_id", int64_t(0)));
+        a.negotiation_id = int64_t(args.get("negotiation_id", int64_t(0)));
+        a.starts_at = int64_t(args.get("starts_at", int64_t(0)));
+        a.months = int64_t(args.get("months", int64_t(0)));
+        a.exclusive = bool(args.get("exclusive", true));
+        a.payment_plan = to_std(String(args.get("payment_plan", "")));
+        a.bonus_bp = int64_t(args.get("bonus_bp", int64_t(0)));
+        const Array markets = args.get("markets", Array());
+        for (int64_t i = 0; i < markets.size(); ++i) a.markets.push_back(int64_t(markets[i]));
+        const Array languages = args.get("languages", Array());
+        for (int64_t i = 0; i < languages.size(); ++i) a.languages.push_back(to_std(String(languages[i])));
+    }
+}
+
 int64_t GreenlightCareer::submit_studio_command(const String &command_id, const String &action, const Dictionary &args,
                                                 int64_t expected_revision)
 {
@@ -468,6 +488,7 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     a.movie_id = int64_t(args.get("movie_id", int64_t(0)));
     // T6.1 premium formats (screen_format.code).
     a.format = to_std(String(args.get("format", "")));
+    read_license_args(args, a);
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
     {
@@ -609,6 +630,59 @@ Dictionary GreenlightCareer::get_format_options(int64_t project_id)
         formats.push_back(fd);
     }
     d["formats"] = formats;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_license_quote(const Dictionary &args)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::StudioArgs a;
+    read_license_args(args, a);
+    ac::LicenseQuote q;
+    std::string error;
+    const bool ok = runtime_->license_quote_for_player(int64_t(args.get("movie_id", int64_t(0))), a.platform_id, ac::license_terms_from(a), q, error);
+    d["ok"] = ok;
+    d["error"] = to_godot(error);
+    d["movie_id"] = q.movie_id;
+    d["title"] = to_godot(q.title);
+    d["language_code"] = to_godot(q.language_code);
+    d["language_name"] = to_godot(q.language_name);
+    d["platform_id"] = q.platform_id;
+    d["platform_name"] = to_godot(q.platform_name);
+    d["executive"] = to_godot(q.executive);
+    d["currency_code"] = to_godot(q.currency);
+    d["earliest_start"] = q.earliest_start;
+    d["earliest_start_date"] = to_godot(greenlight::core::calendar::format_minute(q.earliest_start));
+    d["problem"] = to_godot(q.problem);
+    d["low_minor"] = q.low_minor;
+    d["high_minor"] = q.high_minor;
+    d["views_12_weeks"] = q.views_12_weeks;
+    d["bonus_target"] = q.bonus_target;
+    d["premiere"] = q.premiere;
+    d["screening_useful"] = q.screening_useful;
+    d["screened"] = q.screened;
+    d["screening_minor"] = q.screening_minor;
+    d["open_negotiation_id"] = q.open_negotiation_id;
+    Array markets;
+    for (const ac::LicenseMarketOption &m : q.markets)
+    {
+        Dictionary md;
+        md["market_id"] = m.market_id;
+        md["name"] = to_godot(m.name);
+        md["language_code"] = to_godot(m.language_code);
+        md["language_name"] = to_godot(m.language_name);
+        md["subscribers"] = m.subscribers;
+        md["earliest_start"] = m.earliest_start;
+        md["blocked"] = to_godot(m.blocked);
+        markets.push_back(md);
+    }
+    d["markets"] = markets;
     return d;
 }
 

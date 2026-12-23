@@ -11,6 +11,7 @@ const SHAPES := {
 	"productions": "<path d='M4 10h16v9.5H4z'/><path d='m4 10-.8-3.8L19 3.5l.8 3.3z'/><path d='m8 5.4 2 3.4M13 4.6l2 3.3'/>",
 	"box_office": "<path d='M3.5 8V6h17v2a2.2 2.2 0 0 0 0 4.4V14a2.2 2.2 0 0 0 0 2v2h-17v-2a2.2 2.2 0 0 0 0-4.4V8z'/><path d='M14.5 6.5v2M14.5 11v2M14.5 15.5v2'/>",
 	"awards": "<path d='M7.5 4h9v5.5a4.5 4.5 0 0 1-9 0z'/><path d='M7.5 5.5H4.2c0 3.2 1.2 4.8 3.6 5M16.5 5.5h3.3c0 3.2-1.2 4.8-3.6 5M12 14v3.5M8.5 20h7l-1-2.5h-5z'/>",
+	"streaming": "<rect x='3.5' y='5' width='17' height='11.5' rx='1.5'/><path d='M8.5 20h7'/><path d='m10.2 8.1 4.4 2.65-4.4 2.65z' fill='#fff'/>",
 	"industry": "<rect x='3.5' y='8.5' width='11.5' height='9' rx='1.5'/><path d='m15 12 5.5-3v8L15 14.5z'/><circle cx='6.7' cy='5.8' r='2'/><circle cx='11.8' cy='5.8' r='2'/>",
 	"world": "<circle cx='12' cy='12' r='8.3'/><path d='M3.7 12h16.6M12 3.7c5 5 5 11.6 0 16.6M12 3.7c-5 5-5 11.6 0 16.6'/>",
 	"companies": "<path d='M5 20V4.5h8.5V20M13.5 9.5H19V20M3.5 20h17'/><path d='M8 8h2.5M8 11.5h2.5M8 15h2.5M16.2 13v.1M16.2 16v.1'/>",
@@ -55,7 +56,9 @@ const EVENTS := {
 	"talent.offer_response": "handshake", "development.script_draft": "script", "production.stage_end": "productions",
 	"marketing.campaign_week": "megaphone", "release.daily": "box_office", "awards.reminder": "awards",
 	"awards.entries": "awards", "awards.nominations": "awards", "awards.ceremony": "star",
-	"format.mastering_due": "screen", "format.network_review": "screen",
+	"format.mastering_due": "screen", "format.network_review": "screen", "license.turn": "handshake", "license.lapse": "streaming",
+	"license.premiere": "streaming", "license.ends": "streaming", "license.review": "streaming", "license.payment": "money",
+	"streaming.monthly_review": "streaming", "streaming.weekly": "streaming",
 }
 
 static var _cache: Dictionary = {}
@@ -79,7 +82,7 @@ static func event_icon(kind: String) -> String:
 
 ## Inbox kinds are named after what they report ("format.approved", "award_ceremony", "release_opened"...).
 static func mail_icon(kind: String) -> String:
-	for pair in [["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
+	for pair in [["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
 			["script", "script"], ["release", "box_office"], ["box_office", "box_office"], ["settle", "money"], ["production", "productions"],
 			["stage", "productions"], ["campaign", "megaphone"], ["market", "world"], ["world", "world"], ["year", "world"]]:
 		if kind.find(pair[0]) >= 0:

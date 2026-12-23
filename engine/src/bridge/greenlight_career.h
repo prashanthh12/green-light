@@ -64,6 +64,7 @@ namespace godot
         Dictionary get_award_entry_options(int64_t award_event_id);
         /** T6.1: premium cameras and masters for one of the player's projects, with prices, dates and reasons. */
         Dictionary get_format_options(int64_t project_id);
+        Dictionary get_license_quote(const Dictionary &args);
         int64_t submit_export(const String &destination_path);
         int64_t submit_import(const String &source_path, bool replace_existing = false);
         void request_cancel();

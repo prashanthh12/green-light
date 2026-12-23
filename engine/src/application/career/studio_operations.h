@@ -117,7 +117,11 @@ namespace greenlight::application::career
         CancelRelease = 14,
         EnterAward = 15,    // T6.4 (awards.h)
         OrderCapture = 16,  // T6.1 (premium_formats.h)
-        OrderMastering = 17
+        OrderMastering = 17,
+        OfferLicense = 18,  // T6.2 (streaming_rights.h)
+        AcceptLicense = 19,
+        DeclineLicense = 20,
+        LicenseScreening = 21
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -146,6 +150,16 @@ namespace greenlight::application::career
         std::int64_t movie_id = 0;
         // T6.1 premium formats (screen_format.code)
         std::string format;
+        // T6.2 streaming licences (movie_id above, fee in amount_minor)
+        std::int64_t platform_id = 0;
+        std::int64_t negotiation_id = 0;
+        std::int64_t starts_at = 0;
+        std::int64_t months = 0;
+        std::vector<std::int64_t> markets;
+        std::vector<std::string> languages;
+        bool exclusive = true;
+        std::string payment_plan;
+        std::int64_t bonus_bp = 0;
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */

@@ -314,7 +314,7 @@ func _render_entries(e: Dictionary) -> void:
 	var fee := int(opts.get("fee_minor", 0))
 	var rules := "Entry fee %s per film, paid now and not refunded." % hq._home_money(fee)
 	if festival:
-		rules += " A festival shows world premieres only: a film that opens in cinemas before the festival, or competes at another festival, cannot win. Festivals take no campaigns."
+		rules += " A festival shows world premieres only: a film that opens in cinemas or streams before the festival, or competes at another festival, cannot win. Festivals take no campaigns."
 	elif bool(opts.get("campaigns_allowed", false)):
 		rules += " An optional campaign raises the jury's view of a film by up to %.1f points; %s buys half of that. Spending is final." % [
 			CareerTheme.rounded(float(int(opts.get("campaign_max_bonus", 0))) / 100.0, 1), hq._home_money(int(opts.get("campaign_half_minor", 0)))]

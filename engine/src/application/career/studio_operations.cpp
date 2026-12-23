@@ -3,6 +3,7 @@
 #include "awards.h"
 
 #include "premium_formats.h"
+#include "streaming_rights.h"
 #include "release_operations.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -2015,6 +2016,8 @@ namespace greenlight::application::career
             {StudioAction::StartCampaign, "start_campaign"}, {StudioAction::PlanRelease, "plan_release"},
             {StudioAction::CancelRelease, "cancel_release"}, {StudioAction::EnterAward, "enter_award"},
             {StudioAction::OrderCapture, "order_capture"}, {StudioAction::OrderMastering, "order_mastering"},
+            {StudioAction::OfferLicense, "offer_license"}, {StudioAction::AcceptLicense, "accept_license"},
+            {StudioAction::DeclineLicense, "decline_license"}, {StudioAction::LicenseScreening, "license_screening"},
         };
     }
 
@@ -2054,6 +2057,13 @@ namespace greenlight::application::career
             // Award entry fields join the same way, so earlier command hashes are unchanged.
             if (a.award_event_id != 0 || a.movie_id != 0) s += "|a" + num(a.award_event_id) + ":" + num(a.movie_id);
             if (!a.format.empty()) s += "|f" + num(static_cast<std::int64_t>(a.format.size())) + ":" + a.format;
+            if (a.platform_id != 0 || a.negotiation_id != 0)
+            {
+                s += "|l" + num(a.platform_id) + ":" + num(a.negotiation_id) + ":" + num(a.starts_at) + ":" + num(a.months) + ":" + (a.exclusive ? "1" : "0") + ":" +
+                     num(a.bonus_bp) + ":" + num(static_cast<std::int64_t>(a.payment_plan.size())) + ":" + a.payment_plan;
+                for (std::int64_t m : a.markets) s += "|m" + num(m);
+                for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
+            }
             return s;
         }
     }
@@ -2098,6 +2108,10 @@ namespace greenlight::application::career
         case StudioAction::EnterAward: r = op_enter_award(ctx, actor, a.award_event_id, a.movie_id, a.amount_minor); break;
         case StudioAction::OrderCapture: r = op_order_capture(ctx, actor, a.project_id, a.format); break;
         case StudioAction::OrderMastering: r = op_order_mastering(ctx, actor, a.project_id, a.format); break;
+        case StudioAction::OfferLicense: r = op_offer_license(ctx, actor, a.movie_id, a.platform_id, license_terms_from(a)); break;
+        case StudioAction::AcceptLicense: r = op_accept_license(ctx, actor, a.negotiation_id); break;
+        case StudioAction::DeclineLicense: r = op_decline_license(ctx, actor, a.negotiation_id); break;
+        case StudioAction::LicenseScreening: r = op_license_screening(ctx, actor, a.movie_id, a.platform_id); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());

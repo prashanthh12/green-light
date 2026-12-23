@@ -236,6 +236,17 @@ func _render_movie(movie_id: int) -> void:
 			{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
 		], "admissions", false, 150)
 		mk.money_lookup = hq._money_lookup
+	var streams: Dictionary = client.query({"kind": "movie_streaming", "entity_id": movie_id, "limit": 1})
+	if int(streams.get("total", 0)) > 0:
+		_body.add_child(CareerTheme.heading("Streaming", 18))
+		_table({"kind": "movie_streaming", "entity_id": movie_id}, [
+			{"key": "platform_name", "title": "Platform", "width": 140, "art": "crest"},
+			{"key": "markets", "title": "Markets", "width": 200},
+			{"key": "state", "title": "Status", "width": 90, "labels": {"signed": "Starts later", "streaming": "Streaming", "expired": "Ended"}},
+			{"key": "starts_at", "title": "From", "fmt": "date", "width": 105, "expand": false},
+			{"key": "ends_at", "title": "Until", "fmt": "date", "width": 105, "expand": false},
+			{"key": "views", "title": "Views", "fmt": "int", "width": 110},
+		], "starts", false, 130)
 	_awards_section("movie_awards", movie_id, false)
 
 

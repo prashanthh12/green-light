@@ -1,6 +1,7 @@
 #include "release_operations.h"
 #include "career_outcomes.h"
 #include "premium_formats.h"
+#include "streaming_rights.h"
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
@@ -218,6 +219,7 @@ namespace greenlight::application::career
             std::int64_t gross_total = 0;
             std::int64_t last_week_demand = 0;
             std::optional<std::int64_t> ended_at;
+            std::int64_t streams_at = 0; // first licensed streaming day in this market (0: none)
             std::int64_t runtime = 120;
             std::int64_t quality = 5000; // hidden; used only inside the simulation
             std::string title;
@@ -235,7 +237,9 @@ namespace greenlight::application::career
                 "r.release_at,r.booking_opens_at,rm.awareness,rm.anticipation,rm.star_power,rm.genre_fit,rm.language_bp,rm.wom,rm.wom_weight,"
                 "rm.admissions_total,rm.gross_total_minor,rm.last_week_demand,rm.ended_at,v.runtime_minutes,"
                 "COALESCE((SELECT qa.overall_score FROM quality_assessment qa WHERE qa.movie_id=r.movie_id ORDER BY qa.assessed_at DESC LIMIT 1),5000),"
-                "mv.title,mv.genre_code "
+                "mv.title,mv.genre_code,"
+                "COALESCE((SELECT min(g.starts_at) FROM rights_grant g JOIN rights_market gm ON gm.grant_id=g.id AND gm.market_id=rm.market_id "
+                " WHERE g.movie_id=r.movie_id AND g.state IN('signed','streaming')),0) "
                 "FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN distribution_contract c ON c.id=rm.contract_id "
                 "JOIN movie_version v ON v.id=r.version_id JOIN movie mv ON mv.id=r.movie_id "
                 "WHERE r.status IN('planned','booking','playing') ORDER BY rm.run_id,rm.market_id;");
@@ -268,6 +272,7 @@ namespace greenlight::application::career
                 r.quality = q.col_i(23);
                 r.title = q.col_t(24);
                 r.genre = q.col_t(25);
+                r.streams_at = q.col_i(26);
                 out.push_back(std::move(r));
             }
             return q.ok() ? true : q.fail_into(e);
@@ -324,8 +329,10 @@ namespace greenlight::application::career
         std::int64_t attraction(const RunMarket& r, std::int64_t day)
         {
             if (day < r.release_at) return 0;
-            return attraction_raw(r.awareness, appeal_of(r.anticipation, r.star, r.genre_fit, r.wom, r.wom_weight),
-                                  novelty_bp(r.release_at, r.wom, day), r.language_bp, r.wom);
+            const std::int64_t a = attraction_raw(r.awareness, appeal_of(r.anticipation, r.star, r.genre_fit, r.wom, r.wom_weight),
+                                                  novelty_bp(r.release_at, r.wom, day), r.language_bp, r.wom);
+            // Some people wait for a streaming date they know about, and most stay home once it has come.
+            return a * cinema_after_streaming_bp(r.release_at, r.streams_at, day) / 10000;
         }
 
         bool plays_on(const RunMarket& r, std::int64_t day)
@@ -375,39 +382,6 @@ namespace greenlight::application::career
                 "WHERE mv.project_id=? AND v.state='approved' AND v.format='2d' ORDER BY v.id LIMIT 1;");
             q.i(project_id);
             if (q.next()) out = FilmInputs{q.col_i(0), q.col_i(1), q.col_i(2), q.col_t(3), q.col_t(4), q.col_t(5)};
-            return q.ok() ? true : q.fail_into(e);
-        }
-
-        bool star_power(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t& out, std::string* e)
-        {
-            out = 0;
-            std::vector<std::int64_t> people;
-            {
-                Sql q(conn,
-                    "SELECT person_id FROM movie_credit WHERE movie_id=? AND (role_kind='director' OR (role_kind='lead_actor' AND billing_order<=2)) "
-                    "ORDER BY role_kind,billing_order;");
-                q.i(movie_id);
-                while (q.next()) people.push_back(q.col_i(0));
-                if (!q.ok()) return q.fail_into(e);
-            }
-            if (people.empty()) return true;
-            std::int64_t sum = 0;
-            for (std::int64_t p : people)
-            {
-                std::int64_t pop = 0;
-                if (!studio_detail::person_popularity(conn, p, market_id, pop)) return fail(e, conn.last_error());
-                sum += pop;
-            }
-            out = sum / static_cast<std::int64_t>(people.size());
-            return true;
-        }
-
-        bool genre_fit(SqliteConnection& conn, std::int64_t market_id, const std::string& genre, std::int64_t& out, std::string* e)
-        {
-            out = 5000;
-            Sql q(conn, "SELECT affinity FROM market_genre_affinity WHERE market_id=? AND genre_code=?;");
-            q.i(market_id).t(genre);
-            if (q.next()) out = q.col_i(0);
             return q.ok() ? true : q.fail_into(e);
         }
 
@@ -473,6 +447,39 @@ namespace greenlight::application::career
         }
     }
 
+    bool film_star_power(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t& out, std::string* e)
+    {
+        out = 0;
+        std::vector<std::int64_t> people;
+        {
+            Sql q(conn,
+                "SELECT person_id FROM movie_credit WHERE movie_id=? AND (role_kind='director' OR (role_kind='lead_actor' AND billing_order<=2)) "
+                "ORDER BY role_kind,billing_order;");
+            q.i(movie_id);
+            while (q.next()) people.push_back(q.col_i(0));
+            if (!q.ok()) return q.fail_into(e);
+        }
+        if (people.empty()) return true;
+        std::int64_t sum = 0;
+        for (std::int64_t p : people)
+        {
+            std::int64_t pop = 0;
+            if (!studio_detail::person_popularity(conn, p, market_id, pop)) return fail(e, conn.last_error());
+            sum += pop;
+        }
+        out = sum / static_cast<std::int64_t>(people.size());
+        return true;
+    }
+
+    bool film_genre_fit(SqliteConnection& conn, std::int64_t market_id, const std::string& genre, std::int64_t& out, std::string* e)
+    {
+        out = 5000;
+        Sql q(conn, "SELECT affinity FROM market_genre_affinity WHERE market_id=? AND genre_code=?;");
+        q.i(market_id).t(genre);
+        if (q.next()) out = q.col_i(0);
+        return q.ok() ? true : q.fail_into(e);
+    }
+
     std::int64_t shows_per_screen_for_runtime(std::int64_t runtime_minutes) noexcept
     {
         if (runtime_minutes <= 0) return 0;
@@ -519,8 +526,8 @@ namespace greenlight::application::career
         std::int64_t awareness = 0, anticipation = 0, star = 0, fit = 0;
         bool found = false;
         if (!audience_now(conn, project_id, market_id, awareness, anticipation, found, e)) return false;
-        if (!star_power(conn, film->movie_id, market_id, star, e)) return false;
-        if (!genre_fit(conn, market_id, film->genre, fit, e)) return false;
+        if (!film_star_power(conn, film->movie_id, market_id, star, e)) return false;
+        if (!film_genre_fit(conn, market_id, film->genre, fit, e)) return false;
         const std::int64_t language = film->language == mit->second.language ? 10000 : kForeignLanguageBp;
         out.eligible = true;
         out.push_awareness = release_push_awareness(d.reputation);
@@ -594,6 +601,9 @@ namespace greenlight::application::career
                 if (!q.one(circuits, &e)) return from_error(e);
             }
             if (circuits == 0) return OpResult::error("invalid_command", mit->second.name + " has no cinemas to book.");
+            std::string licensed;
+            if (!streaming_blocks_release(conn, film->movie_id, a.market_id, release_at, licensed, &e)) return from_error(e);
+            if (!licensed.empty()) return OpResult::error("invalid_command", licensed);
             DistributionQuote quote;
             if (!quote_distribution(conn, project_id, a.market_id, a.distributor_id, quote, &e)) return from_error(e);
             if (!quote.eligible) return OpResult::error("invalid_command", quote.reason);
@@ -633,8 +643,8 @@ namespace greenlight::application::career
             std::int64_t awareness = 0, anticipation = 0, star = 0, fit = 0;
             bool found = false;
             if (!audience_now(conn, project_id, a.market_id, awareness, anticipation, found, &e)) return from_error(e);
-            if (!star_power(conn, film->movie_id, a.market_id, star, &e)) return from_error(e);
-            if (!genre_fit(conn, a.market_id, film->genre, fit, &e)) return from_error(e);
+            if (!film_star_power(conn, film->movie_id, a.market_id, star, &e)) return from_error(e);
+            if (!film_genre_fit(conn, a.market_id, film->genre, fit, &e)) return from_error(e);
             const std::int64_t language = film->language == m.language ? 10000 : kForeignLanguageBp;
             Sql rm(conn,
                 "INSERT INTO release_market(run_id,market_id,contract_id,status,awareness,anticipation,star_power,genre_fit,language_bp) "

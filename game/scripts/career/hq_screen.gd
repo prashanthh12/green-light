@@ -11,6 +11,7 @@ const ProductionsPage = preload("res://scripts/career/productions_page.gd")
 const BoxOfficePage = preload("res://scripts/career/box_office_page.gd")
 const ProfileDialog = preload("res://scripts/career/profile_dialog.gd")
 const AwardsPage = preload("res://scripts/career/awards_page.gd")
+const StreamingPage = preload("res://scripts/career/streaming_page.gd")
 const Ceremony = preload("res://scripts/career/ceremony.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const Icons = preload("res://components/icons.gd")
@@ -18,7 +19,7 @@ const CrestArt = preload("res://components/crest_art.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Box Office", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Box Office", "Streaming", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const EVENT_LABELS := {
@@ -36,6 +37,14 @@ const EVENT_LABELS := {
 	"awards.ceremony": "Award ceremony",
 	"format.mastering_due": "Premium master delivery",
 	"format.network_review": "New premium screens open",
+	"license.turn": "Streaming rights talks",
+	"license.lapse": "A platform's offer lapses",
+	"license.premiere": "A film starts streaming",
+	"license.ends": "A streaming licence ends",
+	"license.review": "Twelve weeks of streaming",
+	"license.payment": "Streaming licence payment",
+	"streaming.monthly_review": "Platforms look for films",
+	"streaming.weekly": "Streaming week ends",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
 const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology"}
@@ -73,6 +82,8 @@ var selected_project_id: int = 0
 var _productions = null
 var _box_office = null
 var selected_run_id: int = 0
+var _streaming = null
+var selected_license_movie_id: int = 0
 var _awards = null
 var selected_award_event_id: int = 0
 var _ceremony = null
@@ -381,6 +392,7 @@ func show_page(idx: int) -> void:
 	_history_table = null
 	_productions = null
 	_box_office = null
+	_streaming = null
 	_awards = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
@@ -391,13 +403,14 @@ func show_page(idx: int) -> void:
 		2: _page_calendar(page)
 		3: _page_productions(page)
 		4: _page_box_office(page)
-		5: _page_awards(page)
-		6: _page_industry(page)
-		7: _page_world(page)
-		8: _page_companies(page)
-		9: _page_talent(page)
-		10: _page_films(page)
-		11: _page_finances(page)
+		5: _page_streaming(page)
+		6: _page_awards(page)
+		7: _page_industry(page)
+		8: _page_world(page)
+		9: _page_companies(page)
+		10: _page_talent(page)
+		11: _page_films(page)
+		12: _page_finances(page)
 
 
 # Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
@@ -449,6 +462,8 @@ func _refresh_page() -> void:
 		_productions.refresh()
 	if _box_office != null:
 		_box_office.refresh()
+	if _streaming != null and is_instance_valid(_streaming):
+		_streaming.refresh()
 	if _awards != null and is_instance_valid(_awards):
 		_awards.refresh()
 
@@ -658,7 +673,7 @@ func _home_step(parent: Control, st: Dictionary, ruled: bool) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	parent.add_child(row)
-	var icon: String = {"Productions": "productions", "Box Office": "box_office", "Awards": "awards"}.get(String(st.get("page", "")), "money")
+	var icon: String = {"Productions": "productions", "Box Office": "box_office", "Streaming": "streaming", "Awards": "awards"}.get(String(st.get("page", "")), "money")
 	row.add_child(Icons.rect("warning" if warn else icon, 20, CareerTheme.AMBER_WARN if warn else CareerTheme.BORDER_SOFT))
 	var l := Label.new()
 	l.text = String(st.get("text", ""))
@@ -715,6 +730,11 @@ func next_steps() -> Array:
 			_: text = "%s is in cinemas: %s admissions so far." % [r.get("title", ""), PagedTable._group(int(r.get("admissions", 0)))]
 		steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
 	var projects: Array = client.query({"kind": "projects", "role": "", "limit": 100}).get("rows", [])
+	var films: Array = client.query({"kind": "license_films", "limit": 50}).get("rows", [])
+	for f in films:
+		# A film that opens on a platform has found its release.
+		if f.get("platforms") != null:
+			releasing[int(f.get("project_id", 0))] = true
 	var in_works := 0
 	for p in projects:
 		var stage := String(p.get("stage", ""))
@@ -751,6 +771,16 @@ func next_steps() -> Array:
 							"page": "Productions", "button": "See Formats", "project_id": pid})
 	if in_works == 0 and runs.is_empty():
 		steps.append({"text": "Nothing is in production. Start a new project or develop a director's pitch.", "page": "Productions", "button": "New Project"})
+	# Platforms waiting for an answer, then one film that has left cinemas and streams nowhere.
+	for n in client.query({"kind": "license_negotiations", "role": "waiting", "sort": "expires", "ascending": true, "limit": 5}).get("rows", []):
+		steps.append({"text": "%s offers %s to stream %s; the offer stands until %s." % [n.get("platform_name", ""), _home_money(int(n.get("fee_minor", 0))), n.get("title", ""),
+			n.get("expires_at_date", "")], "page": "Streaming", "button": "See Offer", "movie_id": int(n.get("movie_id", 0))})
+	if int(client.query({"kind": "platforms", "limit": 1}).get("total", 0)) > 0:
+		for f in films:
+			if String(f.get("stage", "")) == "catalogue" and f.get("platforms") == null and int(f.get("talks", 0)) == 0:
+				steps.append({"text": "Nobody streams %s: it can be licensed to a platform for a limited time." % f.get("title", ""), "page": "Streaming", "button": "License It",
+					"movie_id": int(f.get("id", 0))})
+				break
 	var uuid := String(_summary().get("uuid", ""))
 	var now := int(_summary().get("current_minute", 0))
 	# Entries closing within 45 days for which the player has a qualifying film not yet entered.
@@ -804,6 +834,8 @@ func _follow_step(st: Dictionary) -> void:
 		selected_project_id = int(st.get("project_id", 0))
 	if int(st.get("run_id", 0)) > 0:
 		selected_run_id = int(st.get("run_id", 0))
+	if int(st.get("movie_id", 0)) > 0:
+		selected_license_movie_id = int(st.get("movie_id", 0))
 	if int(st.get("award_event_id", 0)) > 0:
 		selected_award_event_id = int(st.get("award_event_id", 0))
 	show_page_named(String(st.get("page", "Home")))
@@ -894,6 +926,13 @@ func _show_mail(r: Dictionary) -> void:
 			open.text = "Open Awards"
 			open.pressed.connect(func() -> void: open_awards(eid))
 			_inbox_actions.add_child(open)
+	elif kind.begins_with("license.") or kind.begins_with("streaming."):
+		var deal = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var film_id := int(deal.get("movie_id", 0)) if deal is Dictionary else 0
+		var see := Button.new()
+		see.text = "See Offer" if kind == "license.offer" else "Open Streaming"
+		see.pressed.connect(func() -> void: open_streaming(film_id))
+		_inbox_actions.add_child(see)
 	elif kind.begins_with("format."):
 		var info = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var pid := int(info.get("project_id", 0)) if info is Dictionary else 0
@@ -960,6 +999,25 @@ func open_premium_formats() -> void:
 
 func box_office():
 	return _box_office
+
+
+func _page_streaming(page: VBoxContainer) -> void:
+	_streaming = StreamingPage.new()
+	page.add_child(_streaming)
+	_streaming.setup(self)
+	if selected_license_movie_id > 0:
+		_streaming.select_film(selected_license_movie_id)
+
+
+func streaming():
+	return _streaming
+
+
+## Opens Streaming at one of the player's films (0: the overview).
+func open_streaming(movie_id: int) -> void:
+	if movie_id > 0:
+		selected_license_movie_id = movie_id
+	show_page_named("Streaming")
 
 
 func _page_awards(page: VBoxContainer) -> void:
