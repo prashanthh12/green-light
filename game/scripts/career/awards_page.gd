@@ -77,13 +77,13 @@ func _build() -> void:
 	_editions = PagedTable.new()
 	left.add_child(_editions)
 	_editions.configure(client, {"kind": "award_editions"}, [
-		{"key": "body_name", "title": "Awards", "width": 186},
-		{"key": "edition", "title": "Year", "width": 64, "expand": false},
-		{"key": "status", "title": "Status", "width": 80, "labels": STATUS_LABELS,
+		{"key": "body_name", "title": "Awards", "width": 112},
+		{"key": "edition", "title": "Year", "width": 50, "whole": true, "expand": false},
+		{"key": "status", "title": "Status", "width": 72, "whole": true, "labels": STATUS_LABELS,
 			"tones": {"open": CareerTheme.ICE_PASS, "skipped": CareerTheme.TEXT_MUTED}},
-		{"key": "entries_close_at", "title": "Entries close", "fmt": "date", "sort": "entries", "width": 104, "expand": false},
-		{"key": "ceremony_at", "title": "Ceremony", "fmt": "date", "sort": "ceremony", "width": 100, "expand": false},
-		{"key": "my_nominations", "title": "Yours", "fmt": "int", "width": 56},
+		{"key": "entries_close_at", "title": "Entries close", "fmt": "date", "sort": "entries", "width": 104, "expand": false, "spare": 3},
+		{"key": "ceremony_at", "title": "Ceremony", "fmt": "date", "sort": "ceremony", "width": 100, "expand": false, "spare": 2},
+		{"key": "my_nominations", "title": "Yours", "fmt": "int", "width": 56, "spare": 1},
 	], "ceremony", false, 25)
 	_tables.append(_editions)
 	_editions.row_selected.connect(func(r: Dictionary) -> void:

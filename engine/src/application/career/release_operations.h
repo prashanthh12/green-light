@@ -5,6 +5,7 @@
 #include "studio_operations.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,6 +40,51 @@ namespace greenlight::application::career
                              const std::vector<DistributionAssignment>& assignments);
     /** Withdraws a planned release before bookings open; the film returns to release_ready. */
     OpResult op_cancel_release(StudioContext& ctx, std::int64_t actor, std::int64_t project_id);
+
+    // ------------------------------------------------------------ shared with re-releases (T6.5, rereleases.h)
+    /** Checks that a day can be an opening day: a Friday, two weeks to a year ahead. */
+    OpResult check_opening_day(std::int64_t release_at, std::int64_t now);
+    bool market_has_cinemas(persistence::sqlite::SqliteConnection& conn, std::int64_t market_id, bool& out, std::string* error_message);
+
+    /** Where a run starts in one market. A first run has no word of mouth yet and everybody's curiosity. */
+    struct RunMarketStart
+    {
+        std::int64_t market_id = 0;
+        std::int64_t distributor_id = 0;
+        std::int64_t awareness = 0;
+        std::int64_t anticipation = 0;
+        std::int64_t star = 0;
+        std::int64_t genre_fit = 0;
+        std::int64_t language_bp = 10000;
+        std::optional<std::int64_t> wom;
+        std::int64_t wom_weight = 0;
+        std::int64_t interest_bp = 10000;
+    };
+    struct RunPlan
+    {
+        std::int64_t producer_id = 0;
+        std::int64_t project_id = 0;
+        std::int64_t movie_id = 0;
+        std::int64_t version_id = 0;
+        bool returning = false;
+        std::optional<std::int64_t> marathon_id;
+        std::optional<std::int64_t> print_rating;
+        std::int64_t release_at = 0;
+        std::vector<RunMarketStart> markets;
+    };
+    /** Writes a checked plan down: the run, one contract with TEST-ONLY terms per market, and the daily market event. */
+    bool book_run(StudioContext& ctx, const RunPlan& plan, std::int64_t& run_id, std::string* error_message);
+
+    /** How the curiosity about a returning film fades from day to day (bp of the opening day). */
+    std::int64_t return_novelty_bp(std::int64_t release_at, std::int64_t day) noexcept;
+    struct ReturnForecast
+    {
+        std::int64_t share_bp = 0;    // of the market's cinema-goers on the opening day
+        std::int64_t admissions = 0;  // over the run, in an ordinary season
+    };
+    /** What the trade expects of a returning film in one market, from public facts alone. */
+    bool forecast_return(persistence::sqlite::SqliteConnection& conn, const RunMarketStart& start, std::int64_t release_at, std::int64_t weeks,
+                         std::int64_t runtime, std::int64_t streams_at, ReturnForecast& out, std::string* error_message);
 
     /** Public forecast a distributor uses to accept or decline a film in its market. */
     struct DistributionQuote

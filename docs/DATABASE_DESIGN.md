@@ -288,6 +288,19 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 - `audience_snapshot` and `project_plan` were rebuilt to allow the new sources and the new origin.
 - Ledger account: `4850`.
 
+**Implemented (T6.5, migration `012_rereleases.sql`, provisional rules `t6-rereleases-1`, ADR 0015):**
+- `release_run`: gained the kind `re_release`, `marathon_id` and `print_rating`. A film has exactly one original run. A completed or withdrawn run, and its rows in `release_market`, can no longer be changed.
+- `release_market`: gained `interest_bp`, the interest in a returning film compared with a new one (10000 for a first run).
+- `rerelease_reason`: why people come again, for each run and market. The parts add up to the interest.
+- `movie_version`: gained `edition` (original, restored, director's cut) and the methods `restoration`, `recut` and `dub`.
+- `edition_job`: a restoration, director's cut or dub being made.
+- `marathon`: films of one series that return together. Each has its own run.
+- `rerelease_proposal`: a distributor's wish to show a film again, the advance it offers, and how much has been paid back. Once answered, only that amount can grow.
+- `viral_moment`: an old film that everybody talks about.
+- `movie_market_run` (view): every run in every market, with the headline market of films from before the career. Lifetime totals are summed from it and never stored.
+- `audience_snapshot` was rebuilt to allow the new source.
+- Ledger account: `5650`.
+
 **Implemented (T6.4, migration `007_awards.sql`, provisional rules `t6-awards-1`, ADR 0010 and its addendum):**
 - `award_body`: scope `national` (one per market), `international` (exactly one, no market) or `festival` (three, hosted by the largest markets).
 - `award_event`: one edition per body and year. It holds:

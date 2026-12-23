@@ -18,6 +18,7 @@ const SHAPES := {
 	"talent": "<circle cx='12' cy='8' r='3.8'/><path d='M4.8 20c.4-4.4 3.2-6.4 7.2-6.4s6.8 2 7.2 6.4'/>",
 	"other_rights": "<path d='M4 4.5h7.4l8.8 8.6-7.2 7.1L4 11.6z'/><circle cx='8.1' cy='8.5' r='1.4'/>",
 	"franchises": "<rect x='3.5' y='8' width='8.5' height='12' rx='1.2'/><path d='M8 8V5.7a1.2 1.2 0 0 1 1.2-1.2h6.6A1.2 1.2 0 0 1 17 5.7v10.1a1.2 1.2 0 0 1-1.2 1.2H12'/><path d='M17 7.5h1.8a1.2 1.2 0 0 1 1.2 1.2V13'/>",
+	"back_catalogue": "<path d='M4.6 9.2a8 8 0 1 1-.5 4.3'/><path d='M4 4.8v4.6h4.6'/><path d='m10.2 8.9 4.9 3.1-4.9 3.1z' fill='#fff'/>",
 	"television": "<rect x='3.5' y='7.5' width='17' height='11.5' rx='1.5'/><path d='m8.5 3.5 3.5 4 3.5-4'/><path d='M16.5 11v4'/>",
 	"music": "<circle cx='7.5' cy='17' r='2.7'/><circle cx='17' cy='15' r='2.7'/><path d='M10.2 17V6.5l9.5-2V15'/><path d='m10.2 10 9.5-2'/>",
 	"film_library": "<rect x='3.5' y='5' width='17' height='14' rx='1'/><path d='M7.5 5v14M16.5 5v14M3.5 9.7h4M3.5 14.3h4M16.5 9.7h4M16.5 14.3h4'/>",
@@ -65,6 +66,7 @@ const EVENTS := {
 	"streaming.monthly_review": "streaming", "streaming.weekly": "streaming",
 	"ancillary.turn": "handshake", "ancillary.lapse": "other_rights", "ancillary.starts": "other_rights", "ancillary.ends": "other_rights",
 	"ancillary.payment": "money", "ancillary.airing": "television", "ancillary.remake": "productions", "ancillary.monthly": "other_rights",
+	"legacy.edition_due": "screen", "legacy.proposal_lapse": "back_catalogue", "legacy.monthly": "back_catalogue",
 	"franchise.turn": "handshake", "franchise.lapse": "franchises", "franchise.permit_end": "franchises",
 }
 
@@ -89,7 +91,7 @@ static func event_icon(kind: String) -> String:
 
 ## Inbox kinds are named after what they report ("format.approved", "award_ceremony", "release_opened"...).
 static func mail_icon(kind: String) -> String:
-	for pair in [["franchise", "franchises"], ["rights.royalty", "money"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
+	for pair in [["legacy", "back_catalogue"], ["franchise", "franchises"], ["rights.royalty", "money"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
 			["script", "script"], ["release", "box_office"], ["box_office", "box_office"], ["settle", "money"], ["production", "productions"],
 			["stage", "productions"], ["campaign", "megaphone"], ["market", "world"], ["world", "world"], ["year", "world"]]:
 		if kind.find(pair[0]) >= 0:

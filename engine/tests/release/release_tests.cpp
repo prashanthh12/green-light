@@ -275,7 +275,8 @@ namespace
             if (stage == "development" && script && !drafting)
             {
                 const ac::CommandResult r = studio(svc, ac::StudioAction::Greenlight, project_args(project));
-                CHECK(r.ok, "greenlight: " + r.error_code + " " + r.error);
+                // Rivals may have booked somebody meanwhile; like a player, wait until the dates fit.
+                CHECK(r.ok || r.error_code == "schedule_conflict", "greenlight: " + r.error_code + " " + r.error);
             }
             REQUIRE(advance_days(svc, 7, why));
         }
@@ -404,7 +405,7 @@ namespace
     bool check_release_invariants(SqliteConnection& c, std::string& why)
     {
         CHECK(scalar(c,
-                  "SELECT count(*) FROM release_run r WHERE r.status='completed' AND EXISTS(SELECT 1 FROM release_market m WHERE m.run_id=r.id "
+                  "SELECT count(*) FROM release_run r WHERE r.status='completed' AND r.kind='original' AND EXISTS(SELECT 1 FROM release_market m WHERE m.run_id=r.id "
                   "AND m.status<>'cancelled') AND (NOT EXISTS(SELECT 1 FROM film_result f WHERE f.run_id=r.id) "
                   "OR NOT EXISTS(SELECT 1 FROM reputation_history h WHERE h.run_id=r.id));") == 0,
               "every completed run has a public result and a reputation change (t5-outcome-1)");
@@ -466,7 +467,7 @@ namespace
               "one active release per film");
         CHECK(scalar(c, "SELECT count(*) FROM release_run r JOIN project p ON p.id=r.project_id WHERE r.status='playing' AND p.stage<>'released';") == 0,
               "playing films are in the released stage");
-        CHECK(scalar(c, "SELECT count(*) FROM release_run r JOIN project p ON p.id=r.project_id WHERE r.status='completed' AND p.stage<>'catalogue';") == 0,
+        CHECK(scalar(c, "SELECT count(*) FROM release_run r JOIN project p ON p.id=r.project_id WHERE r.status='completed' AND p.stage<>'catalogue' AND NOT EXISTS(SELECT 1 FROM release_run x WHERE x.project_id=p.id AND x.status='playing');") == 0,
               "completed runs move films to the catalogue");
         CHECK(scalar(c, "SELECT count(*) FROM pragma_foreign_key_check;") == 0, "foreign keys valid");
         return true;
@@ -566,7 +567,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 11, "migration 011 is the latest");
+            CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 14 AND 17;") == 4, "four T4 rule versions");
             CHECK(text_scalar(c, "SELECT status FROM rule_version WHERE id=16;") == "test_only", "settlement rule is TEST-ONLY");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17) AND status='provisional';") == 3, "other T4 rules provisional");
@@ -611,7 +612,7 @@ namespace
         }
         ac::CareerService svc3(root3);
         CHECK(svc3.open_career(uuid3, &e), "open T3 save: " + e);
-        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 11, "upgraded to schema 11");
+        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 12, "upgraded to schema 12");
         CHECK(scalar(svc3.writer(), "SELECT count(*) FROM cinema_circuit;") > 0, "circuits added on upgrade");
         return true;
     }
@@ -1415,7 +1416,7 @@ namespace
             for (int month = 0; month < 24; ++month) REQUIRE(advance_days(svc, 30, why));
             const double ms = elapsed_ms(t0);
             REQUIRE(check_release_invariants(c, why));
-            const std::int64_t completed = scalar(c, "SELECT count(*) FROM release_run WHERE status='completed';");
+            const std::int64_t completed = scalar(c, "SELECT count(*) FROM release_run WHERE status='completed' AND kind='original';");
             const std::int64_t results = scalar(c, "SELECT count(*) FROM film_result;");
             const std::int64_t rep_rows = scalar(c, "SELECT count(*) FROM reputation_history WHERE reason='release_verdict';");
             const std::int64_t runs = scalar(c, "SELECT count(*) FROM release_run;");

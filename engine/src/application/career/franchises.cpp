@@ -229,7 +229,7 @@ namespace greenlight::application::career
             Sql q(conn,
                 "SELECT title,opened,mine FROM (SELECT mv.title AS title,mv.id AS movie_id,(x.franchise_id=?1 OR COALESCE(x.partner_id,0)=?1) AS mine,"
                 "(SELECT max(o.opened) FROM (SELECT r.release_at AS opened FROM release_run r JOIN release_market rm ON rm.run_id=r.id AND rm.market_id=?3 "
-                " WHERE r.movie_id=mv.id AND rm.status<>'cancelled' AND r.release_at<=?4 UNION ALL SELECT h.released_at FROM historical_release h "
+                " WHERE r.movie_id=mv.id AND r.kind='original' AND rm.status<>'cancelled' AND r.release_at<=?4 UNION ALL SELECT h.released_at FROM historical_release h "
                 " WHERE h.movie_id=mv.id AND h.market_id=?3 AND h.released_at<=?4) o) AS opened FROM franchise_film x JOIN movie mv ON mv.project_id=x.project_id "
                 "WHERE x.id<>?5 AND (x.franchise_id IN(?1,?2) OR x.partner_id IN(?1,?2))) WHERE opened>?6 ORDER BY opened DESC,movie_id;");
             q.i(franchise_id).i(partner_id).i(market_id).i(opening).i(skip_film).i(opening - kFatigueDays * kDay);

@@ -101,4 +101,4 @@ NPC studios use the same two actions, prices and rules as the player.
 2. Guaranteed premium slots negotiated with circuits. The GDD mentions them; they are not built.
 3. Licence fees as a share of box office. They wait for the settlement policy.
 4. What circuits pay to install premium screens. Networks currently grow at no cost.
-5. Premium masters for older library films. These belong to T6.5 re-releases.
+5. Premium masters for older library films. **Answered in T6.5 (ADR 0015):** finished films can be mastered; one older than 20 years needs a restored print first.

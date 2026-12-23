@@ -12,6 +12,7 @@ const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const RightsPage = preload("res://scripts/career/rights_page.gd")
+const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
 const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer"}
@@ -74,6 +75,8 @@ func _clear_stack() -> void:
 func _open(entry: Dictionary) -> void:
 	if int(entry.get("id", 0)) <= 0:
 		return
+	if not visible:
+		_clear_stack()  # however it was closed, a profile starts afresh
 	if not _stack.is_empty() and _stack.back() == entry:
 		return
 	_stack.append(entry)
@@ -211,7 +214,9 @@ func _render_movie(movie_id: int) -> void:
 		_card(grid, "Studio", String(m.get("studio_name", "")), "Producer")
 
 	var versions: PackedStringArray = []
-	for v in client.query({"kind": "movie_versions", "entity_id": movie_id, "limit": 20}).get("rows", []):
+	for v in client.query({"kind": "movie_versions", "entity_id": movie_id, "limit": 50}).get("rows", []):
+		if String(v.get("method", "")) in ["restoration", "recut", "dub"]:
+			continue
 		versions.append(String(v.get("name", "")) if v.get("rating") == null else "%s (rated %d)" % [v.get("name", ""), int(v.get("rating", 0))])
 	if versions.size() > 1:
 		about.add_child(CareerTheme.muted("Formats: %s." % ", ".join(versions), 13))
@@ -228,6 +233,14 @@ func _render_movie(movie_id: int) -> void:
 			hq.open_release(run_id))
 		about.add_child(open)
 
+	var history: Array = client.query({"kind": "movie_runs", "entity_id": movie_id, "limit": 200}).get("rows", [])
+	var returned := history.any(func(x: Dictionary) -> bool: return String(x.get("run_kind", "")) == "re_release")
+	if returned:
+		var lifetime := 0
+		for x in history:
+			lifetime += int(x.get("admissions", 0))
+		_card(grid, "Lifetime", PagedTable._group(lifetime), "Admissions in all runs and markets")
+
 	_body.add_child(CareerTheme.heading("Credits", 18))
 	var credits = _table({"kind": "movie_credits", "entity_id": movie_id}, [
 		{"key": "name", "title": "Name", "width": 220},
@@ -239,7 +252,13 @@ func _render_movie(movie_id: int) -> void:
 	credits.row_activated.connect(func(r: Dictionary) -> void: show_person(int(r.get("person_id", 0))))
 	_body.add_child(CareerTheme.muted("Double-click a name for their profile. Popularity is for your home market.", 12))
 
-	if m.get("run_id") != null:
+	if returned:
+		_body.add_child(CareerTheme.heading("Every run in cinemas", 18))
+		CataloguePage.runs_table(func(_parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, height: int):
+			var t = _table(request, columns, sort, ascending, height)
+			t.money_lookup = hq._money_lookup
+			return t, _body, movie_id)
+	if m.get("run_id") != null and not returned:
 		_body.add_child(CareerTheme.heading("Box office by market", 18))
 		var mk = _table({"kind": "movie_markets", "entity_id": movie_id}, [
 			{"key": "market_name", "title": "Market", "width": 130},
@@ -361,7 +380,7 @@ func _awards_section(kind: String, id: int, with_film: bool) -> void:
 	var wins := int(client.query({"kind": kind, "entity_id": id, "role": "wins", "limit": 1}).get("total", 0))
 	_body.add_child(CareerTheme.heading("Awards and festivals: %d nomination(s) or selection(s), %d win(s)" % [int(page.get("total", 0)), wins], 18))
 	var cols := [
-		{"key": "edition", "title": "Year", "width": 56, "expand": false},
+		{"key": "edition", "title": "Year", "width": 56, "whole": true, "expand": false},
 		{"key": "body_name", "title": "Awards", "width": 200},
 		{"key": "category_name", "title": "Category", "width": 190},
 	]

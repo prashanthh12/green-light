@@ -156,7 +156,7 @@ namespace greenlight::application::career::rights_detail
         std::int64_t scored = 0, score_sum = 0;
         {
             Sql q(conn,
-                "SELECT rm.market_id,r.release_at,rm.admissions_total,rm.wom,r.status FROM release_market rm JOIN release_run r ON r.id=rm.run_id "
+                "SELECT rm.market_id,r.release_at,rm.admissions_total,rm.wom,r.status,r.kind='original' FROM release_market rm JOIN release_run r ON r.id=rm.run_id "
                 "WHERE r.movie_id=? AND rm.status<>'cancelled' ORDER BY r.id,rm.market_id;");
             q.i(movie_id);
             while (q.next())
@@ -165,7 +165,7 @@ namespace greenlight::application::career::rights_detail
                 public_from(q.col_i(1));
                 f.openings[market] = std::max(f.openings[market], q.col_i(1));
                 f.admissions[market] += q.col_i(2);
-                if (!q.col_null(3) && q.col_i(2) > 0)
+                if (!q.col_null(3) && q.col_i(2) > 0 && q.col_i(5) != 0) // a return does not judge the film again (T6.5)
                 {
                     scored += q.col_i(2);
                     score_sum += q.col_i(2) * q.col_i(3) / 100;
@@ -185,7 +185,7 @@ namespace greenlight::application::career::rights_detail
             if (q.next())
             {
                 public_from(q.col_i(1));
-                f.openings[q.col_i(0)] = q.col_i(1);
+                f.openings[q.col_i(0)] = std::max(f.openings[q.col_i(0)], q.col_i(1));
                 f.admissions[q.col_i(0)] += q.col_i(2);
                 f.audience = q.col_i(3) * 100;
                 f.judged = true;

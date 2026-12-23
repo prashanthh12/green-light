@@ -3,6 +3,7 @@
 #include "franchises.h"
 #include "career_outcomes.h"
 #include "premium_formats.h"
+#include "rereleases.h"
 #include "ancillary_rights.h"
 #include "streaming_rights.h"
 
@@ -227,6 +228,10 @@ namespace greenlight::application::career
             std::int64_t quality = 5000; // hidden; used only inside the simulation
             std::string title;
             std::string genre;
+            bool returning = false;                // T6.5: a re-release, with rules of its own
+            std::int64_t interest_bp = 10000;      // how curious the market is about seeing it again
+            std::optional<std::int64_t> print;     // rating of a returning film's print
+            std::int64_t weeks = kMaxRunWeeks;     // longest run cinemas give it
             FormatAmounts masters{};    // presentation rating per approved premium master (0: none)
             FormatAmounts preference{}; // share (bp) of the audience whose first choice is each premium format
             bool dirty = false;
@@ -243,7 +248,9 @@ namespace greenlight::application::career
                 "mv.title,mv.genre_code,"
                 "COALESCE((SELECT min(home.starts_at) FROM (SELECT g.starts_at FROM rights_grant g JOIN rights_market gm ON gm.grant_id=g.id AND gm.market_id=rm.market_id "
                 " WHERE g.movie_id=r.movie_id AND g.state IN('signed','streaming') UNION ALL SELECT x.starts_at FROM ancillary_grant x JOIN ancillary_market xm ON xm.grant_id=x.id "
-                " AND xm.market_id=rm.market_id WHERE x.movie_id=r.movie_id AND x.kind='satellite' AND x.state IN('signed','active')) home),0) "
+                " AND xm.market_id=rm.market_id WHERE x.movie_id=r.movie_id AND x.kind='satellite' AND x.state IN('signed','active')) home),0),"
+                "r.kind,rm.interest_bp,r.print_rating,r.marathon_id,CASE WHEN r.kind='original' THEN NULL WHEN v.edition='directors_cut' THEN v.presentation "
+                "ELSE (SELECT h.audience_score*100 FROM public_release h WHERE h.movie_id=r.movie_id) END "
                 "FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN distribution_contract c ON c.id=rm.contract_id "
                 "JOIN movie_version v ON v.id=r.version_id JOIN movie mv ON mv.id=r.movie_id "
                 "WHERE r.status IN('planned','booking','playing') ORDER BY rm.run_id,rm.market_id;");
@@ -277,6 +284,15 @@ namespace greenlight::application::career
                 r.title = q.col_t(24);
                 r.genre = q.col_t(25);
                 r.streams_at = q.col_i(26);
+                r.returning = q.col_t(27) == "re_release";
+                r.interest_bp = q.col_i(28);
+                r.print = q.col_opt(29);
+                if (r.returning)
+                {
+                    r.weeks = q.col_null(30) ? kReturnWeeks : kMarathonWeeks;
+                    // Everybody knows what an old film is worth; only a new cut is judged afresh.
+                    if (!q.col_null(31)) r.quality = q.col_i(31);
+                }
                 out.push_back(std::move(r));
             }
             return q.ok() ? true : q.fail_into(e);
@@ -333,10 +349,10 @@ namespace greenlight::application::career
         std::int64_t attraction(const RunMarket& r, std::int64_t day)
         {
             if (day < r.release_at) return 0;
-            const std::int64_t a = attraction_raw(r.awareness, appeal_of(r.anticipation, r.star, r.genre_fit, r.wom, r.wom_weight),
-                                                  novelty_bp(r.release_at, r.wom, day), r.language_bp, r.wom);
+            const std::int64_t novelty = r.returning ? return_novelty_bp(r.release_at, day) : novelty_bp(r.release_at, r.wom, day);
+            const std::int64_t a = attraction_raw(r.awareness, appeal_of(r.anticipation, r.star, r.genre_fit, r.wom, r.wom_weight), novelty, r.language_bp, r.wom);
             // Some people wait for a streaming date they know about, and most stay home once it has come.
-            return a * cinema_after_streaming_bp(r.release_at, r.streams_at, day) / 10000;
+            return a * cinema_after_streaming_bp(r.release_at, r.streams_at, day) / 10000 * r.interest_bp / 10000;
         }
 
         bool plays_on(const RunMarket& r, std::int64_t day)
@@ -546,6 +562,135 @@ namespace greenlight::application::career
         return true;
     }
 
+    OpResult check_opening_day(std::int64_t release_at, std::int64_t now)
+    {
+        const std::int64_t today = cal::start_of_day(now);
+        if (release_at != cal::start_of_day(release_at)) return OpResult::error("invalid_command", "A release starts at the beginning of a day.");
+        if (cal::weekday_from_minute(release_at) != kWeekdayFriday)
+        {
+            return OpResult::error("invalid_command", "Films open on a Friday (programme weeks run Friday to Thursday).");
+        }
+        if (release_at < today + kMinReleaseLeadDays * kDay)
+        {
+            return OpResult::error("invalid_command", "Releases must be planned at least " + num(kMinReleaseLeadDays) + " days ahead.");
+        }
+        if (release_at > today + kMaxReleaseLeadDays * kDay)
+        {
+            return OpResult::error("invalid_command", "Releases can be planned at most a year ahead.");
+        }
+        return OpResult::success(0);
+    }
+
+    bool market_has_cinemas(SqliteConnection& conn, std::int64_t market_id, bool& out, std::string* e)
+    {
+        std::int64_t circuits = 0;
+        Sql q(conn, "SELECT count(*) FROM cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id WHERE ci.market_id=? AND co.status='active';");
+        q.i(market_id);
+        if (!q.one(circuits, e)) return false;
+        out = circuits > 0;
+        return true;
+    }
+
+    bool book_run(StudioContext& ctx, const RunPlan& plan, std::int64_t& run_id, std::string* e)
+    {
+        SqliteConnection& conn = ctx.conn();
+        const std::int64_t now = ctx.now();
+        Sql run(conn,
+            "INSERT INTO release_run(project_id,movie_id,version_id,producer_id,kind,release_at,booking_opens_at,planned_at,status,marathon_id,print_rating) "
+            "VALUES(?,?,?,?,?,?,?,?,'planned',?,?);");
+        run.i(plan.project_id).i(plan.movie_id).i(plan.version_id).i(plan.producer_id).t(plan.returning ? "re_release" : "original").i(plan.release_at)
+            .i(plan.release_at - kBookingWindowDays * kDay).i(now).opt(plan.marathon_id).opt(plan.print_rating);
+        if (!run.exec(e)) return false;
+        run_id = pc::last_insert_id(conn);
+
+        const std::string params =
+            "{\"basis\":\"net_receipts=gross-ticket_tax\",\"exhibitor_bp\":" + num(kTestExhibitorBp) + ",\"distributor_bp\":" +
+            num(kTestDistributorBp) + ",\"producer\":\"remainder\",\"rounding\":\"floor_shares_producer_takes_remainder\","
+            "\"settlement\":\"weekly_thursday\",\"label\":\"TEST-ONLY: not a commercial rate\"}";
+        for (const RunMarketStart& m : plan.markets)
+        {
+            Sql c(conn,
+                "INSERT INTO distribution_contract(run_id,market_id,distributor_id,producer_id,currency_code,status,signed_at) "
+                "VALUES(?,?,?,?,(SELECT currency_code FROM market WHERE id=?),'signed',?);");
+            c.i(run_id).i(m.market_id).i(m.distributor_id).i(plan.producer_id).i(m.market_id).i(now);
+            if (!c.exec(e)) return false;
+            const std::int64_t contract_id = pc::last_insert_id(conn);
+            Sql t(conn,
+                "INSERT INTO distribution_terms(contract_id,revision,effective_from,policy_code,test_only,exhibitor_bp,distributor_bp,params_json,"
+                "signed_at,rule_version_id) VALUES(?,1,?,?,1,?,?,?,?,?);");
+            t.i(contract_id).i(plan.release_at).t(kSettlementPolicyCode).i(kTestExhibitorBp).i(kTestDistributorBp).t(params).i(now).i(kRuleSettlement);
+            if (!t.exec(e)) return false;
+            Sql rm(conn,
+                "INSERT INTO release_market(run_id,market_id,contract_id,status,awareness,anticipation,star_power,genre_fit,language_bp,wom,wom_weight,interest_bp) "
+                "VALUES(?,?,?,'planned',?,?,?,?,?,?,?,?);");
+            rm.i(run_id).i(m.market_id).i(contract_id).i(clampv(m.awareness, 0, 10000)).i(clampv(m.anticipation, 0, 10000)).i(clampv(m.star, 0, 10000))
+                .i(clampv(m.genre_fit, 0, 10000)).i(m.language_bp).opt(m.wom).i(m.wom_weight).i(clampv(m.interest_bp, 0, 10000));
+            if (!rm.exec(e)) return false;
+        }
+
+        bool pending = false;
+        if (!event_pending(conn, kEventReleaseDaily, pending, e)) return false;
+        return pending || ctx.schedule(cal::start_of_day(now) + kDay, kPriorityReleaseDaily, kEventReleaseDaily, std::nullopt, "{}", e);
+    }
+
+    std::int64_t return_novelty_bp(std::int64_t release_at, std::int64_t day) noexcept
+    {
+        if (day < release_at) return 10000;
+        const std::int64_t days = (day - release_at) / kDay;
+        std::int64_t nk = 10000;
+        for (std::int64_t k = 0; k < std::min<std::int64_t>(days / 7, 60); ++k) nk = nk * (10000 - kReturnDecayBp) / 10000;
+        return nk - nk * kReturnDecayBp / 10000 * (days % 7) / 7;
+    }
+
+    bool forecast_return(SqliteConnection& conn, const RunMarketStart& start, std::int64_t release_at, std::int64_t weeks, std::int64_t runtime, std::int64_t streams_at,
+                         ReturnForecast& out, std::string* e)
+    {
+        out = ReturnForecast{};
+        std::map<std::int64_t, MarketParams> markets;
+        std::map<std::int64_t, std::vector<Circuit>> circuits;
+        if (!load_markets(conn, markets, e) || !load_circuits(conn, circuits, e)) return false;
+        const auto mit = markets.find(start.market_id);
+        if (mit == markets.end()) return true;
+        const MarketParams& m = mit->second;
+        RunMarket r;
+        r.market_id = start.market_id;
+        r.release_at = release_at;
+        r.returning = true;
+        r.awareness = start.awareness;
+        r.anticipation = start.anticipation;
+        r.star = start.star;
+        r.genre_fit = start.genre_fit;
+        r.language_bp = start.language_bp;
+        r.wom = start.wom;
+        r.wom_weight = start.wom_weight;
+        r.interest_bp = start.interest_bp;
+        r.streams_at = streams_at;
+        const std::int64_t first = attraction(r, release_at);
+        if (!mul_div(first, 10000, kTrackedCompetitionX * first + m.background, out.share_bp)) out.share_bp = 0;
+        std::int64_t screens = 0;
+        for (const Circuit& c : circuits[start.market_id]) screens += c.screens;
+        const std::int64_t shows = shows_per_screen_for_runtime(runtime);
+        for (std::int64_t w = 0; w < weeks && screens > 0; ++w)
+        {
+            std::int64_t demand = 0, seated = 0;
+            for (std::int64_t d = 0; d < 7; ++d)
+            {
+                const std::int64_t day = release_at + (w * 7 + d) * kDay;
+                demand += demand_for(r, m, day, attraction(r, day));
+            }
+            // Only circuits that would fill enough seats keep the film for another week.
+            for (const Circuit& c : circuits[start.market_id])
+            {
+                std::int64_t need = 0;
+                if (!mul_div(demand, c.screens, screens, need)) continue;
+                if (need * 10000 >= kMinOccupancyToBookBp * c.avg_seats * shows * 7) seated += need;
+            }
+            if (seated == 0) break;
+            out.admissions += seated;
+        }
+        return true;
+    }
+
     OpResult op_plan_release(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, std::int64_t release_at,
                              const std::vector<DistributionAssignment>& assignments)
     {
@@ -570,20 +715,8 @@ namespace greenlight::application::career
         {
             return OpResult::error("invalid_command", "The film is too long for any cinema show slot.");
         }
-        const std::int64_t today = cal::start_of_day(ctx.now());
-        if (release_at != cal::start_of_day(release_at)) return OpResult::error("invalid_command", "A release starts at the beginning of a day.");
-        if (cal::weekday_from_minute(release_at) != kWeekdayFriday)
-        {
-            return OpResult::error("invalid_command", "Films open on a Friday (programme weeks run Friday to Thursday).");
-        }
-        if (release_at < today + kMinReleaseLeadDays * kDay)
-        {
-            return OpResult::error("invalid_command", "Releases must be planned at least " + num(kMinReleaseLeadDays) + " days ahead.");
-        }
-        if (release_at > today + kMaxReleaseLeadDays * kDay)
-        {
-            return OpResult::error("invalid_command", "Releases can be planned at most a year ahead.");
-        }
+        const OpResult day = check_opening_day(release_at, ctx.now());
+        if (!day.ok) return day;
         if (assignments.empty()) return OpResult::error("invalid_command", "Choose at least one market and distributor.");
 
         std::map<std::int64_t, MarketParams> markets;
@@ -597,18 +730,13 @@ namespace greenlight::application::career
             if (mit == markets.end()) return OpResult::error("invalid_command", "Unknown market.");
             if (!seen.insert(a.market_id).second) return OpResult::error("invalid_command", "Each market can have only one distributor per release.");
             if (a.distributor_id == actor) return OpResult::error("invalid_command", "A studio cannot distribute its own film in T4.");
-            std::int64_t circuits = 0;
-            {
-                Sql q(conn,
-                    "SELECT count(*) FROM cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id WHERE ci.market_id=? AND co.status='active';");
-                q.i(a.market_id);
-                if (!q.one(circuits, &e)) return from_error(e);
-            }
-            if (circuits == 0) return OpResult::error("invalid_command", mit->second.name + " has no cinemas to book.");
+            bool cinemas = false;
+            if (!market_has_cinemas(conn, a.market_id, cinemas, &e)) return from_error(e);
+            if (!cinemas) return OpResult::error("invalid_command", mit->second.name + " has no cinemas to book.");
             std::string licensed;
-            if (!streaming_blocks_release(conn, film->movie_id, a.market_id, release_at, licensed, &e)) return from_error(e);
+            if (!streaming_blocks_release(conn, film->movie_id, a.market_id, release_at, false, licensed, &e)) return from_error(e);
             if (!licensed.empty()) return OpResult::error("invalid_command", licensed);
-            if (!television_blocks_release(conn, film->movie_id, a.market_id, release_at, licensed, &e)) return from_error(e);
+            if (!television_blocks_release(conn, film->movie_id, a.market_id, release_at, false, licensed, &e)) return from_error(e);
             if (!licensed.empty()) return OpResult::error("invalid_command", licensed);
             DistributionQuote quote;
             if (!quote_distribution(conn, project_id, a.market_id, a.distributor_id, quote, &e)) return from_error(e);
@@ -617,52 +745,27 @@ namespace greenlight::application::career
             quotes.push_back(quote);
         }
 
-        const std::int64_t now = ctx.now();
-        const std::int64_t booking_opens = release_at - kBookingWindowDays * kDay;
-        Sql run(conn,
-            "INSERT INTO release_run(project_id,movie_id,version_id,producer_id,kind,release_at,booking_opens_at,planned_at,status) "
-            "VALUES(?,?,?,?,'original',?,?,?,'planned');");
-        run.i(project_id).i(film->movie_id).i(film->version_id).i(actor).i(release_at).i(booking_opens).i(now);
-        if (!run.exec(&e)) return from_error(e);
-        const std::int64_t run_id = pc::last_insert_id(conn);
-
-        const std::string params =
-            "{\"basis\":\"net_receipts=gross-ticket_tax\",\"exhibitor_bp\":" + num(kTestExhibitorBp) + ",\"distributor_bp\":" +
-            num(kTestDistributorBp) + ",\"producer\":\"remainder\",\"rounding\":\"floor_shares_producer_takes_remainder\","
-            "\"settlement\":\"weekly_thursday\",\"label\":\"TEST-ONLY: not a commercial rate\"}";
-        for (std::size_t i = 0; i < assignments.size(); ++i)
+        RunPlan plan;
+        plan.producer_id = actor;
+        plan.project_id = project_id;
+        plan.movie_id = film->movie_id;
+        plan.version_id = film->version_id;
+        plan.release_at = release_at;
+        for (const DistributionAssignment& a : assignments)
         {
-            const DistributionAssignment& a = assignments[i];
-            const MarketParams& m = markets.at(a.market_id);
-            Sql c(conn,
-                "INSERT INTO distribution_contract(run_id,market_id,distributor_id,producer_id,currency_code,status,signed_at) "
-                "VALUES(?,?,?,?,?,'signed',?);");
-            c.i(run_id).i(a.market_id).i(a.distributor_id).i(actor).t(m.currency).i(now);
-            if (!c.exec(&e)) return from_error(e);
-            const std::int64_t contract_id = pc::last_insert_id(conn);
-            Sql t(conn,
-                "INSERT INTO distribution_terms(contract_id,revision,effective_from,policy_code,test_only,exhibitor_bp,distributor_bp,params_json,"
-                "signed_at,rule_version_id) VALUES(?,1,?,?,1,?,?,?,?,?);");
-            t.i(contract_id).i(release_at).t(kSettlementPolicyCode).i(kTestExhibitorBp).i(kTestDistributorBp).t(params).i(now).i(kRuleSettlement);
-            if (!t.exec(&e)) return from_error(e);
-
-            std::int64_t awareness = 0, anticipation = 0, star = 0, fit = 0;
+            RunMarketStart m;
+            m.market_id = a.market_id;
+            m.distributor_id = a.distributor_id;
             bool found = false;
-            if (!audience_now(conn, project_id, a.market_id, awareness, anticipation, found, &e)) return from_error(e);
-            if (!film_star_power(conn, film->movie_id, a.market_id, star, &e)) return from_error(e);
-            if (!film_genre_fit(conn, a.market_id, film->genre, fit, &e)) return from_error(e);
-            const std::int64_t language = film->language == m.language ? 10000 : kForeignLanguageBp;
-            Sql rm(conn,
-                "INSERT INTO release_market(run_id,market_id,contract_id,status,awareness,anticipation,star_power,genre_fit,language_bp) "
-                "VALUES(?,?,?,'planned',?,?,?,?,?);");
-            rm.i(run_id).i(a.market_id).i(contract_id).i(clampv(awareness, 0, 10000)).i(clampv(anticipation, 0, 10000)).i(clampv(star, 0, 10000))
-                .i(clampv(fit, 0, 10000)).i(language);
-            if (!rm.exec(&e)) return from_error(e);
+            if (!audience_now(conn, project_id, a.market_id, m.awareness, m.anticipation, found, &e)) return from_error(e);
+            if (!film_star_power(conn, film->movie_id, a.market_id, m.star, &e)) return from_error(e);
+            if (!film_genre_fit(conn, a.market_id, film->genre, m.genre_fit, &e)) return from_error(e);
+            m.language_bp = film->language == markets.at(a.market_id).language ? 10000 : kForeignLanguageBp;
+            plan.markets.push_back(m);
         }
-
-        bool pending = false;
-        if (!event_pending(conn, kEventReleaseDaily, pending, &e)) return from_error(e);
-        if (!pending && !ctx.schedule(today + kDay, kPriorityReleaseDaily, kEventReleaseDaily, std::nullopt, "{}", &e)) return from_error(e);
+        std::int64_t run_id = 0;
+        if (!book_run(ctx, plan, run_id, &e)) return from_error(e);
+        const std::int64_t booking_opens = release_at - kBookingWindowDays * kDay;
 
         if (!ctx.notify_player(actor, "release.planned", "Release planned: " + p.title,
                                p.title + " opens on " + cal::format_minute(release_at) + " in " + num(static_cast<std::int64_t>(assignments.size())) +
@@ -682,7 +785,7 @@ namespace greenlight::application::career
         SqliteConnection& conn = ctx.conn();
         std::string e;
         studio_detail::ProjectInfo p;
-        if (!studio_detail::load_project(conn, project_id, p, &e)) return from_error(e);
+        if (!studio_detail::load_film_project(conn, project_id, p, &e)) return from_error(e);
         if (p.id == 0) return OpResult::error("not_found", "Project not found.");
         if (p.company_id != actor) return OpResult::error("not_owner", "This project belongs to another studio.");
         std::int64_t run_id = 0;
@@ -700,15 +803,25 @@ namespace greenlight::application::career
         if (run_id == 0) return OpResult::error("invalid_stage", "This film has no planned release.");
         if (status != "planned") return OpResult::error("invalid_stage", "Bookings have opened; the release can no longer be withdrawn.");
         const std::int64_t now = ctx.now();
-        Sql r(conn, "UPDATE release_run SET status='cancelled',ended_at=? WHERE id=?;");
-        r.i(now).i(run_id);
-        if (!r.exec(&e)) return from_error(e);
-        Sql c(conn, "UPDATE distribution_contract SET status='cancelled',ended_at=? WHERE run_id=?;");
-        c.i(now).i(run_id);
-        if (!c.exec(&e)) return from_error(e);
-        Sql m(conn, "UPDATE release_market SET status='cancelled',ended_at=? WHERE run_id=?;");
-        m.i(now).i(run_id);
-        if (!m.exec(&e)) return from_error(e);
+        std::vector<std::int64_t> runs; // the films of a marathon are withdrawn together
+        {
+            Sql q(conn, "SELECT o.id FROM release_run r JOIN release_run o ON o.id=r.id OR o.marathon_id=r.marathon_id WHERE r.id=? AND o.status='planned' ORDER BY o.id;");
+            q.i(run_id);
+            while (q.next()) runs.push_back(q.col_i(0));
+            if (!q.ok()) return from_error(q.error());
+        }
+        for (std::int64_t id : runs)
+        {
+            Sql m(conn, "UPDATE release_market SET status='cancelled',ended_at=? WHERE run_id=?;");
+            m.i(now).i(id);
+            if (!m.exec(&e)) return from_error(e);
+            Sql c(conn, "UPDATE distribution_contract SET status='cancelled',ended_at=? WHERE run_id=?;");
+            c.i(now).i(id);
+            if (!c.exec(&e)) return from_error(e);
+            Sql r(conn, "UPDATE release_run SET status='cancelled',ended_at=? WHERE id=?;");
+            r.i(now).i(id);
+            if (!r.exec(&e) || !rerelease_withdrawn(conn, id, now, &e)) return from_error(e);
+        }
         return OpResult::success(run_id);
     }
 
@@ -857,6 +970,7 @@ namespace greenlight::application::career
                         const std::int64_t q = r.quality;
                         std::int64_t sat = q + (q >= r.anticipation ? (q - r.anticipation) * 20 / 100 : -(r.anticipation - q) * 40 / 100);
                         sat += presentation / admissions * kPresentationEffectPct / 100; // a poor conversion disappoints, a fine master delights
+                        if (r.print.has_value()) sat += (*r.print - kNeutralRating) * kPresentationEffectPct / 100; // so do a worn and a restored print
                         sat += uniform_i64(t.ectx.rng(), -kSatisfactionNoise, kSatisfactionNoise);
                         sat = clampv(sat, 0, 10000);
                         const std::int64_t w0 = r.wom.has_value() ? r.wom_weight : 0;
@@ -974,7 +1088,7 @@ namespace greenlight::application::career
                 for (std::size_t i = 0; i < films.size(); ++i)
                 {
                     const RunMarket& f = *films[i];
-                    if (day < f.release_at || f.release_at + kMaxRunWeeks * 7 * kDay <= day) continue;
+                    if (day < f.release_at || f.release_at + f.weeks * 7 * kDay <= day) continue;
                     forecast[i] += demand_for(f, m, day, sum);
                 }
             }
@@ -1007,7 +1121,7 @@ namespace greenlight::application::career
             }
             if (market_screens <= 0 || pool <= 0) return true;
             const std::int64_t days_in_window = (to - from) / kDay + 1;
-            auto expired = [&](const RunMarket& f) { return f.release_at + kMaxRunWeeks * 7 * kDay <= from; };
+            auto expired = [&](const RunMarket& f) { return f.release_at + f.weeks * 7 * kDay <= from; };
 
             // Seats a circuit must keep for tickets already sold (its share of the market), as whole screens.
             auto screens_for_sold = [&](std::int64_t sold, std::int64_t screens, std::int64_t of, std::int64_t seats_per_screen) {
@@ -1176,7 +1290,7 @@ namespace greenlight::application::career
             {
                 RunMarket& f = *films[i];
                 const std::int64_t first = std::max(from, f.release_at);
-                const std::int64_t last_day = std::min(to, f.release_at + kMaxRunWeeks * 7 * kDay - kDay);
+                const std::int64_t last_day = std::min(to, f.release_at + f.weeks * 7 * kDay - kDay);
                 for (std::size_t x = 0; x < kFormatCount; ++x)
                 {
                     if (x != kStandardFormat && f.masters[x] <= 0) continue;
@@ -1216,10 +1330,10 @@ namespace greenlight::application::career
                 {
                     CompanyLite d;
                     if (!load_company_lite(t.conn, r.distributor_id, d, e)) return false;
-                    r.awareness = std::max(r.awareness, release_push_awareness(d.reputation));
+                    r.awareness = std::max(r.awareness, r.returning ? return_push_awareness(d.reputation) : release_push_awareness(d.reputation));
                     // T6.3: people who saw another film of the franchise not long ago are less curious.
                     std::int64_t tired = 0, hopes = r.anticipation;
-                    if (!franchise_opening(t.conn, r.project_id, r.market_id, r.release_at, t.today, tired, hopes, e)) return false;
+                    if (!r.returning && !franchise_opening(t.conn, r.project_id, r.market_id, r.release_at, t.today, tired, hopes, e)) return false;
                     if (tired > 0) r.anticipation = hopes;
                     r.status = "booking";
                     r.dirty = true;
@@ -1230,6 +1344,7 @@ namespace greenlight::application::career
             {
                 std::int64_t release_at = 0, producer = 0, project = 0;
                 std::string title;
+                bool returning = false;
                 for (const RunMarket& r : t.rms)
                 {
                     if (r.run_id != run_id) continue;
@@ -1237,7 +1352,9 @@ namespace greenlight::application::career
                     producer = r.producer_id;
                     project = r.project_id;
                     title = r.title;
+                    returning = r.returning;
                 }
+                if (returning && !pay_rerelease(t.conn, run_id, title, t.today, e)) return false;
                 Sql u(t.conn, "UPDATE release_run SET status='booking' WHERE id=? AND status='planned';");
                 u.i(run_id);
                 if (!u.exec(e)) return false;
@@ -1281,6 +1398,7 @@ namespace greenlight::application::career
             {
                 std::int64_t project = 0, producer = 0;
                 std::string title;
+                bool returning = false;
                 for (RunMarket& r : t.rms)
                 {
                     if (r.run_id != run_id) continue;
@@ -1288,15 +1406,17 @@ namespace greenlight::application::career
                     project = r.project_id;
                     producer = r.producer_id;
                     title = r.title;
+                    returning = r.returning;
                 }
                 Sql u(t.conn, "UPDATE release_run SET status='playing' WHERE id=? AND status='booking';");
                 u.i(run_id);
                 if (!u.exec(e)) return false;
-                Sql p(t.conn, "UPDATE project SET stage='released' WHERE id=? AND stage='release_ready';");
+                Sql p(t.conn, "UPDATE project SET stage='released' WHERE id=? AND stage IN('release_ready','catalogue');");
                 p.i(project);
                 if (!p.exec(e)) return false;
-                t.notify(producer, "release.opened", title + " is in cinemas",
-                                   title + " opened today. Opening-weekend figures arrive on Monday; settlements post every Thursday.",
+                t.notify(producer, "release.opened", title + (returning ? " is back in cinemas" : " is in cinemas"),
+                                   title + (returning ? " returned today." : " opened today.") +
+                                       " Opening-weekend figures arrive on Monday; settlements post every Thursday.",
                                    "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + "}");
             }
             return true;
@@ -1565,6 +1685,7 @@ namespace greenlight::application::career
                 rr.i(home).i(run_id);
                 if (!rr.exec(e)) return false;
                 receipts_by_run[run_id] += home;
+                if (!repay_advance(t.conn, run_id, home, pbase + ":advance", t.today, e)) return false;
                 (void)project_id;
                 i = j;
             }
@@ -1656,9 +1777,10 @@ namespace greenlight::application::career
                 if (open_days > 0) continue;
                 std::int64_t project = 0, producer = 0, receipts = 0;
                 std::string title;
+                bool returning = false;
                 {
                     Sql r(t.conn,
-                        "SELECT r.project_id,r.producer_id,r.producer_receipts_minor,mv.title FROM release_run r JOIN movie mv ON mv.id=r.movie_id WHERE r.id=?;");
+                        "SELECT r.project_id,r.producer_id,r.producer_receipts_minor,mv.title,r.kind='re_release' FROM release_run r JOIN movie mv ON mv.id=r.movie_id WHERE r.id=?;");
                     r.i(run_id);
                     if (r.next())
                     {
@@ -1666,12 +1788,22 @@ namespace greenlight::application::career
                         producer = r.col_i(1);
                         receipts = r.col_i(2);
                         title = r.col_t(3);
+                        returning = r.col_i(4) != 0;
                     }
                     if (!r.ok()) return r.fail_into(e);
                 }
                 CompanyLite prod;
                 if (!load_company_lite(t.conn, producer, prod, e)) return false;
                 std::int64_t costs = 0;
+                if (returning)
+                {
+                    // T6.5: a return has its own costs and receipts. The film was judged after its first run and is not judged again.
+                    if (!rerelease_costs(t.conn, run_id, costs, e)) return false;
+                    Sql u(t.conn, "UPDATE release_run SET status='completed',ended_at=?,costs_minor=? WHERE id=?;");
+                    u.i(t.today).i(costs).i(run_id);
+                    if (!u.exec(e)) return false;
+                }
+                else
                 {
                     Sql c(t.conn,
                         "SELECT COALESCE(sum(l.credit_minor),0) FROM journal_line l JOIN journal_entry je ON je.id=l.entry_id "
@@ -1679,16 +1811,20 @@ namespace greenlight::application::career
                     c.t("project:" + num(project)).i(producer).t(prod.currency).t(pc::kAccountCash);
                     if (!c.one(costs, e)) return false;
                 }
-                std::int64_t ratio = 0;
-                if (!mul_div(receipts, 10000, std::max<std::int64_t>(1, costs), ratio)) ratio = kVerdictBlockbusterBp;
-                const char* verdict = ratio >= kVerdictBlockbusterBp ? "blockbuster"
-                                      : ratio >= kVerdictHitBp       ? "hit"
-                                      : ratio >= kVerdictAverageBp   ? "average"
-                                      : ratio >= kVerdictFlopBp      ? "flop"
-                                                                     : "disaster";
-                Sql u(t.conn, "UPDATE release_run SET status='completed',ended_at=?,costs_minor=?,verdict=? WHERE id=?;");
-                u.i(t.today).i(costs).t(verdict).i(run_id);
-                if (!u.exec(e)) return false;
+                const char* verdict = nullptr;
+                if (!returning)
+                {
+                    std::int64_t ratio = 0;
+                    if (!mul_div(receipts, 10000, std::max<std::int64_t>(1, costs), ratio)) ratio = kVerdictBlockbusterBp;
+                    verdict = ratio >= kVerdictBlockbusterBp ? "blockbuster"
+                                          : ratio >= kVerdictHitBp       ? "hit"
+                                          : ratio >= kVerdictAverageBp   ? "average"
+                                          : ratio >= kVerdictFlopBp      ? "flop"
+                                                                         : "disaster";
+                    Sql u(t.conn, "UPDATE release_run SET status='completed',ended_at=?,costs_minor=?,verdict=? WHERE id=?;");
+                    u.i(t.today).i(costs).t(verdict).i(run_id);
+                    if (!u.exec(e)) return false;
+                }
                 Sql c(t.conn, "UPDATE distribution_contract SET status='completed',ended_at=? WHERE run_id=? AND status IN('signed','active');");
                 c.i(t.today).i(run_id);
                 if (!c.exec(e)) return false;
@@ -1698,6 +1834,16 @@ namespace greenlight::application::career
                 for (RunMarket& r : t.rms)
                 {
                     if (r.run_id == run_id) r.run_status = "completed";
+                }
+                if (returning)
+                {
+                    std::string note;
+                    if (!rerelease_report(t.conn, run_id, note, e)) return false;
+                    t.notify(producer, "release.completed", title + ": the return to cinemas is over",
+                             title + " has left cinemas again. Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs of " +
+                                 money(t.conn, costs, prod.currency) + " for this return. " + note + " Settlement terms were TEST-ONLY.",
+                             "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + "}");
+                    continue;
                 }
                 // T5: the result goes on the public record and moves reputation and talent popularity.
                 ReleaseOutcome outcome;
@@ -1928,6 +2074,12 @@ namespace greenlight::application::career
         {
             if (!settle_all(t, error_message)) return false;
             if (!weekly_programme(t, error_message)) return false;
+            // What a run took is final once it completes, so it is written down first.
+            for (RunMarket& r : t.rms)
+            {
+                if (r.dirty && !save_run_market(conn, r, error_message)) return false;
+                r.dirty = false;
+            }
             if (!complete_runs(t, error_message)) return false;
         }
         else if (weekday == kWeekdayFriday)

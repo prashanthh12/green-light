@@ -263,7 +263,8 @@ namespace
             if (stage == "development" && script && !drafting)
             {
                 const ac::CommandResult r = studio(svc, ac::StudioAction::Greenlight, project_args(project));
-                CHECK(r.ok, "greenlight: " + r.error_code + " " + r.error);
+                // Rivals may have booked somebody meanwhile; like a player, wait until the dates fit.
+                CHECK(r.ok || r.error_code == "schedule_conflict", "greenlight: " + r.error_code + " " + r.error);
             }
             REQUIRE(advance_days(svc, 7, why));
         }
@@ -300,7 +301,7 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM resource_reservation WHERE state='active' AND project_id IN(SELECT id FROM project WHERE stage IN('cancelled','release_ready','released','catalogue'));") == 0,
               "finished and cancelled projects hold no reservations");
         CHECK(scalar(c, "SELECT count(*) FROM commitment m JOIN project p ON p.id=m.project_id WHERE m.status='open' "
-                        "AND p.stage IN('cancelled','release_ready','released','catalogue') AND m.source_key NOT LIKE 'campaign:%';") == 0,
+                        "AND p.stage IN('cancelled','release_ready','released','catalogue') AND m.source_key NOT LIKE 'campaign:%' AND m.source_key NOT LIKE 'rerelease:%';") == 0,
               "finished and cancelled projects hold no reserved cash");
         CHECK(scalar(c,
                   "SELECT count(*) FROM project p WHERE p.origin='career' AND p.stage IN('release_ready','released','catalogue') AND NOT ("
@@ -329,7 +330,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 11, "migration 011 is the latest");
+            CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -371,7 +372,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 11, "upgraded to schema 11");
+        CHECK(scalar(c, "PRAGMA user_version;") == 12, "upgraded to schema 12");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");

@@ -95,7 +95,7 @@ func _build_films() -> void:
 	var panes := _split_tab(TABS[0], 1.5)
 	_detail = panes[1]
 	_films_table = _table(panes[0], {"kind": "rights_films"}, [
-		{"key": "title", "title": "Film", "sort": "title", "width": 130, "art": "poster"},
+		{"key": "title", "title": "Film", "sort": "title", "width": 115, "art": "poster"},
 		{"key": "offers", "title": "Offers", "fmt": "int", "sort": "offers", "width": 62},
 		{"key": "earned_minor", "title": "Earned", "fmt": "money", "sort": "earned", "width": 96},
 	], "finished", false, 25)

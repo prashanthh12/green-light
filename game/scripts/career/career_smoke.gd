@@ -2,7 +2,7 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-036): drives the real
+# GD-T6-041): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
@@ -614,6 +614,15 @@ func _dialog_fits(d: Window) -> bool:
 	return d.visible and d.position.x >= 0 and d.position.y >= 0 and d.position.x + d.size.x <= view.x + 0.5 and d.position.y + d.size.y <= view.y + 0.5
 
 
+# How far a table can be moved sideways; pages never should.
+func _scrolls_sideways(table: PagedTable) -> int:
+	if table.is_visible_in_tree():
+		for bar in table._tree.get_children(true):
+			if bar is HScrollBar and bar.visible:
+				return maxi(1, int(bar.max_value - bar.page))
+	return 0
+
+
 # Figures, dates and codes that their column cuts short in any table under a node. "VRD" cut to "VR" reads as another market.
 func _cut_values(under: Node) -> Array:
 	var cut: Array = []
@@ -625,7 +634,7 @@ func _cut_values(under: Node) -> Array:
 		for item in tree.get_root().get_children():
 			for i in table.columns.size():
 				var c: Dictionary = table.columns[i]
-				if String(c.get("fmt", "text")) == "text" and not String(c.get("key", "")).ends_with("code"):
+				if not PagedTable._whole(c):
 					continue
 				var font: Font = item.get_custom_font(i) if item.get_custom_font(i) != null else tree.get_theme_font("font")
 				var needs := font.get_string_size(item.get_text(i), HORIZONTAL_ALIGNMENT_LEFT, -1, tree.get_theme_font_size("font_size")).x + room
@@ -701,7 +710,8 @@ func _premium_masters(hq, project: int) -> void:
 	var honest: bool = shown.find(prod.money(int(first.get("total_minor", 0)))) >= 0 and shown.find(String(first.get("ready_at_date", "")).substr(0, 10)) >= 0
 	prod._format_dialog.get_ok_button().pressed.emit()
 	for _i in 600:
-		if String(_format_option(project, code).get("job_state", "")) != "":
+		# The order is on record a moment before the summary knows what it cost.
+		if String(_format_option(project, code).get("job_state", "")) != "" and int(client.summary().get("cash_minor", 0)) != before:
 			break
 		await get_tree().process_frame
 	await _frames(3)
@@ -2182,12 +2192,9 @@ func _run_franchises(uuid: String) -> void:
 			for v in _cut_values(page):
 				crowded.append("%s at %d%% cuts %s" % [tab, int(scale * 100.0), v])
 			for t in page.tables():
-				var wide := 0.0
-				for i in t.columns.size():
-					wide += t._tree.get_column_width(i)
-				var room: float = t._tree.size.x - t._tree.get_theme_stylebox("panel").get_minimum_size().x
-				if t.is_visible_in_tree() and wide > room + 1.0:
-					crowded.append("%s at %d%% has a table that scrolls sideways: %d of %d" % [tab, int(scale * 100.0), int(wide), int(room)])
+				var extra := _scrolls_sideways(t)
+				if extra > 0:
+					crowded.append("%s at %d%% has a table that is %d too wide" % [tab, int(scale * 100.0), extra])
 		page.show_tab("Your Franchises")
 		var openers := {
 			"New Franchise": [page._found_dialog, func() -> void: page.open_found(0)],
@@ -2212,9 +2219,247 @@ func _run_franchises(uuid: String) -> void:
 	_check("GD-T6-036", "franchise mail and Home's next steps open Franchises, the calendar names every event, and the page and its dialogs fit at 100% and 130% with no figure cut",
 		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") == 1 and _mail_count("franchise.hopes") == 1 and dates > 0 and steps.size() >= 1 and unnamed.is_empty() and crowded.is_empty(),
 		"mail=%d linked=%d dates=%d steps=%d unnamed=%s crowded=%s" % [letters, linked, dates, steps.size(), ", ".join(unnamed), ", ".join(crowded)])
+	await _run_catalogue(hq)
 	app.show_main_menu()
 	await _frames(2)
 	await _wait(client.close_career(_cb))
+
+
+# T6.5: a film returns to cinemas on its own terms: reasons, price, a new edition, and a first run that never changes.
+func _run_catalogue(hq) -> void:
+	var tree := get_tree()
+	var old := {}
+	var fresh := {}
+	for f in client.query({"kind": "library", "limit": 50}).get("rows", []):
+		if String(f.get("title", "")) == "Smoke Reel":
+			old = f
+		elif String(f.get("title", "")) == "Smoke Reel 2":
+			fresh = f
+	var id := int(old.get("movie_id", 0))
+	hq.open_catalogue(int(fresh.get("movie_id", 0)))
+	await _frames(4)
+	var page = hq.catalogue()
+	await _shot("117_catalogue_just_shown")
+	var rests := _says(page._film_box, "It can return there from")
+	page.select_film(id)
+	await _frames(4)
+	await _shot("118_catalogue_film")
+	var dates: Array = page._fridays()
+	var look: Dictionary = client.native.get_rerelease_outlook({"movie_id": id, "release_at": dates[0]})
+	var home := {}
+	for m in look.get("markets", []):
+		if int(m.get("market_id", 0)) == hq._home_market_id():
+			home = m
+	var sum := 0
+	for r in home.get("reasons", []):
+		sum += int(r.get("interest_bp", 0))
+	var explained := _says(page._film_box, "as interesting as a new film") if String(home.get("problem", "")) == "" else _says(page._film_box, String(home.get("problem", "")))
+	_check("GD-T6-037", "the Back Catalogue lists the studio's films; one that just left cinemas has to rest, another shows who would come again, with reasons that add up",
+		id > 0 and not fresh.is_empty() and rests and explained and (home.get("reasons", []).is_empty() or sum == int(home.get("interest_bp", -1))) and int(old.get("lifetime_admissions", 0)) > 0,
+		"old=%s fresh=%s rests=%s home=%s" % [str(old), str(fresh), str(rests), str(home)])
+
+	# From here on the sequel: a market that has never seen it may want it at once.
+	old = fresh
+	id = int(old.get("movie_id", 0))
+	page.select_film(id)
+	await _frames(4)
+
+	# A director's cut, ordered from the dialog at the price shown.
+	page.open_edition(id)
+	await _frames(3)
+	for i in page._e_choice.item_count:
+		if String(page._e_choice.get_item_metadata(i).get("edition", "")) == "directors_cut":
+			page._e_choice.select(i)
+	page._describe_edition()
+	await _frames(2)
+	await _shot("119_catalogue_edition")
+	var price := int(page._chosen(page._e_choice).get("cost_minor", 0))
+	var cash := int(client.summary().get("cash_minor", 0))
+	var quoted: bool = price > 0 and not page._edition_dialog.get_ok_button().disabled and page._e_note.text.find(page._money(price, String(page._e_options.get("currency_code", "")))) >= 0
+	page._order_edition()
+	page._edition_dialog.hide()
+	await _until(func() -> bool: return int(client.summary().get("cash_minor", 0)) != cash)
+	var paid := cash - int(client.summary().get("cash_minor", 0))
+	await _frames(4)
+	var making := _says(page._film_box, "Director's cut, ready on")
+	await _advance_days(50)
+	page = await _catalogue_at(hq, id)
+	var cut := {}
+	for v in client.query({"kind": "movie_versions", "entity_id": id, "limit": 20}).get("rows", []):
+		if String(v.get("edition", "")) == "directors_cut":
+			cut = v
+	_check("GD-T6-038", "a director's cut is ordered at the price shown and arrives as a longer version beside the first one",
+		quoted and paid == price and making and not cut.is_empty() and _says(page._film_box, "Director's cut, %d minutes" % int(cut.get("runtime_minutes", 0))) and _mail_count("legacy.edition") == 1,
+		"quoted=%s paid=%d price=%d making=%s cut=%s mail=%d" % [str(quoted), paid, price, str(making), str(cut), _mail_count("legacy.edition")])
+
+	# The return: planned in the dialog, for the money it names, which is set aside at once.
+	var first := {}
+	for r in client.query({"kind": "releases", "role": "mine", "entity_id": int(old.get("project_id", 0)), "limit": 5}).get("rows", []):
+		first = r
+	var free := int(client.summary().get("available_minor", 0))
+	page.open_plan([id])
+	for i in page._p_version.item_count:
+		if int(page._p_version.get_item_metadata(i)) == int(cut.get("id", 0)):
+			page._p_version.select(i)
+	page._look_again()
+	await _frames(4)
+	await _shot("120_catalogue_plan")
+	var willing := false
+	for d in page._p_date.item_count:
+		page._p_date.select(d)
+		page._look_again()
+		for entry in page._p_lines:
+			entry["check"].button_pressed = not entry["check"].disabled and entry["partner"].selected >= 0 and bool(page._partner_view(entry, int(page._chosen(entry["partner"]))).get("accepts", false))
+		page._sum_up()
+		if not page._plan_dialog.get_ok_button().disabled:
+			willing = true
+			break
+	await _frames(3)
+	await _shot("121_catalogue_plan_ready")
+	var cost: int = page.plan_cost()
+	var said: String = page._p_total.text
+	if willing:
+		page._plan()
+	page._plan_dialog.hide()
+	await _until(func() -> bool: return int(client.summary().get("available_minor", 0)) != free)
+	var kept := free - int(client.summary().get("available_minor", 0))
+	var runs: Array = client.query({"kind": "rereleases", "role": "mine", "limit": 5}).get("rows", [])
+	var run: Dictionary = runs[0] if not runs.is_empty() else {}
+	hq.open_project(int(old.get("project_id", 0)))
+	await _frames(4)
+	var ads := false
+	for b in hq.find_children("*", "Button", true, false):
+		ads = ads or (b.text == "Run Campaign…" and b.is_visible_in_tree())
+	_check("GD-T6-039", "a return is planned in the dialog; exactly the cost it names is set aside, and the film can be advertised again",
+		willing and cost > 0 and kept == cost and said.find(hq._home_money(cost)) >= 0 and String(run.get("status", "")) == "planned" and String(run.get("edition", "")) == "directors_cut" and ads,
+		"willing=%s cost=%d kept=%d said=%s run=%s ads=%s" % [str(willing), cost, kept, said, str(run), str(ads)])
+
+	var opens := int(run.get("release_at", 0))
+	for _i in 70:
+		await _advance_days(7)
+		if int(client.summary().get("current_minute", 0)) > opens + 5 * 1440:
+			break
+	hq.show_page_named("Box Office")
+	await _frames(4)
+	await _shot("122_box_office_with_return")
+	page = await _catalogue_at(hq, id)
+	page.show_tab("Back in Cinemas")
+	page._return = page._one("rereleases", int(run.get("run_id", 0)))
+	page._render_return()
+	await _frames(4)
+	await _shot("123_catalogue_return")
+	var why := _says(page._return_box, "Why people come in")
+	for _i in 12:
+		if String(page._one("rereleases", int(run.get("run_id", 0))).get("status", "")) == "completed":
+			break
+		await _advance_days(7)
+	page = await _catalogue_at(hq, id)
+	await _shot("124_catalogue_after_return")
+	var done: Dictionary = page._one("rereleases", int(run.get("run_id", 0)))
+	var after := {}
+	for r in client.query({"kind": "releases", "role": "mine", "entity_id": int(old.get("project_id", 0)), "limit": 5}).get("rows", []):
+		if int(r.get("id", 0)) == int(first.get("id", 0)):
+			after = r
+	var life := int(page.selected_film().get("lifetime_admissions", 0))
+	hq.show_movie(id)
+	await _frames(4)
+	await _shot("125_profile_with_return")
+	var told := _says(hq.profile(), "Every run in cinemas") and _says(hq.profile(), PagedTable._group(life))
+	hq.profile().hide()
+	_check("GD-T6-040", "the return is a run of its own: the first run's figures and verdict are untouched, the lifetime total is the sum, and page and profile show both",
+		String(done.get("status", "")) == "completed" and int(done.get("admissions", 0)) > 0 and not first.is_empty() and str(after) == str(first)
+		and life == int(old.get("lifetime_admissions", 0)) + int(done.get("admissions", 0)) and why and told,
+		"done=%s first=%s after=%s life=%d before=%d why=%s told=%s" % [str(done), str(first), str(after), life, int(old.get("lifetime_admissions", 0)), str(why), str(told)])
+
+	# Everything fits at 130%, mail leads here, the calendar names every event.
+	page._offer = {"id": 0, "movie_id": id, "title": "Smoke Reel 2", "distributor_name": "Ashglen Releasing", "market_name": "Varunadesh", "release_at_date": "2030-01-04", "detail": "Its 10th anniversary is on 2030-01-02.",
+		"advance_minor": 1234567800, "repaid_minor": 0, "currency_code": String(client.summary().get("currency_code", "")), "expires_at_date": "2029-11-20", "status": "open"}
+	page.show_tab("Proposals")
+	page._render_offer()
+	await _frames(3)
+	await _shot("126_catalogue_proposal")
+	var letters := 0
+	var linked := 0
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	for m in client.query({"kind": "inbox", "limit": 500}).get("rows", []):
+		var kind := String(m.get("kind", ""))
+		if kind.begins_with("legacy."):
+			letters += 1
+			if await _mail_offers(hq, m, "See Proposals" if kind == "legacy.proposal" else "Open Back Catalogue"):
+				linked += 1
+	var unnamed: PackedStringArray = []
+	for e in client.query({"kind": "events", "sort": "due", "ascending": true, "limit": 500}).get("rows", []):
+		if not hq.EVENT_LABELS.has(String(e.get("kind", ""))):
+			unnamed.append(String(e.get("kind", "")))
+	var crowded: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(tree, scale)
+		hq.open_catalogue(id)
+		await _frames(3)
+		page = hq.catalogue()
+		page._return = page._one("rereleases", int(run.get("run_id", 0)))
+		page._render_return()
+		for tab in page.TABS:
+			page.show_tab(tab)
+			await _frames(3)
+			if not hq.layout_fits():
+				crowded.append("%s at %d%% needs %s" % [tab, int(scale * 100.0), str(hq.layout_need())])
+			for v in _cut_values(page):
+				crowded.append("%s at %d%% cuts %s" % [tab, int(scale * 100.0), v])
+			for t in page.tables():
+				var extra := _scrolls_sideways(t)
+				if extra > 0:
+					crowded.append("%s at %d%% has a table that is %d too wide" % [tab, int(scale * 100.0), extra])
+			if tab == "All-Time Records":
+				await _shot("127_records_%d" % int(scale * 100.0))
+		page.show_tab("Your Films")
+		var openers := {
+			"Return": [page._plan_dialog, func() -> void: page.open_plan([id])],
+			"Marathon": [page._plan_dialog, func() -> void: page.open_marathon(id)],
+			"Edition": [page._edition_dialog, func() -> void: page.open_edition(id)],
+		}
+		for name in openers:
+			var d: Window = openers[name][0]
+			openers[name][1].call()
+			await _frames(3)
+			if not _dialog_fits(d):
+				crowded.append("%s at %d%%: %s from %s" % [name, int(scale * 100.0), str(d.size), str(d.position)])
+			await _shot("128_%s_%d" % [String(name).to_lower(), int(scale * 100.0)])
+			d.hide()
+		hq.show_page_named("Box Office")
+		await _frames(3)
+		for tab in ["Weekly Chart", "Release Calendar"]:
+			hq.box_office().show_tab(tab)
+			await _frames(3)
+			for v in _cut_values(hq.box_office()):
+				crowded.append("%s at %d%% cuts %s" % [tab, int(scale * 100.0), v])
+			for t in hq.box_office().find_children("*", "VBoxContainer", true, false):
+				if t is PagedTable and _scrolls_sideways(t) > 0:
+					crowded.append("%s at %d%% has a table that is %d too wide" % [tab, int(scale * 100.0), _scrolls_sideways(t)])
+			await _shot("129_box_office_%s_%d" % [tab.to_lower().replace(" ", "_"), int(scale * 100.0)])
+			if not hq.layout_fits():
+				crowded.append("%s at %d%% needs %s" % [tab, int(scale * 100.0), str(hq.layout_need())])
+		# No list on any page scrolls sideways or cuts a figure.
+		for i in hq.PAGES.size():
+			hq.show_page(i)
+			await _frames(3)
+			for t in hq.find_children("*", "VBoxContainer", true, false):
+				if t is PagedTable and _scrolls_sideways(t) > 0:
+					crowded.append("%s at %d%%: the list of %s is %d too wide" % [hq.current_page_name(), int(scale * 100.0), t.base_request.get("kind", ""), _scrolls_sideways(t)])
+			for short in _cut_values(hq):
+				crowded.append("%s at %d%%: %s" % [hq.current_page_name(), int(scale * 100.0), short])
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T6-041", "mail about old films opens the Back Catalogue, the calendar names every event, and the page, its dialogs and the lists of every page fit at 100% and 130%",
+		letters >= 1 and linked == letters and unnamed.is_empty() and crowded.is_empty(),
+		"mail=%d linked=%d unnamed=%s crowded=%s" % [letters, linked, ", ".join(unnamed), ", ".join(crowded)])
+
+
+func _catalogue_at(hq, movie_id: int):
+	hq.open_catalogue(movie_id)
+	await _frames(4)
+	return hq.catalogue()
 
 
 # The sequel is cast, made with a scene after its credits, and shown; audiences then judge the franchise again.
@@ -2295,9 +2540,12 @@ func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
 	for c in client.query({"kind": "movie_credits", "entity_id": int(film.get("movie_id", 0)) if film.get("movie_id") != null else -1, "limit": 50}).get("rows", []):
 		played = played or (c.get("character_name") != null and String(c.get("character_name")) == "Mags Tull")
 	hq.profile().hide()
-	_check("GD-T6-035", "the release dialog is honest about tired audiences; after its run the sequel moves the standing, and its profile names the franchise and the hero",
-		honest and String(film.get("state", "")) == "released" and int(now.get("films", 0)) == 2 and now.get("standing") != null and now.get("standing") != before.get("standing")
-		and int(client.query({"kind": "franchise_history", "entity_id": id, "limit": 1}).get("total", 0)) == 3 and tired.find("Smoke Reel 2") == 0 and named and played,
+	# The verdict may happen to leave the standing where it was, so its entry in the history counts.
+	var past: Dictionary = client.query({"kind": "franchise_history", "entity_id": id, "sort": "at", "ascending": false, "limit": 1})
+	var verdict: Dictionary = past.get("rows", [{}])[0] if not past.get("rows", []).is_empty() else {}
+	_check("GD-T6-035", "the release dialog is honest about tired audiences; after its run the sequel is judged into the standing, and its profile names the franchise and the hero",
+		honest and String(film.get("state", "")) == "released" and int(now.get("films", 0)) == 2 and now.get("standing") != null
+		and int(past.get("total", 0)) == 3 and String(verdict.get("title", "")) == "Smoke Reel 2" and verdict.get("before_standing") == before.get("standing") and verdict.get("after_standing") == now.get("standing") and tired.find("Smoke Reel 2") == 0 and named and played,
 		"honest=%s fatigue=%d film=%s before=%s now=%s tired='%s' named=%s played=%s" % [honest, home_fatigue, str(film), before.get("standing"), now.get("standing"), tired, named, played])
 
 

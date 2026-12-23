@@ -25,6 +25,7 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/older_saves.h"
 
 #include <algorithm>
 #include <chrono>
@@ -264,7 +265,8 @@ namespace
             if (stage == "development" && script && !drafting)
             {
                 const ac::CommandResult r = studio(svc, ac::StudioAction::Greenlight, project_args(project));
-                CHECK(r.ok, "greenlight: " + r.error_code + " " + r.error);
+                // Rivals may have booked somebody meanwhile; like a player, wait until the dates fit.
+                CHECK(r.ok || r.error_code == "schedule_conflict", "greenlight: " + r.error_code + " " + r.error);
             }
             REQUIRE(advance_days(svc, 7, why));
         }
@@ -307,7 +309,7 @@ namespace
     bool check_release_invariants(SqliteConnection& c, std::string& why)
     {
         CHECK(scalar(c,
-                  "SELECT count(*) FROM release_run r WHERE r.status='completed' AND EXISTS(SELECT 1 FROM release_market m WHERE m.run_id=r.id "
+                  "SELECT count(*) FROM release_run r WHERE r.status='completed' AND r.kind='original' AND EXISTS(SELECT 1 FROM release_market m WHERE m.run_id=r.id "
                   "AND m.status<>'cancelled') AND (NOT EXISTS(SELECT 1 FROM film_result f WHERE f.run_id=r.id) "
                   "OR NOT EXISTS(SELECT 1 FROM reputation_history h WHERE h.run_id=r.id));") == 0,
               "every completed run has a public result and a reputation change (t5-outcome-1)");
@@ -369,7 +371,7 @@ namespace
               "one active release per film");
         CHECK(scalar(c, "SELECT count(*) FROM release_run r JOIN project p ON p.id=r.project_id WHERE r.status='playing' AND p.stage<>'released';") == 0,
               "playing films are in the released stage");
-        CHECK(scalar(c, "SELECT count(*) FROM release_run r JOIN project p ON p.id=r.project_id WHERE r.status='completed' AND p.stage<>'catalogue';") == 0,
+        CHECK(scalar(c, "SELECT count(*) FROM release_run r JOIN project p ON p.id=r.project_id WHERE r.status='completed' AND p.stage<>'catalogue' AND NOT EXISTS(SELECT 1 FROM release_run x WHERE x.project_id=p.id AND x.status='playing');") == 0,
               "completed runs move films to the catalogue");
         CHECK(scalar(c, "SELECT count(*) FROM pragma_foreign_key_check;") == 0, "foreign keys valid");
         return true;
@@ -697,7 +699,7 @@ namespace
 
     bool fr001_history(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 11, "migration 011 is the latest");
+        CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
         const fs::path root = fresh_dir("fr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -785,6 +787,7 @@ namespace
         std::string path = plat::utf8_from_path(from);
         for (std::size_t i = path.find('\''); i != std::string::npos; i = path.find('\'', i + 2)) path.insert(i, "'");
         CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("ATTACH '" + path + "' AS src;").c_str()), "attach: " + c.last_error());
+        CHECK(scalar(c, older_saves::kOpenedReturns) == 0, "no return has opened its bookings yet");
         CHECK(c.execute("BEGIN;"), "begin");
         std::vector<std::string> triggers;
         for (;;)
@@ -806,7 +809,7 @@ namespace
                                                  "ORDER BY name LIMIT 1 OFFSET " + n(i) + ";");
             const std::string cols = text_scalar(c, "SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info('" + t + "') ORDER BY cid);");
             const auto w = where.find(t);
-            const std::string filter = w == where.end() ? "" : " WHERE " + w->second;
+            const std::string filter = older_saves::without_returns(t, w == where.end() ? std::string() : w->second);
             std::string from_cols = cols; // T6.3: a film of a series is an ordinary film in an older game
             const std::string series = t == "project_plan" ? "origin_kind" : (t == "audience_snapshot" ? "source" : "");
             if (!series.empty())
@@ -857,7 +860,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 11, "upgraded to schema 11");
+        CHECK(scalar(c, "PRAGMA user_version;") == 12, "upgraded to schema 12");
         CHECK(text_scalar(c, digest) == before, "every title, entry, plan and snapshot is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE origin='generated_history';") >= 5, "series are found among the old films");
         REQUIRE(check_all(c, why));

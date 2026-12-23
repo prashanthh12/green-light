@@ -102,7 +102,7 @@ func _build_films() -> void:
 		{"key": "title", "title": "Film", "sort": "title", "width": 126, "art": "poster"},
 		{"key": "platforms", "title": "Streams on", "width": 98},
 		{"key": "offers", "title": "Offers", "fmt": "int", "sort": "offers", "width": 62},
-		{"key": "views", "title": "Views", "fmt": "int", "sort": "views", "width": 88},
+		{"key": "views", "title": "Views", "fmt": "int", "sort": "views", "width": 88, "spare": 1},
 	], "finished", false, 25)
 	_films_table._empty.text = "Finished films appear here."
 	_films_table.row_selected.connect(func(r: Dictionary) -> void:

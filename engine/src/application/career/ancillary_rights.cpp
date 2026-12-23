@@ -1519,14 +1519,14 @@ namespace greenlight::application::career
         return check_terms(conn, kind, at.film, at.buyer, at.markets, t, now, kMinRightsLeadDays, reason, e);
     }
 
-    bool television_blocks_release(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t release_at, std::string& reason, std::string* e)
+    bool television_blocks_release(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t release_at, bool returning, std::string& reason, std::string* e)
     {
         reason.clear();
         Sql q(conn,
             "SELECT co.name,g.starts_at,m.name FROM ancillary_grant g JOIN ancillary_market x ON x.grant_id=g.id AND x.market_id=? JOIN market m ON m.id=x.market_id "
-            "JOIN company co ON co.id=g.grantee_id WHERE g.movie_id=? AND g.kind='satellite' AND g.state IN('signed','active') AND g.ends_at>? AND g.starts_at<? "
+            "JOIN company co ON co.id=g.grantee_id WHERE g.movie_id=? AND g.kind='satellite' AND g.state IN('signed','active') AND g.ends_at>? AND g.starts_at<? AND g.starts_at>? "
             "ORDER BY g.starts_at,g.id LIMIT 1;");
-        q.i(market_id).i(movie_id).i(release_at).i(release_at + kTvWindowDays * kDay);
+        q.i(market_id).i(movie_id).i(release_at).i(release_at + kTvWindowDays * kDay).i(returning ? release_at : 0);
         if (q.next())
         {
             reason = q.col_t(0) + " shows the film on television in " + q.col_t(2) + " from " + date_text(q.col_i(1)) + ". Cinemas there need to open it at least " +

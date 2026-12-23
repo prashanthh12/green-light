@@ -14,6 +14,7 @@ const AwardsPage = preload("res://scripts/career/awards_page.gd")
 const StreamingPage = preload("res://scripts/career/streaming_page.gd")
 const RightsPage = preload("res://scripts/career/rights_page.gd")
 const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
+const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const Ceremony = preload("res://scripts/career/ceremony.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const Icons = preload("res://components/icons.gd")
@@ -21,7 +22,7 @@ const CrestArt = preload("res://components/crest_art.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Franchises", "Box Office", "Streaming", "Other Rights", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Franchises", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const EVENT_LABELS := {
@@ -58,6 +59,9 @@ const EVENT_LABELS := {
 	"franchise.turn": "Crossover talks",
 	"franchise.lapse": "A crossover offer lapses",
 	"franchise.permit_end": "Permission for a crossover ends",
+	"legacy.edition_due": "A new edition is finished",
+	"legacy.proposal_lapse": "A distributor's proposal lapses",
+	"legacy.monthly": "News about old films",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
 const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology", "television": "Television", "music": "Music", "merchandise": "Merchandise"}
@@ -101,6 +105,8 @@ var _rights = null
 var _franchises = null
 var selected_rights_movie_id: int = 0
 var selected_franchise_id: int = 0
+var _catalogue = null
+var selected_catalogue_movie_id: int = 0
 var _awards = null
 var selected_award_event_id: int = 0
 var _ceremony = null
@@ -412,6 +418,7 @@ func show_page(idx: int) -> void:
 	_streaming = null
 	_rights = null
 	_franchises = null
+	_catalogue = null
 	_awards = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
@@ -423,15 +430,16 @@ func show_page(idx: int) -> void:
 		3: _page_productions(page)
 		4: _page_franchises(page)
 		5: _page_box_office(page)
-		6: _page_streaming(page)
-		7: _page_rights(page)
-		8: _page_awards(page)
-		9: _page_industry(page)
-		10: _page_world(page)
-		11: _page_companies(page)
-		12: _page_talent(page)
-		13: _page_films(page)
-		14: _page_finances(page)
+		6: _page_catalogue(page)
+		7: _page_streaming(page)
+		8: _page_rights(page)
+		9: _page_awards(page)
+		10: _page_industry(page)
+		11: _page_world(page)
+		12: _page_companies(page)
+		13: _page_talent(page)
+		14: _page_films(page)
+		15: _page_finances(page)
 
 
 # Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
@@ -489,6 +497,8 @@ func _refresh_page() -> void:
 		_rights.refresh()
 	if _franchises != null and is_instance_valid(_franchises):
 		_franchises.refresh()
+	if _catalogue != null and is_instance_valid(_catalogue):
+		_catalogue.refresh()
 	if _awards != null and is_instance_valid(_awards):
 		_awards.refresh()
 
@@ -750,7 +760,7 @@ func next_steps() -> Array:
 		var status := String(r.get("status", ""))
 		var text := ""
 		match status:
-			"planned": text = "%s opens on %s; CineBook starts selling a week before." % [r.get("title", ""), String(r.get("release_at_date", ""))]
+			"planned": text = "%s %s on %s; CineBook starts selling a week before." % [r.get("title", ""), "returns to cinemas" if String(r.get("run_kind", "")) == "re_release" else "opens", String(r.get("release_at_date", ""))]
 			"booking": text = "CineBook is selling tickets for %s, opening %s." % [r.get("title", ""), String(r.get("release_at_date", ""))]
 			_: text = "%s is in cinemas: %s admissions so far." % [r.get("title", ""), PagedTable._group(int(r.get("admissions", 0)))]
 		steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
@@ -807,6 +817,7 @@ func next_steps() -> Array:
 					"movie_id": int(f.get("id", 0))})
 				break
 	_rights_steps(steps, films)
+	_catalogue_steps(steps)
 	_franchise_steps(steps)
 	var uuid := String(_summary().get("uuid", ""))
 	var now := int(_summary().get("current_minute", 0))
@@ -878,6 +889,19 @@ func _franchise_steps(steps: Array) -> void:
 			steps.append({"text": "Audiences liked %s: it could begin a franchise." % m.get("title", ""), "page": "Franchises", "button": "See How"})
 
 
+# Distributors who ask for an old film, then one idea: a film people already talk about or one with a birthday soon.
+func _catalogue_steps(steps: Array) -> void:
+	for p in client.query({"kind": "rerelease_proposals", "role": "open", "sort": "expires", "ascending": true, "limit": 5}).get("rows", []):
+		steps.append({"text": "%s wants to show %s again in %s; it waits for your answer until %s." % [p.get("distributor_name", ""), p.get("title", ""), p.get("market_name", ""), p.get("expires_at_date", "")],
+			"page": "Back Catalogue", "button": "See Proposal", "tab": CataloguePage.TABS[1]})
+	for f in client.query({"kind": "library", "role": "resting", "sort": "score", "ascending": false, "limit": 50}).get("rows", []):
+		if int(f.get("open_proposals", 0)) > 0:
+			continue
+		if int(f.get("talked_about", 0)) > 0:
+			steps.append({"text": "Everybody talks about %s: this is a good time to bring it back to cinemas." % f.get("title", ""), "page": "Back Catalogue", "button": "See How", "movie_id": int(f.get("movie_id", 0))})
+			return
+
+
 # Up to two premium formats that suit a film, have home screens and are affordable; "" once any is ordered.
 func _format_names(project_id: int, allowed_key: String, min_fit: int) -> String:
 	var opts: Dictionary = client.native.get_format_options(project_id)
@@ -900,6 +924,8 @@ func _follow_step(st: Dictionary) -> void:
 	if int(st.get("movie_id", 0)) > 0:
 		if String(st.get("page", "")) == "Other Rights":
 			selected_rights_movie_id = int(st.get("movie_id", 0))
+		elif String(st.get("page", "")) == "Back Catalogue":
+			selected_catalogue_movie_id = int(st.get("movie_id", 0))
 		else:
 			selected_license_movie_id = int(st.get("movie_id", 0))
 	if int(st.get("franchise_id", 0)) > 0:
@@ -909,6 +935,8 @@ func _follow_step(st: Dictionary) -> void:
 	show_page_named(String(st.get("page", "Home")))
 	if st.has("tab") and _franchises != null:
 		_franchises.show_tab(String(st.get("tab", "")))
+	if st.has("tab") and _catalogue != null:
+		_catalogue.show_tab(String(st.get("tab", "")))
 
 
 func _cheapest_budget_minor() -> int:
@@ -949,8 +977,8 @@ func _page_inbox(page: VBoxContainer) -> void:
 	page.add_child(split)
 
 	var table = _table(left, {"kind": "inbox"}, [
-		{"key": "created_at", "title": "Date", "fmt": "date", "sort": "created", "width": 110, "expand": false},
-		{"key": "title", "title": "Subject", "width": 260, "art": "mail"},
+		{"key": "created_at", "title": "Date", "fmt": "date", "sort": "created", "width": 110, "expand": false, "spare": 1},
+		{"key": "title", "title": "Subject", "width": 220, "art": "mail"},
 		{"key": "decision_status", "title": "Decision", "width": 90, "expand": false,
 			"labels": {"pending": "Waiting", "resolved": "Decided", "expired": "Expired"}, "tones": {"pending": CareerTheme.AMBER_WARN}},
 	], "created", false)
@@ -1018,6 +1046,14 @@ func _show_mail(r: Dictionary) -> void:
 		visit.text = "See Offer" if offer else "Open Franchises"
 		visit.pressed.connect(func() -> void: open_franchise(world_id, FranchisesPage.TABS[2] if offer else ""))
 		_inbox_actions.add_child(visit)
+	elif kind.begins_with("legacy."):
+		var old = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var old_id := int(old.get("movie_id", 0)) if old is Dictionary else 0
+		var asks := kind == "legacy.proposal"
+		var look := Button.new()
+		look.text = "See Proposals" if asks else "Open Back Catalogue"
+		look.pressed.connect(func() -> void: open_catalogue(old_id, CataloguePage.TABS[1] if asks else ""))
+		_inbox_actions.add_child(look)
 	elif kind.begins_with("format."):
 		var info = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var pid := int(info.get("project_id", 0)) if info is Dictionary else 0
@@ -1126,6 +1162,27 @@ func open_franchise(franchise_id: int, tab: String = "") -> void:
 		_franchises.show_tab(tab)
 
 
+func _page_catalogue(page: VBoxContainer) -> void:
+	_catalogue = CataloguePage.new()
+	page.add_child(_catalogue)
+	_catalogue.setup(self)
+	if selected_catalogue_movie_id > 0:
+		_catalogue.select_film(selected_catalogue_movie_id)
+
+
+func catalogue():
+	return _catalogue
+
+
+## Opens the Back Catalogue at one of the player's films (0: the first), or at a tab.
+func open_catalogue(movie_id: int, tab: String = "") -> void:
+	if movie_id > 0:
+		selected_catalogue_movie_id = movie_id
+	show_page_named("Back Catalogue")
+	if tab != "":
+		_catalogue.show_tab(tab)
+
+
 func _page_rights(page: VBoxContainer) -> void:
 	_rights = RightsPage.new()
 	page.add_child(_rights)
@@ -1182,8 +1239,8 @@ func _page_industry(page: VBoxContainer) -> void:
 		{"key": "studio_name", "title": "Studio", "sort": "studio", "width": 160},
 		{"key": "genre_name", "title": "Genre", "width": 116},
 		{"key": "stage", "title": "Stage", "sort": "stage", "width": 120, "labels": STAGE_LABELS},
-		{"key": "director", "title": "Director", "width": 150},
-		{"key": "lead_actor", "title": "Lead", "width": 150},
+		{"key": "director", "title": "Director", "width": 150, "spare": 1},
+		{"key": "lead_actor", "title": "Lead", "width": 150, "spare": 1},
 		{"key": "greenlit_at", "title": "Greenlit", "fmt": "date", "sort": "greenlit", "width": 105, "expand": false},
 	], "greenlit", false)
 	_option(filters, [["All stages", ""], ["Development", "development"], ["Pre-production", "preproduction"], ["Shooting", "shooting"],
@@ -1201,8 +1258,8 @@ func _page_world(page: VBoxContainer) -> void:
 		{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "sort": "ticket_price", "width": 120},
 		{"key": "demand_index", "title": "Demand", "fmt": "rating", "sort": "demand", "width": 80, "bar": true},
 		{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 90},
-		{"key": "companies", "title": "Companies", "fmt": "int", "width": 90},
-		{"key": "people", "title": "People", "fmt": "int", "width": 80},
+		{"key": "companies", "title": "Companies", "fmt": "int", "width": 90, "spare": 1},
+		{"key": "people", "title": "People", "fmt": "int", "width": 80, "spare": 1},
 	], "id", true, 25)
 	markets.custom_minimum_size = Vector2(0, 220)
 	page.add_child(CareerTheme.muted("Select a market to see its monthly history.", 12))
@@ -1227,7 +1284,7 @@ func _page_companies(page: VBoxContainer) -> void:
 		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
 		{"key": "roles", "title": "Business", "width": 170, "list_labels": ROLE_LABELS},
 		{"key": "reputation", "title": "Reputation", "fmt": "rating", "sort": "reputation", "width": 100, "bar": true},
-		{"key": "founded_at", "title": "Founded", "fmt": "date", "sort": "founded", "width": 110, "expand": false},
+		{"key": "founded_at", "title": "Founded", "fmt": "date", "sort": "founded", "width": 110, "expand": false, "spare": 1},
 		{"key": "projects", "title": "Films", "fmt": "int", "sort": "projects", "width": 70},
 	], "reputation", false)
 	_option(filters, [["All businesses", ""], ["Studios", "studio"], ["Distributors", "distributor"],
@@ -1273,15 +1330,15 @@ func _page_films(page: VBoxContainer) -> void:
 	page.add_child(CareerTheme.heading("Film Library", 24))
 	var filters := _filters(page)
 	var table = _table(page, {"kind": "movies"}, [
-		{"key": "title", "title": "Title", "sort": "title", "width": 200, "art": "poster"},
-		{"key": "genre_name", "title": "Genre", "width": 116},
-		{"key": "studio_name", "title": "Studio", "width": 160},
-		{"key": "market_code", "title": "Market", "width": 60, "expand": false},
+		{"key": "title", "title": "Title", "sort": "title", "width": 170, "art": "poster"},
+		{"key": "genre_name", "title": "Genre", "width": 100, "spare": 1},
+		{"key": "studio_name", "title": "Studio", "width": 125},
+		{"key": "market_code", "title": "Market", "width": 60, "expand": false, "spare": 1},
 		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 105, "expand": false},
-		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 110},
-		{"key": "gross_minor", "title": "Gross", "fmt": "money", "sort": "gross", "width": 140},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100},
+		{"key": "gross_minor", "title": "Gross", "fmt": "money", "sort": "gross", "width": 125},
 		{"key": "audience_score", "title": "Score", "fmt": "int", "sort": "score", "width": 60},
-		{"key": "director", "title": "Director", "width": 150},
+		{"key": "director", "title": "Director", "width": 120, "spare": 1},
 	], "released", false)
 	_option(filters, [["All studios", 0], ["Your films", int(_summary().get("player_company_id", 0))]],
 		func(v) -> void: table.set_filter("entity_id", v))

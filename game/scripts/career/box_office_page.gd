@@ -14,6 +14,7 @@ const FilmPoster = preload("res://components/film_poster.gd")
 const RUN_LABELS := {"planned": "Planned", "booking": "Booking open", "playing": "In cinemas", "completed": "Completed",
 	"cancelled": "Withdrawn", "ended": "Ended"}
 const RUN_TONES := {"playing": CareerTheme.ICE_PASS, "booking": CareerTheme.ICE_PASS, "cancelled": CareerTheme.TEXT_MUTED}
+const KIND_LABELS := {"original": "New", "re_release": "Return"}
 const VERDICT_LABELS := {"blockbuster": "Blockbuster", "hit": "Hit", "average": "Average", "flop": "Flop", "disaster": "Disaster"}
 const TABS := ["Weekly Chart", "Your Releases", "Release Calendar", "Cinemas", "Premium Formats"]
 
@@ -79,15 +80,16 @@ func _build() -> void:
 	_chart_note = CareerTheme.muted("", 13)
 	chart.add_child(_chart_note)
 	_chart_table = _table(chart, {"kind": "box_office_chart", "market_id": _market_id}, [
-		{"key": "title", "title": "Film", "width": 210, "art": "poster"},
-		{"key": "producer_name", "title": "Studio", "width": 150},
-		{"key": "distributor_name", "title": "Distributor", "width": 150},
-		{"key": "week_gross_minor", "title": "Week gross", "fmt": "money", "sort": "week_gross", "width": 130, "bar": true},
-		{"key": "week_admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 110},
-		{"key": "total_gross_minor", "title": "Total gross", "fmt": "money", "sort": "total_gross", "width": 130},
-		{"key": "days_in_release", "title": "Days", "fmt": "int", "width": 60},
-		{"key": "shows_per_day", "title": "Shows/day", "fmt": "int", "width": 90},
-		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
+		{"key": "title", "title": "Film", "width": 160, "art": "poster"},
+		{"key": "run_kind", "title": "Run", "width": 55, "labels": KIND_LABELS},
+		{"key": "producer_name", "title": "Studio", "width": 105},
+		{"key": "distributor_name", "title": "Distributor", "width": 110, "spare": 1},
+		{"key": "week_gross_minor", "title": "Week gross", "fmt": "money", "sort": "week_gross", "width": 110, "bar": true},
+		{"key": "week_admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 85},
+		{"key": "total_gross_minor", "title": "Total gross", "fmt": "money", "sort": "total_gross", "width": 110},
+		{"key": "days_in_release", "title": "Days", "fmt": "int", "width": 50, "spare": 1},
+		{"key": "shows_per_day", "title": "Shows/day", "fmt": "int", "width": 80, "spare": 1},
+		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 50},
 	], "week_gross", false, 25)
 	_chart_table.page_loaded.connect(func(_t: int) -> void: _update_chart_note())
 	_chart_table.row_activated.connect(func(r: Dictionary) -> void: hq.show_movie(int(r.get("movie_id", 0))))
@@ -125,9 +127,10 @@ func _build() -> void:
 	_calendar_table = _table(cal, {"kind": "release_calendar", "market_id": _market_id}, [
 		{"key": "release_at", "title": "Opens", "fmt": "date", "sort": "release", "width": 105, "expand": false},
 		{"key": "title", "title": "Film", "width": 210, "art": "poster"},
-		{"key": "genre_name", "title": "Genre", "width": 90},
-		{"key": "studio_name", "title": "Studio", "width": 160},
-		{"key": "distributor_name", "title": "Distributor", "width": 150},
+		{"key": "run_kind", "title": "Run", "width": 60, "labels": KIND_LABELS},
+		{"key": "genre_name", "title": "Genre", "width": 90, "spare": 1},
+		{"key": "studio_name", "title": "Studio", "width": 130},
+		{"key": "distributor_name", "title": "Distributor", "width": 130, "spare": 1},
 		{"key": "status", "title": "Status", "width": 110, "labels": RUN_LABELS, "tones": RUN_TONES},
 	], "release", true, 50)
 	_calendar_table.row_activated.connect(func(r: Dictionary) -> void: hq.show_movie(int(r.get("movie_id", 0))))
@@ -287,7 +290,8 @@ func _render_run() -> void:
 	var name_lbl := CareerTheme.heading(String(run.get("title", "")), 26)
 	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	about.add_child(name_lbl)
-	about.add_child(CareerTheme.muted("%s, opens %s in %d market(s)" % [run.get("genre_name", ""), String(run.get("release_at_date", "")),
+	var returning := String(run.get("run_kind", "")) == "re_release"
+	about.add_child(CareerTheme.muted("%s, %s %s in %d market(s)" % [run.get("genre_name", ""), "returns to cinemas on" if returning else "opens", String(run.get("release_at_date", "")),
 		int(run.get("markets", 0))], 13))
 	about.add_child(CareerTheme.heading(RUN_LABELS.get(status, status), 17, RUN_TONES.get(status, CareerTheme.TEXT_PRIMARY)))
 	var grid := GridContainer.new()
@@ -300,6 +304,8 @@ func _render_run() -> void:
 	if run.get("verdict") != null:
 		var costs := int(run.get("costs_minor", 0))
 		_fact(grid, "Verdict", VERDICT_LABELS.get(String(run.get("verdict", "")), ""), "Costs %s" % _money(costs, currency))
+	elif returning:
+		_fact(grid, "Costs", _money(int(run.get("costs_minor", 0)), currency) if status == "completed" else "-", "Preparation and advertising; a return gets no new verdict")
 	else:
 		_fact(grid, "Verdict", "-", "Decided when the run ends")
 	if status == "planned":

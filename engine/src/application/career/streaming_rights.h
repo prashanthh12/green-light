@@ -149,7 +149,7 @@ namespace greenlight::application::career
                              std::int64_t now, std::string& reason, std::string* error_message);
 
     /** Why a cinema opening on `release_at` would break a signed streaming licence; empty when it would not. */
-    bool streaming_blocks_release(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t release_at,
+    bool streaming_blocks_release(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t release_at, bool returning,
                                   std::string& reason, std::string* error_message);
 
     struct LicenseMarketOption
