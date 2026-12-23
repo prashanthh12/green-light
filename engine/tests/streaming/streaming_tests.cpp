@@ -771,7 +771,7 @@ namespace
 
     bool ot001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 9, "migration 009 is the latest");
+        CHECK(pc::latest_career_schema_version() == 10, "migration 010 is the latest");
         const fs::path root = fresh_dir("ot001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(platform_id||':'||market_id||':'||share_bp) FROM platform_market)||(SELECT group_concat(subscribers) FROM platform_subscribers)"
@@ -850,10 +850,15 @@ namespace
             triggers.push_back(text_scalar(c, "SELECT sql FROM main.sqlite_master WHERE type='trigger' AND name='" + name + "';"));
             CHECK(c.execute(("DROP TRIGGER main." + name + ";").c_str()), "drop trigger " + name);
         }
+        const std::string buyers = "(SELECT company_id FROM src.ancillary_buyer)"; // T6.2 networks, labels and goods companies
         const std::map<std::string, std::string> where = {
-            {"account", "code NOT IN('4600','4700','5700','5800')"},
-            {"rule_version", "id<>21"},
-            {"scheduled_event", "kind NOT LIKE 'license.%' AND kind NOT LIKE 'streaming.%'"},
+            {"company", "id NOT IN " + buyers},
+            {"company_role", "company_id NOT IN " + buyers},
+            {"account", "company_id NOT IN " + buyers + " AND code NOT IN('4600','4700','5700','5800','4810','4820','4830','4840','4900','5900','5950')"},
+            {"journal_entry", "company_id NOT IN " + buyers},
+            {"journal_line", "entry_id NOT IN(SELECT id FROM src.journal_entry WHERE company_id IN " + buyers + ")"},
+            {"rule_version", "id NOT IN(21,22)"},
+            {"scheduled_event", "kind NOT LIKE 'license.%' AND kind NOT LIKE 'streaming.%' AND kind NOT LIKE 'ancillary.%'"},
         };
         const std::int64_t tables = scalar(c, "SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'migration_history';");
         for (std::int64_t i = 0; i < tables; ++i)
@@ -886,6 +891,7 @@ namespace
             SqliteConnection& c = svc.writer();
             // Nobody streams, as in a T6.1 game.
             CHECK(c.execute("UPDATE platform_profile SET launched_at=launched_at+1000000000;") && c.execute("DELETE FROM platform_subscribers;"), "no streaming");
+            CHECK(c.execute("UPDATE company SET status='inactive' WHERE id IN(SELECT company_id FROM ancillary_buyer);"), "and nobody trades other rights");
             project = create_project(svc, "Paper Lanterns", "action", "low", why);
             CHECK(project != 0, why);
             REQUIRE(staff_core(svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
@@ -899,12 +905,13 @@ namespace
         const fs::path root8 = fresh_dir("ot003_t61");
         fs::create_directories(root8 / uuid);
         REQUIRE(downgrade_to_8(root9 / uuid / "career.sqlite3", root8 / uuid / "career.sqlite3", why));
-        const std::string digest = "SELECT (SELECT count(*)||':'||sum(gross_minor)||':'||sum(sold) FROM show_day)||'/'||(SELECT count(*)||':'||sum(debit_minor) FROM journal_line)||'/'||"
-                                   "(SELECT count(*) FROM movie)||'/'||(SELECT count(*) FROM inbox_item);";
+        std::string digest; // the upgrade adds companies that buy other rights, and their opening capital: only what was there counts
         std::string before;
         {
             SqliteConnection c;
             CHECK(c.open(plat::utf8_from_path(root8 / uuid / "career.sqlite3")), "open schema 8");
+            digest = "SELECT (SELECT count(*)||':'||sum(gross_minor)||':'||sum(sold) FROM show_day)||'/'||(SELECT count(*)||':'||sum(debit_minor) FROM journal_line WHERE company_id<=" +
+                     n(scalar(c, "SELECT max(id) FROM company;")) + ")||'/'||(SELECT count(*) FROM movie)||'/'||(SELECT count(*) FROM inbox_item);";
             before = text_scalar(c, digest);
             CHECK(!before.empty(), "digest");
         }
@@ -912,7 +919,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.1 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 9, "upgraded to schema 9");
+        CHECK(scalar(c, "PRAGMA user_version;") == 10, "upgraded to schema 10");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM platform_profile;") > 0 && scalar(c, "SELECT count(*) FROM platform_subscribers;") > 0, "platforms arrive with subscribers");
         REQUIRE(check_all(c, why));

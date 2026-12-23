@@ -1,6 +1,7 @@
 #include "studio_operations.h"
 
 #include "premium_formats.h"
+#include "ancillary_rights.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -535,6 +536,18 @@ namespace greenlight::application::career
                 }
             }
             if (!tier.has_value()) return true;
+            // Remake rights that were paid for come before a new idea.
+            std::int64_t remake = 0;
+            if (!idle_remake_grant(ctx.conn(), c.id, ctx.now(), remake, e)) return false;
+            if (remake > 0)
+            {
+                StudioArgs again;
+                again.grant_id = remake;
+                again.title = make_movie_title(ctx.rng());
+                again.budget_tier = budget_tier_name(*tier);
+                (void)apply_studio_action(ctx, c.id, StudioAction::StartRemake, again);
+                return true;
+            }
             const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
             std::string genre = roll < 50 ? prof.genre1 : prof.genre2;
             if (roll >= 80)
@@ -646,7 +659,10 @@ namespace greenlight::application::career
         // 3. A finished film nobody streams yet is offered to the platform that should value it most.
         if (!npc_license_films(ctx, company_id, e)) return false;
 
-        // 4. A new project when the slate has room.
+        // 4. Television, music and merchandise rights are offered too, and now and then a studio wants to remake a foreign film.
+        if (!npc_trade_rights(ctx, company_id, e)) return false;
+
+        // 5. A new project when the slate has room.
         std::int64_t active = 0;
         if (!count_active_projects(conn, company_id, active, e)) return false;
         if (active < prof->slate && !start_new_project(ctx, c, *prof, price, e)) return false;

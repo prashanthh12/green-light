@@ -3,6 +3,7 @@
 #include "awards.h"
 
 #include "premium_formats.h"
+#include "ancillary_rights.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -669,6 +670,12 @@ namespace greenlight::application::career
         }
     }
 
+    OpResult studio_detail::create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
+                                           const std::string& budget_tier, const std::string& logline, const char* origin_kind)
+    {
+        return create_project_impl(ctx, actor, title, genre_code, budget_tier, logline, origin_kind);
+    }
+
     OpResult op_create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
                                const std::string& budget_tier, const std::string& logline)
     {
@@ -965,6 +972,7 @@ namespace greenlight::application::career
         {
             const std::int64_t noise = uniform_i64(ctx.rng(), -kDraftNoise, kDraftNoise);
             quality = clamp_i64(craft + noise, 0, 10000);
+            if (!remake_first_draft(conn, p.id, quality, error_message)) return false;
         }
         else
         {
@@ -1103,6 +1111,9 @@ namespace greenlight::application::career
         std::optional<std::pair<std::int64_t, std::int64_t>> estimate;
         if (!latest_script_estimate(conn, p.id, estimate, &e)) return from_error(e);
         if (!estimate.has_value()) return OpResult::error("invalid_stage", "A greenlight needs a delivered script.");
+        std::string rights;
+        if (!remake_blocks_greenlight(conn, p.id, ctx.now(), rights, &e)) return from_error(e);
+        if (!rights.empty()) return OpResult::error("invalid_stage", rights);
 
         std::vector<ContractRow> contracts;
         if (!active_contracts(conn, p.id, contracts, &e)) return from_error(e);
@@ -1258,6 +1269,7 @@ namespace greenlight::application::career
             return from_error(e);
         }
         if (!ctx.schedule(t1, kPriorityStageEnd, kEventStageEnd, task_ids[0], "{}", &e)) return from_error(e);
+        if (!remake_greenlit(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id, "{\"preproduction_task_id\":" + num(task_ids[0]) + ",\"production_start\":" + num(anchor) +
                                            ",\"completes_at\":" + num(t3) + "}");
     }
@@ -1754,7 +1766,9 @@ namespace greenlight::application::career
         const std::int64_t campaign_id = pc::last_insert_id(conn);
         std::int64_t aw = 0, an = 0;
         if (!latest_audience(conn, p.id, c.home_market_id, aw, an, &e)) return from_error(e);
-        if (!insert_snapshot(conn, p.id, c.home_market_id, now, std::max(aw, 300 + buzz), std::max(an, 1000 + buzz), campaign_id,
+        std::int64_t known = 0, hopes = 0; // what a remake inherits from the original
+        if (!remake_familiarity(conn, p.id, c.home_market_id, now, known, hopes, &e)) return from_error(e);
+        if (!insert_snapshot(conn, p.id, c.home_market_id, now, std::max(aw, 300 + buzz) + known, std::max(an, 1000 + buzz) + hopes, campaign_id,
                              "announcement", &e))
         {
             return from_error(e);
@@ -2018,6 +2032,8 @@ namespace greenlight::application::career
             {StudioAction::OrderCapture, "order_capture"}, {StudioAction::OrderMastering, "order_mastering"},
             {StudioAction::OfferLicense, "offer_license"}, {StudioAction::AcceptLicense, "accept_license"},
             {StudioAction::DeclineLicense, "decline_license"}, {StudioAction::LicenseScreening, "license_screening"},
+            {StudioAction::OfferRights, "offer_rights"}, {StudioAction::AcceptRights, "accept_rights"},
+            {StudioAction::DeclineRights, "decline_rights"}, {StudioAction::StartRemake, "start_remake"},
         };
     }
 
@@ -2063,6 +2079,16 @@ namespace greenlight::application::career
                      num(a.bonus_bp) + ":" + num(static_cast<std::int64_t>(a.payment_plan.size())) + ":" + a.payment_plan;
                 for (std::int64_t m : a.markets) s += "|m" + num(m);
                 for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
+            }
+            if (!a.rights_kind.empty() || a.grant_id != 0)
+            {
+                s += "|x" + num(static_cast<std::int64_t>(a.rights_kind.size())) + ":" + a.rights_kind + ":" + num(a.buyer_id) + ":" + num(a.royalty_bp) + ":" + num(a.grant_id);
+                if (a.platform_id == 0 && a.negotiation_id == 0)
+                {
+                    s += ":" + num(a.starts_at) + ":" + num(a.months);
+                    for (std::int64_t m : a.markets) s += "|m" + num(m);
+                    for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
+                }
             }
             return s;
         }
@@ -2112,6 +2138,16 @@ namespace greenlight::application::career
         case StudioAction::AcceptLicense: r = op_accept_license(ctx, actor, a.negotiation_id); break;
         case StudioAction::DeclineLicense: r = op_decline_license(ctx, actor, a.negotiation_id); break;
         case StudioAction::LicenseScreening: r = op_license_screening(ctx, actor, a.movie_id, a.platform_id); break;
+        case StudioAction::OfferRights:
+        {
+            RightsKind kind = RightsKind::Satellite;
+            r = parse_rights_kind(a.rights_kind, kind) ? op_offer_rights(ctx, actor, kind, a.movie_id, a.buyer_id, rights_terms_from(a)) :
+                                                         OpResult::error("invalid_command", "Unknown kind of right.");
+            break;
+        }
+        case StudioAction::AcceptRights: r = op_accept_rights(ctx, actor, a.negotiation_id); break;
+        case StudioAction::DeclineRights: r = op_decline_rights(ctx, actor, a.negotiation_id); break;
+        case StudioAction::StartRemake: r = op_start_remake(ctx, actor, a.grant_id, a.title, a.budget_tier, a.logline); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());

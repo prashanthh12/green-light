@@ -121,7 +121,11 @@ namespace greenlight::application::career
         OfferLicense = 18,  // T6.2 (streaming_rights.h)
         AcceptLicense = 19,
         DeclineLicense = 20,
-        LicenseScreening = 21
+        LicenseScreening = 21,
+        OfferRights = 22,   // T6.2 television, music, remake and merchandise rights (ancillary_rights.h)
+        AcceptRights = 23,
+        DeclineRights = 24,
+        StartRemake = 25
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -160,6 +164,11 @@ namespace greenlight::application::career
         bool exclusive = true;
         std::string payment_plan;
         std::int64_t bonus_bp = 0;
+        // T6.2 other rights (movie_id, negotiation_id, starts_at, months, markets and languages above, fee in amount_minor)
+        std::string rights_kind;
+        std::int64_t buyer_id = 0;
+        std::int64_t royalty_bp = 0;
+        std::int64_t grant_id = 0;
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */
@@ -290,6 +299,9 @@ namespace greenlight::application::career
                                 std::string* error_message);
         /** Planned start of pre-production: fixed once greenlit, otherwise no earlier than a week from now. */
         std::int64_t plan_anchor(const ProjectInfo& p, std::int64_t now);
+        /** Opens a project; `origin_kind` is one of project_plan.origin_kind. */
+        OpResult create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code, const std::string& budget_tier,
+                                const std::string& logline, const char* origin_kind);
         void role_window(const ProjectInfo& p, const std::string& role_kind, std::int64_t anchor, std::int64_t now,
                          std::int64_t& start, std::int64_t& end);
         bool role_is_exclusive(const std::string& role_kind);

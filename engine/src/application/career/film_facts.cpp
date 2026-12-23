@@ -1,0 +1,241 @@
+#include "film_facts.h"
+
+#include "streaming_rights.h"
+
+#include "../../core/calendar/civil_calendar.h"
+#include "../../core/math/wide_arithmetic.h"
+#include "../../persistence/career/career_ledger.h"
+#include "../../persistence/career/sql_query.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
+
+namespace greenlight::application::career::rights_detail
+{
+    namespace pc = persistence::career;
+    namespace cal = core::calendar;
+    using persistence::sqlite::SqliteConnection;
+    using pc::Sql;
+
+    namespace
+    {
+        constexpr std::size_t kFundsPrefix = sizeof("insufficient_funds: ") - 1U;
+    }
+
+    bool fail(std::string* error_message, std::string msg)
+    {
+        if (error_message != nullptr) *error_message = std::move(msg);
+        return false;
+    }
+
+    OpResult from_error(const std::string& why)
+    {
+        if (pc::is_insufficient_funds(why)) return OpResult::error("insufficient_funds", why.substr(kFundsPrefix));
+        return OpResult::error("failed", why);
+    }
+
+    std::string num(std::int64_t v) { return std::to_string(v); }
+    std::int64_t clampv(std::int64_t v, std::int64_t lo, std::int64_t hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+    std::int64_t scaled(std::int64_t a, std::int64_t b, std::int64_t c)
+    {
+        std::int64_t out = 0;
+        return core::math::mul_div_floor(a, b, c, out) ? out : 0;
+    }
+
+    std::string date_text(std::int64_t minute) { return cal::format_date(cal::date_from_minute(minute)); }
+
+    std::string grouped(std::int64_t v)
+    {
+        std::string s = num(v);
+        for (int pos = static_cast<int>(s.size()) - 3; pos > (v < 0 ? 1 : 0); pos -= 3) s.insert(static_cast<std::size_t>(pos), ",");
+        return s;
+    }
+
+    std::int64_t unit_of(SqliteConnection& conn, const std::string& currency)
+    {
+        std::int64_t scale = 2;
+        Sql q(conn, "SELECT minor_scale FROM currency WHERE code=?;");
+        q.t(currency);
+        if (q.next()) scale = q.col_i(0);
+        std::int64_t unit = 1;
+        for (std::int64_t i = 0; i < scale; ++i) unit *= 10;
+        return unit;
+    }
+
+    std::string money(SqliteConnection& conn, std::int64_t minor, const std::string& currency)
+    {
+        return currency + " " + grouped(minor / unit_of(conn, currency));
+    }
+
+    std::int64_t round_price(std::int64_t minor, std::int64_t unit)
+    {
+        const std::int64_t major = minor / unit;
+        if (major < 1) return std::max<std::int64_t>(1, minor);
+        std::int64_t step = 1;
+        while (major / step >= 1000) step *= 10;
+        return major / step * step * unit;
+    }
+
+    std::string joined(const std::vector<std::string>& names)
+    {
+        std::string s;
+        for (std::size_t i = 0; i < names.size(); ++i)
+        {
+            if (i > 0) s += i + 1 == names.size() ? " and " : ", ";
+            s += names[i];
+        }
+        return s;
+    }
+
+    std::int64_t payload_revision(const std::string& json)
+    {
+        const std::size_t at = json.find("\"revision\":");
+        return at == std::string::npos ? -1 : std::strtoll(json.c_str() + at + 11, nullptr, 10);
+    }
+
+    bool event_pending(SqliteConnection& conn, const char* kind, bool& out, std::string* e)
+    {
+        std::int64_t n = 0;
+        Sql q(conn, "SELECT count(*) FROM scheduled_event WHERE kind=? AND state='pending';");
+        q.t(kind);
+        if (!q.one(n, e)) return false;
+        out = n > 0;
+        return true;
+    }
+
+    bool load_markets(SqliteConnection& conn, std::map<std::int64_t, MarketFacts>& out, std::string* e)
+    {
+        out.clear();
+        Sql q(conn,
+            "SELECT m.id,m.name,m.language_code,l.name,s.population FROM market m JOIN language l ON l.code=m.language_code "
+            "JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id) "
+            "ORDER BY m.id;");
+        while (q.next()) out[q.col_i(0)] = MarketFacts{q.col_t(1), q.col_t(2), q.col_t(3), q.col_i(4)};
+        return q.ok() ? true : q.fail_into(e);
+    }
+
+    bool load_film(SqliteConnection& conn, std::int64_t movie_id, std::int64_t now, std::optional<Film>& out, std::string* e)
+    {
+        out.reset();
+        Film f;
+        {
+            Sql q(conn,
+                "SELECT mv.id,mv.project_id,p.lead_company_id,mv.title,mv.genre_code,mv.language_code,l.name,p.stage,mv.created_at "
+                "FROM movie mv JOIN project p ON p.id=mv.project_id JOIN language l ON l.code=mv.language_code WHERE mv.id=?;");
+            q.i(movie_id);
+            if (!q.next()) return q.ok() ? true : q.fail_into(e);
+            f.movie_id = q.col_i(0);
+            f.project_id = q.col_i(1);
+            f.owner_id = q.col_i(2);
+            f.title = q.col_t(3);
+            f.genre = q.col_t(4);
+            f.language = q.col_t(5);
+            f.language_name = q.col_t(6);
+            f.stage = q.col_t(7);
+            f.created_at = q.col_i(8);
+        }
+        auto public_from = [&](std::int64_t at)
+        {
+            if (!f.first_public.has_value() || at < *f.first_public) f.first_public = at;
+            if (at <= now) f.seen = true;
+        };
+        std::int64_t scored = 0, score_sum = 0;
+        {
+            Sql q(conn,
+                "SELECT rm.market_id,r.release_at,rm.admissions_total,rm.wom,r.status FROM release_market rm JOIN release_run r ON r.id=rm.run_id "
+                "WHERE r.movie_id=? AND rm.status<>'cancelled' ORDER BY r.id,rm.market_id;");
+            q.i(movie_id);
+            while (q.next())
+            {
+                const std::int64_t market = q.col_i(0);
+                public_from(q.col_i(1));
+                f.openings[market] = std::max(f.openings[market], q.col_i(1));
+                f.admissions[market] += q.col_i(2);
+                if (!q.col_null(3) && q.col_i(2) > 0)
+                {
+                    scored += q.col_i(2);
+                    score_sum += q.col_i(2) * q.col_i(3) / 100;
+                }
+                if (q.col_t(4) != "completed") f.run_planned = true;
+            }
+            if (!q.ok()) return q.fail_into(e);
+        }
+        if (scored > 0)
+        {
+            f.judged = true;
+            f.audience = clampv(score_sum * 100 / scored, 0, 10'000);
+        }
+        {
+            Sql q(conn, "SELECT market_id,released_at,admissions,audience_score FROM historical_release WHERE movie_id=?;");
+            q.i(movie_id);
+            if (q.next())
+            {
+                public_from(q.col_i(1));
+                f.openings[q.col_i(0)] = q.col_i(1);
+                f.admissions[q.col_i(0)] += q.col_i(2);
+                f.audience = q.col_i(3) * 100;
+                f.judged = true;
+            }
+            if (!q.ok()) return q.fail_into(e);
+        }
+        {
+            // A film the public first met on a platform is judged by how many viewers finished it.
+            Sql q(conn,
+                "SELECT min(g.starts_at),COALESCE(sum(t.completions),0),COALESCE(sum(t.views),0) FROM rights_grant g "
+                "LEFT JOIN streaming_title t ON t.grant_id=g.id WHERE g.movie_id=? AND g.state IN('streaming','expired');");
+            q.i(movie_id);
+            if (q.next() && !q.col_null(0))
+            {
+                public_from(q.col_i(0));
+                if (!f.judged && q.col_i(2) > 0)
+                {
+                    const std::int64_t completion = scaled(q.col_i(1), 10'000, q.col_i(2));
+                    f.audience = clampv((completion - completion_for(0)) * 100 / 55, 0, 10'000);
+                    f.judged = true;
+                }
+            }
+            if (!q.ok()) return q.fail_into(e);
+        }
+        {
+            Sql q(conn,
+                "SELECT a.market_id,a.awareness FROM audience_snapshot a WHERE a.project_id=? AND a.id="
+                "(SELECT max(x.id) FROM audience_snapshot x WHERE x.project_id=a.project_id AND x.market_id=a.market_id);");
+            q.i(f.project_id);
+            while (q.next()) f.awareness[q.col_i(0)] = q.col_i(1);
+            if (!q.ok()) return q.fail_into(e);
+        }
+        out = std::move(f);
+        return true;
+    }
+
+    std::int64_t known_from_admissions(std::int64_t admissions, std::int64_t population)
+    {
+        // Even a hit sells tickets to well under 1% of a market, so what counts is people per million.
+        const std::int64_t seen_ppm = scaled(admissions, 1'000'000, std::max<std::int64_t>(1, population));
+        return kUnknownFilmBp + 8'000 * seen_ppm / (seen_ppm + 3'000);
+    }
+
+    std::int64_t known_in(const Film& f, const std::map<std::int64_t, MarketFacts>& markets, std::int64_t market_id)
+    {
+        std::int64_t here = kUnknownFilmBp, best = 0;
+        for (const auto& [m, admissions] : f.admissions)
+        {
+            const auto it = markets.find(m);
+            if (admissions <= 0 || it == markets.end()) continue;
+            const std::int64_t k = known_from_admissions(admissions, it->second.population);
+            if (m == market_id) here = std::max(here, k);
+            best = std::max(best, k);
+        }
+        here = std::max(here, best * 45 / 100);
+        const auto aw = f.awareness.find(market_id);
+        if (aw != f.awareness.end()) here = std::max(here, aw->second);
+        return clampv(here, 0, 10'000);
+    }
+
+    std::int64_t appeal_from(std::int64_t audience, std::int64_t star, std::int64_t genre)
+    {
+        return clampv((audience * 45 + star * 20 + genre * 35) / 100, 0, 10'000);
+    }
+}

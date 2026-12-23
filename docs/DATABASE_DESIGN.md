@@ -181,6 +181,16 @@ Physical screens belong to cinemas, not movies. `screen_format` lists capabiliti
 - `streaming_title`, `streaming_report`: totals per licence and market, and the immutable weekly and monthly reports behind them.
 - Ledger accounts: `4600`, `4700`, `5700` and `5800`.
 
+**Implemented (T6.2, migration `010_ancillary_rights.sql`, provisional rules `t6-ancillary-1`, ADR 0013):**
+- `ancillary_buyer`: networks (one market each), record labels and goods companies, with their executive, tastes and reach. `company_role` gained `television`, `music` and `merchandise`.
+- `ancillary_talk`, `ancillary_offer`, `ancillary_offer_market`: the talks about one right. Offers are immutable. A film has at most one open talk per right and buyer.
+- `ancillary_grant`, `ancillary_market`: a signed agreement and its markets; a remake has a language instead. Like a streaming licence it is written as a draft, given its scope and signed, and cannot be changed or deleted afterwards. States: `signed`, `active`, `ended`, and `used` for a remake that was greenlit.
+- `ancillary_payment`: both halves of the fee or advance and every royalty payment.
+- `ancillary_performance`, `ancillary_statement`, `tv_airing`: totals per agreement, and the immutable monthly statements and showings behind them.
+- `remake_project`: which agreement and which original a remake project uses. `project_plan.origin_kind` gained `remake`.
+- `audience_snapshot`: gained the source `soundtrack`.
+- Ledger accounts: `4810`, `4820`, `4830`, `4840`, `4900`, `5900` and `5950`.
+
 ## 10. CineBook and theatrical accounting
 
 ```mermaid
@@ -247,7 +257,7 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 | daily_box_office | run_id, market_id, local_day, format_id, language_code, currency_code (PK), gross_minor, tax_minor, admissions, shows | Rebuildable summary with corrections |
 | commitment | id, company_id, project_id, source_key, amount_minor, currency_code, remaining_minor, status | Budget reservations, not expenses |
 | settlement_payment | id, settlement_line_id, paid_at, amount_minor, currency_code, journal_entry_id | Partial payments supported |
-| rights_grant | id, movie_id, grantor_id, grantee_id, rights_kind, starts_at, ends_at, exclusive, agreement_version | OTT/ancillary only; no theatrical outright rights sale |
+| rights_grant | id, movie_id, grantor_id, grantee_id, rights_kind, starts_at, ends_at, exclusive, agreement_version | Streaming only (other rights: `ancillary_grant`); no theatrical outright rights sale |
 | rights_market / rights_language | grant_id, market_id or language_code (PK) | Explicit scope sets; no implicit wildcard ambiguity |
 | license_offer | id, movie_id, platform_id, producer_id, revision, status, amount_minor, currency_code, terms | Offers/counteroffers |
 | license_payment | id, grant_id, due_at, amount_minor, currency_code, status, source_key | Fixed fees, bonuses and renewal obligations |
@@ -284,7 +294,7 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 - `audience_snapshot`: gained the source `festival` for festival buzz.
 - Ledger accounts: `4400 Award prizes` and `5500 Awards and festivals`.
 
-Rights scopes: overlapping time intervals + intersecting market sets + intersecting language sets + incompatible exclusivity are rejected by C++ within the write transaction. A renewal is a new grant. A fixed signed license does not automatically reprice. Festival entries and premieres use event/submission records; series, owned OTT/cinemas, cloud sync and additional ancillary rights remain future options. News uses authorized visibility; offline saves are not intended to be tamper-proof.
+Rights scopes: overlapping time intervals + intersecting market sets + intersecting language sets + incompatible exclusivity are rejected by C++ within the write transaction. A renewal is a new grant. A fixed signed license does not automatically reprice. Festival entries and premieres use event/submission records; series, owned OTT/cinemas and cloud sync remain future options. News uses authorized visibility; offline saves are not intended to be tamper-proof.
 
 ## 13. Core reference DDL
 
@@ -302,6 +312,7 @@ The companion `schema_core.sql` is a fresh-database reference for T0–T4, not a
 | Valid version and release identity | Composite FK; engine checks approval, compatible screen, market certification |
 | Distributor terms belong to assigned run | Composite FK; engine checks role, signed/effective dates and sum of weights |
 | No exclusive OTT overlap | Engine transaction validation and the `rights_grant_no_overlap` trigger (T6.2) |
+| The same television, music, merchandise or remake right is not sold twice | Engine transaction validation and the `ancillary_grant_no_overlap` trigger (T6.2) |
 | No overlapping incompatible talent contracts | Engine transaction validation in future module |
 | Balanced journal | Core posting trigger; C++ checked arithmetic before posting |
 | Posted ledger immutable | Core triggers on entries and lines |

@@ -180,7 +180,8 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Hourly booking tracker and OTT negotiations | Confirmed feature direction |
 | Share-based multi-distributor partnerships; no outright or state-wise rights sale | Confirmed |
 | Exact distribution/exhibition settlement and sleeper protection | Deferred / unresolved |
-| Streaming licences | Implemented with provisional rules (T6.2, ADR 0012); numbers await approval, other ancillary rights are not built |
+| Streaming licences | Implemented with provisional rules (T6.2, ADR 0012); numbers await approval |
+| Television (satellite), music, merchandise and remake rights | Implemented with provisional rules (T6.2, ADR 0013); numbers await approval |
 | Premium screen formats | Implemented with provisional rules (T6.1, ADR 0011); numbers and negotiated premium slots await approval |
 | New talent, historical world depth, ageing, calendar controls | Proposed details |
 | Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |

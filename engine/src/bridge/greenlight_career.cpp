@@ -234,6 +234,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_award_entry_options", "award_event_id"), &GreenlightCareer::get_award_entry_options);
     ClassDB::bind_method(D_METHOD("get_format_options", "project_id"), &GreenlightCareer::get_format_options);
     ClassDB::bind_method(D_METHOD("get_license_quote", "args"), &GreenlightCareer::get_license_quote);
+    ClassDB::bind_method(D_METHOD("get_rights_quote", "args"), &GreenlightCareer::get_rights_quote);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -456,6 +457,11 @@ namespace
         for (int64_t i = 0; i < markets.size(); ++i) a.markets.push_back(int64_t(markets[i]));
         const Array languages = args.get("languages", Array());
         for (int64_t i = 0; i < languages.size(); ++i) a.languages.push_back(to_std(String(languages[i])));
+        // Television, music, remake and merchandise rights: kind, buyer_id, royalty_bp; remakes also grant_id.
+        a.rights_kind = to_std(String(args.get("rights_kind", "")));
+        a.buyer_id = int64_t(args.get("buyer_id", int64_t(0)));
+        a.royalty_bp = int64_t(args.get("royalty_bp", int64_t(0)));
+        a.grant_id = int64_t(args.get("grant_id", int64_t(0)));
     }
 }
 
@@ -686,6 +692,54 @@ Dictionary GreenlightCareer::get_license_quote(const Dictionary &args)
     return d;
 }
 
+Dictionary GreenlightCareer::get_rights_quote(const Dictionary &args)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::StudioArgs a;
+    read_license_args(args, a);
+    ac::RightsKind kind = ac::RightsKind::Satellite;
+    if (!ac::parse_rights_kind(a.rights_kind, kind))
+    {
+        d["error"] = String("Unknown kind of right.");
+        return d;
+    }
+    ac::RightsQuote q;
+    std::string error;
+    const bool ok = runtime_->rights_quote_for_player(kind, int64_t(args.get("movie_id", int64_t(0))), a.buyer_id, ac::rights_terms_from(a), q, error);
+    d["ok"] = ok;
+    d["error"] = to_godot(error);
+    d["kind"] = to_godot(q.kind);
+    d["movie_id"] = q.movie_id;
+    d["title"] = to_godot(q.title);
+    d["language_code"] = to_godot(q.language_code);
+    d["language_name"] = to_godot(q.language_name);
+    d["selling"] = q.selling;
+    d["other_id"] = q.other_id;
+    d["other_name"] = to_godot(q.other_name);
+    d["executive"] = to_godot(q.executive);
+    d["currency_code"] = to_godot(q.currency);
+    d["earliest_start"] = q.earliest_start;
+    d["earliest_start_date"] = to_godot(greenlight::core::calendar::format_minute(q.earliest_start));
+    d["problem"] = to_godot(q.problem);
+    d["low_minor"] = q.low_minor;
+    d["high_minor"] = q.high_minor;
+    d["expected_units"] = q.expected_units;
+    d["expected_receipts_minor"] = q.expected_receipts_minor;
+    d["expected_royalty_minor"] = q.expected_royalty_minor;
+    d["known_bp"] = q.known_bp;
+    d["own_cost_minor"] = q.own_cost_minor;
+    d["own_currency"] = to_godot(q.own_currency);
+    d["unseen"] = q.unseen;
+    d["open_talk_id"] = q.open_talk_id;
+    return d;
+}
+
 Dictionary GreenlightCareer::get_studio_catalogue() const
 {
     Dictionary d;
@@ -721,6 +775,22 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     release["test_distributor_bp"] = ac::kTestDistributorBp;
     release["settlement_label"] = String("TEST-ONLY settlement terms: placeholder split until the real policy is approved");
     d["release"] = release;
+    // T6.2 television, music, remake and merchandise rights (ADR 0013): the terms a studio can choose from.
+    Dictionary rights;
+    for (ac::RightsKind k : ac::kAllRights)
+    {
+        const ac::TermLimits &limits = ac::term_limits(k);
+        Dictionary rd;
+        rd["name"] = String(ac::rights_kind_name(k));
+        rd["months_min"] = limits.months_lo;
+        rd["months_max"] = limits.months_hi;
+        rd["months_default"] = limits.months_default;
+        rd["royalty_min_bp"] = limits.royalty_lo;
+        rd["royalty_max_bp"] = limits.royalty_hi;
+        rd["royalty_default_bp"] = limits.royalty_default;
+        rights[String(ac::rights_kind_code(k))] = rd;
+    }
+    d["rights"] = rights;
     // Budgets, fees, schedules and quality weights are provisional (ADR 0006).
     d["provisional"] = true;
     return d;

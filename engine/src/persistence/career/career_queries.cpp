@@ -21,7 +21,14 @@ namespace greenlight::persistence::career
                    " AND (e.kind NOT LIKE 'license.%' OR CASE WHEN e.kind IN('license.turn','license.lapse') THEN EXISTS(SELECT 1 FROM license_negotiation k WHERE "
                    "k.id=e.subject_id AND k.status='open' AND k.producer_id=" + player + " AND e.payload_json='{\"revision\":'||(SELECT max(o.revision) FROM license_offer o "
                    "WHERE o.negotiation_id=k.id)||'}') WHEN e.kind='license.payment' THEN EXISTS(SELECT 1 FROM license_payment lp JOIN rights_grant g ON g.id=lp.grant_id "
-                   "WHERE lp.id=e.subject_id AND g.grantor_id=" + player + ") ELSE EXISTS(SELECT 1 FROM rights_grant g WHERE g.id=e.subject_id AND g.grantor_id=" + player + ") END)";
+                   "WHERE lp.id=e.subject_id AND g.grantor_id=" + player + ") ELSE EXISTS(SELECT 1 FROM rights_grant g WHERE g.id=e.subject_id AND g.grantor_id=" + player + ") END)"
+                   // The same for television, music, remake and merchandise rights, where the player may also be the buyer.
+                   " AND (e.kind NOT LIKE 'ancillary.%' OR CASE WHEN e.kind IN('ancillary.turn','ancillary.lapse') THEN EXISTS(SELECT 1 FROM ancillary_talk k WHERE "
+                   "k.id=e.subject_id AND k.status='open' AND " + player + " IN(k.seller_id,k.buyer_id) AND e.payload_json='{\"revision\":'||(SELECT max(o.revision) "
+                   "FROM ancillary_offer o WHERE o.talk_id=k.id)||'}') WHEN e.kind='ancillary.payment' THEN EXISTS(SELECT 1 FROM ancillary_payment ap JOIN ancillary_grant g "
+                   "ON g.id=ap.grant_id WHERE ap.id=e.subject_id AND " + player + " IN(g.grantor_id,g.grantee_id)) WHEN e.kind='ancillary.monthly' THEN EXISTS(SELECT 1 FROM "
+                   "ancillary_grant g WHERE g.grantor_id=" + player + " AND g.kind IN('music','merchandise') AND g.state='active') ELSE EXISTS(SELECT 1 FROM ancillary_grant g "
+                   "WHERE g.id=e.subject_id AND " + player + " IN(g.grantor_id,g.grantee_id) AND (g.state IN('signed','active') OR e.kind='ancillary.remake')) END)";
         }
 
         bool fail(std::string* error_message, std::string msg)
@@ -269,7 +276,7 @@ namespace greenlight::persistence::career
                 q.select =
                     "pr.id,pr.working_title AS title,pr.genre_code AS genre,g.name AS genre_name,pr.stage,pl.budget_tier,"
                     "pl.production_budget_minor AS budget_minor,pr.currency_code,pr.created_at,pl.greenlit_at,pl.completed_at,"
-                    "pl.cancelled_at,pl.origin_kind,pl.logline,pl.revisions_requested,pl.draft_due,pl.incidents,pl.announced_at,pl.trailer_at,"
+                    "pl.cancelled_at,pl.origin_kind,(SELECT om.title FROM remake_project rr JOIN movie om ON om.id=rr.source_movie_id WHERE rr.project_id=pr.id) AS remake_of,pl.logline,pl.revisions_requested,pl.draft_due,pl.incidents,pl.announced_at,pl.trailer_at,"
                     "pl.suspended_reason,pl.pending_cost_minor,"
                     "(SELECT count(*) FROM script_revision sr WHERE sr.project_id=pr.id) AS drafts,"
                     "(SELECT sr.estimate_low FROM script_revision sr WHERE sr.project_id=pr.id ORDER BY sr.revision_no DESC LIMIT 1) AS script_low,"
@@ -990,6 +997,233 @@ namespace greenlight::persistence::career
                 q.sorts = {{"due", "lp.due_at"}, {"amount", "lp.amount_minor"}};
                 q.default_sort = "due";
                 q.tiebreak = "lp.id";
+                return true;
+            }
+            // ---------------------------------------------------------------- T6.2 television, music, remake and merchandise rights
+            // Public: the buyers, who holds which right until when, television audiences. Private to the two parties: fees, royalties,
+            // offers and sales. A buyer's mood and limit are never shown.
+            const std::string right_order = "CASE k.kind WHEN 'satellite' THEN 1 WHEN 'music' THEN 2 WHEN 'merchandise' THEN 3 ELSE 4 END";
+            if (r.kind == "rights_buyers")
+            {
+                q.select =
+                    "b.company_id AS id,b.kind,co.name,b.executive,b.market_id,CASE WHEN b.kind='satellite' THEN mk.name ELSE 'Worldwide' END AS market_name,"
+                    "g1.name AS genre1_name,g2.name AS genre2_name,b.strength_bp,"
+                    "CASE WHEN b.kind='satellite' THEN (SELECT s.population FROM market_snapshot s WHERE s.market_id=b.market_id ORDER BY s.at_minute DESC LIMIT 1)*b.strength_bp/10000 END AS reach,"
+                    "(SELECT count(*) FROM ancillary_grant g WHERE g.grantee_id=b.company_id AND g.state='active') AS titles,"
+                    "(SELECT count(*) FROM ancillary_grant g WHERE g.grantee_id=b.company_id AND g.state IN('signed','active') AND g.grantor_id=" + player + ") AS my_titles";
+                q.from = "ancillary_buyer b JOIN company co ON co.id=b.company_id JOIN market mk ON mk.id=co.home_market_id JOIN genre g1 ON g1.code=b.genre1 "
+                         "JOIN genre g2 ON g2.code=b.genre2";
+                q.where.push_back("co.status='active'");
+                if (!r.role.empty()) add_text_param_filter(q, "b.kind=?", r.role);
+                if (r.entity_id > 0) add_int_filter(q, "b.company_id=?", r.entity_id);
+                if (r.market_id > 0) add_int_filter(q, "b.market_id=?", r.market_id);
+                add_text_filter(q, "co.name", r.text);
+                q.sorts = {{"kind", "CASE b.kind WHEN 'satellite' THEN 1 WHEN 'music' THEN 2 ELSE 3 END"}, {"name", "co.name COLLATE NOCASE"}, {"reach", "reach"},
+                           {"titles", "titles"}, {"strength", "b.strength_bp"}};
+                q.default_sort = "kind";
+                q.tiebreak = "b.market_id,b.company_id";
+                return true;
+            }
+            if (r.kind == "rights_films")
+            {
+                const auto live = [&](const char* kind) { return std::string(" FROM ancillary_grant x WHERE x.movie_id=mv.id AND x.kind='") + kind + "' AND x.state IN('signed','active'"; };
+                q.select =
+                    "mv.id,mv.id AS movie_id,mv.project_id,mv.title,mv.genre_code AS genre,g.name AS genre_name,l.name AS language_name,p.stage,mv.created_at AS finished_at,"
+                    "pub.released_at,pub.audience_score,"
+                    "(SELECT r2.release_at FROM release_run r2 WHERE r2.movie_id=mv.id AND r2.status IN('planned','booking','playing')) AS release_at,"
+                    "(SELECT count(*)" + live("satellite") + ")) AS tv_deals,"
+                    "(SELECT group_concat(nm.name, ', ' ORDER BY nm.id) FROM ancillary_grant x JOIN ancillary_market xm ON xm.grant_id=x.id JOIN market nm ON nm.id=xm.market_id "
+                    " WHERE x.movie_id=mv.id AND x.kind='satellite' AND x.state IN('signed','active')) AS tv_markets,"
+                    "(SELECT co.name FROM ancillary_grant x JOIN company co ON co.id=x.grantee_id WHERE x.movie_id=mv.id AND x.kind='music' AND x.state IN('signed','active') "
+                    " ORDER BY x.starts_at LIMIT 1) AS music_holder,"
+                    "(SELECT group_concat(co.name, ', ') FROM ancillary_grant x JOIN company co ON co.id=x.grantee_id WHERE x.movie_id=mv.id AND x.kind='merchandise' "
+                    " AND x.state IN('signed','active')) AS goods_holders,"
+                    "(SELECT group_concat(nl.name, ', ' ORDER BY nl.name) FROM ancillary_grant x JOIN language nl ON nl.code=x.language_code WHERE x.movie_id=mv.id AND x.kind='remake' "
+                    " AND x.state IN('active','used')) AS remake_languages,"
+                    "(SELECT count(*) FROM ancillary_talk t WHERE t.movie_id=mv.id AND t.status='open' AND EXISTS(SELECT 1 FROM ancillary_offer o WHERE o.talk_id=t.id)) AS talks,"
+                    "(SELECT count(*) FROM ancillary_talk t WHERE t.movie_id=mv.id AND t.status='open' AND t.awaiting='seller' AND EXISTS(SELECT 1 FROM ancillary_offer o WHERE o.talk_id=t.id)) AS offers,"
+                    "(SELECT COALESCE(sum(ap.amount_minor),0) FROM ancillary_payment ap JOIN ancillary_grant x ON x.id=ap.grant_id WHERE x.movie_id=mv.id AND x.grantor_id=" + player +
+                    " AND ap.state='paid') AS earned_minor,"
+                    "(SELECT co.operating_currency FROM company co WHERE co.id=p.lead_company_id) AS currency_code";
+                q.from = "movie mv JOIN project p ON p.id=mv.project_id JOIN genre g ON g.code=mv.genre_code JOIN language l ON l.code=mv.language_code "
+                         "LEFT JOIN public_release pub ON pub.movie_id=mv.id";
+                q.where.push_back("p.lead_company_id=" + player);
+                q.where.push_back("p.stage<>'cancelled'");
+                if (r.entity_id > 0) add_int_filter(q, "mv.id=?", r.entity_id);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"finished", "mv.created_at"}, {"title", "mv.title COLLATE NOCASE"}, {"earned", "earned_minor"}, {"offers", "offers"}};
+                q.default_sort = "finished";
+                q.default_ascending = false;
+                q.tiebreak = "mv.id DESC";
+                return true;
+            }
+            if (r.kind == "remake_studios")
+            {
+                // Studios that make films in another language than this one, and whether that remake is already spoken for.
+                if (r.entity_id <= 0) return fail(error_message, "remake_studios requires entity_id (film).");
+                const std::string film = std::to_string(r.entity_id);
+                q.select =
+                    "co.id,co.name,mk.name AS market_name,mk.language_code,l.name AS language_name,co.reputation,"
+                    "(SELECT hc.name FROM ancillary_grant x JOIN company hc ON hc.id=x.grantee_id WHERE x.movie_id=" + film + " AND x.kind='remake' AND x.language_code=mk.language_code "
+                    " AND x.state IN('active','used') LIMIT 1) AS holder";
+                q.from = "company co JOIN market mk ON mk.id=co.home_market_id JOIN language l ON l.code=mk.language_code";
+                q.where.push_back("co.status='active' AND co.is_player=0");
+                q.where.push_back("EXISTS(SELECT 1 FROM company_role cr WHERE cr.company_id=co.id AND cr.role='studio')");
+                q.where.push_back("mk.language_code<>(SELECT language_code FROM movie WHERE id=" + film + ")");
+                add_text_filter(q, "co.name", r.text);
+                q.sorts = {{"reputation", "co.reputation"}, {"name", "co.name COLLATE NOCASE"}, {"language", "l.name"}};
+                q.default_sort = "reputation";
+                q.default_ascending = false;
+                q.tiebreak = "co.id";
+                return true;
+            }
+            if (r.kind == "rights_talks")
+            {
+                q.select =
+                    "k.id,k.kind,k.movie_id,mv.title,mv.genre_code AS genre,CASE WHEN k.seller_id=" + player + " THEN 'seller' ELSE 'buyer' END AS my_side,"
+                    "k.buyer_id,CASE WHEN k.seller_id=" + player + " THEN k.buyer_id ELSE k.seller_id END AS other_id,"
+                    "CASE WHEN k.seller_id=" + player + " THEN bu.name ELSE se.name END AS other_name,CASE WHEN k.seller_id=" + player + " THEN b.executive END AS executive,"
+                    "k.opened_by,k.opened_at,k.status,k.closed_at,k.reason,o.revision,o.from_side,o.is_final,o.fee_minor,o.currency_code,o.royalty_bp,o.starts_at,o.months,"
+                    "o.language_code,nl.name AS language_name,o.created_at AS offered_at,o.expires_at,"
+                    "CASE WHEN k.status<>'open' THEN k.status WHEN (k.awaiting='seller')=(k.seller_id=" + player + ") THEN 'mine' ELSE 'theirs' END AS state,"
+                    "(SELECT count(*) FROM ancillary_offer x WHERE x.talk_id=k.id AND (x.from_side='seller')=(k.seller_id=" + player + ")) AS my_rounds,"
+                    "(SELECT group_concat(x.market_id, ',' ORDER BY x.market_id) FROM ancillary_offer_market x WHERE x.offer_id=o.id) AS market_ids," +
+                    names_of("ancillary_offer_market", "offer_id", "o.id") + " AS markets";
+                q.from = "ancillary_talk k JOIN ancillary_offer o ON o.talk_id=k.id AND o.revision=(SELECT max(x.revision) FROM ancillary_offer x WHERE x.talk_id=k.id) "
+                         "JOIN movie mv ON mv.id=k.movie_id JOIN company se ON se.id=k.seller_id JOIN company bu ON bu.id=k.buyer_id LEFT JOIN ancillary_buyer b ON b.company_id=k.buyer_id "
+                         "LEFT JOIN language nl ON nl.code=o.language_code";
+                q.where.push_back(player + " IN(k.seller_id,k.buyer_id)");
+                if (r.role == "open") q.where.push_back("k.status='open'");
+                else if (r.role == "waiting") q.where.push_back("k.status='open' AND (k.awaiting='seller')=(k.seller_id=" + player + ")");
+                else if (r.role == "closed") q.where.push_back("k.status<>'open'");
+                if (r.entity_id > 0) add_int_filter(q, "k.id=?", r.entity_id);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"recent", "o.created_at"}, {"expires", "o.expires_at"}, {"fee", "o.fee_minor"}, {"title", "mv.title COLLATE NOCASE"}};
+                q.default_sort = "recent";
+                q.default_ascending = false;
+                q.tiebreak = "k.id DESC";
+                return true;
+            }
+            if (r.kind == "rights_offers")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "rights_offers requires entity_id (talk).");
+                q.select =
+                    "o.id,o.revision,CASE WHEN (o.from_side='seller')=(k.seller_id=" + player + ") THEN 'mine' ELSE 'theirs' END AS from_side,o.is_final,o.fee_minor,o.currency_code,"
+                    "o.royalty_bp,o.starts_at,o.months,o.created_at AS offered_at," + names_of("ancillary_offer_market", "offer_id", "o.id") + " AS markets";
+                q.from = "ancillary_offer o JOIN ancillary_talk k ON k.id=o.talk_id";
+                q.where.push_back(player + " IN(k.seller_id,k.buyer_id)");
+                add_int_filter(q, "o.talk_id=?", r.entity_id);
+                q.sorts = {{"revision", "o.revision"}};
+                q.default_sort = "revision";
+                q.tiebreak = "o.id";
+                return true;
+            }
+            if (r.kind == "rights_deals" || r.kind == "movie_rights")
+            {
+                const std::string party = "(" + player + " IN(k.grantor_id,k.grantee_id))";
+                const std::string mine = "k.grantor_id=" + player;
+                q.select =
+                    "k.id,k.kind,k.movie_id,mv.title,mv.genre_code AS genre,k.grantor_id,st.name AS studio_name,k.grantee_id AS buyer_id,co.name AS buyer_name,"
+                    + party + " AS is_party,(" + mine + ") AS is_mine,CASE WHEN " + party + " THEN CASE WHEN " + mine + " THEN 'seller' ELSE 'buyer' END END AS my_side,"
+                    "k.starts_at,k.ends_at,k.signed_at,k.state,k.currency_code,CASE WHEN " + party + " THEN k.fee_minor END AS fee_minor,"
+                    "CASE WHEN " + party + " THEN k.royalty_bp END AS royalty_bp,CASE WHEN k.grantee_id=" + player + " THEN k.buyer_fee_minor END AS cost_minor,k.buyer_currency,"
+                    "CASE WHEN " + party + " THEN (SELECT COALESCE(sum(ap.amount_minor),0) FROM ancillary_payment ap WHERE ap.grant_id=k.id AND ap.state='paid') END AS paid_minor,"
+                    "CASE WHEN " + party + " OR k.kind='satellite' THEN pf.units END AS units,CASE WHEN " + mine + " THEN pf.receipts_minor END AS receipts_minor,"
+                    "CASE WHEN " + mine + " THEN pf.royalty_minor END AS royalty_minor,"
+                    "CASE WHEN " + mine + " AND k.royalty_bp>0 AND k.fee_minor>0 THEN min(10000,COALESCE(pf.royalty_minor,0)*10000/k.fee_minor) END AS recouped_bp,"
+                    "(SELECT count(*) FROM tv_airing a WHERE a.grant_id=k.id) AS airings,"
+                    "CASE WHEN k.kind='satellite' AND k.state='active' THEN (SELECT min(e.due_minute) FROM scheduled_event e WHERE e.kind='ancillary.airing' AND e.subject_id=k.id "
+                    " AND e.state='pending') END AS next_airing_at,"
+                    "nl.name AS language_name,k.language_code,"
+                    "CASE WHEN k.kind='remake' AND (" + party + " OR k.state='used') THEN (SELECT rp.working_title FROM remake_project rr JOIN project rp ON rp.id=rr.project_id "
+                    " WHERE rr.grant_id=k.id AND rp.stage<>'cancelled' ORDER BY rr.project_id DESC LIMIT 1) END AS remake_title,"
+                    "CASE WHEN k.grantee_id=" + player + " THEN (SELECT rr.project_id FROM remake_project rr JOIN project rp ON rp.id=rr.project_id "
+                    " WHERE rr.grant_id=k.id AND rp.stage<>'cancelled' ORDER BY rr.project_id DESC LIMIT 1) END AS remake_project_id,"
+                    "CASE WHEN k.kind='music' THEN 'Worldwide' ELSE " + names_of("ancillary_market", "grant_id", "k.id") + " END AS markets";
+                q.from = "ancillary_grant k JOIN movie mv ON mv.id=k.movie_id JOIN company st ON st.id=k.grantor_id JOIN company co ON co.id=k.grantee_id "
+                         "LEFT JOIN ancillary_performance pf ON pf.grant_id=k.id LEFT JOIN language nl ON nl.code=k.language_code";
+                q.where.push_back("k.state<>'draft'");
+                if (r.kind == "movie_rights")
+                {
+                    if (r.entity_id <= 0) return fail(error_message, "movie_rights requires entity_id (film).");
+                    add_int_filter(q, "k.movie_id=?", r.entity_id);
+                }
+                else if (r.entity_id > 0) add_int_filter(q, "k.id=?", r.entity_id);
+                if (r.role == "mine") q.where.push_back(party);
+                else if (r.role == "live") q.where.push_back("k.state IN('signed','active')");
+                else if (r.role == "remakes") q.where.push_back("k.kind='remake' AND k.grantee_id=" + player);
+                else if (!r.role.empty()) add_text_param_filter(q, "k.kind=?", r.role);
+                if (r.market_id > 0) add_int_filter(q, "EXISTS(SELECT 1 FROM ancillary_market x WHERE x.grant_id=k.id AND x.market_id=?)", r.market_id);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"signed", "k.signed_at"}, {"starts", "k.starts_at"}, {"ends", "k.ends_at"}, {"kind", right_order}, {"title", "mv.title COLLATE NOCASE"}, {"units", "pf.units"}};
+                q.default_sort = "signed";
+                q.default_ascending = false;
+                q.tiebreak = "k.id DESC";
+                return true;
+            }
+            if (r.kind == "rights_airings")
+            {
+                q.select =
+                    "a.grant_id*100+a.ordinal AS id,a.grant_id,a.ordinal,a.aired_at,a.viewers,a.rating_bp,k.movie_id,mv.title,mv.genre_code AS genre,st.name AS studio_name,"
+                    "co.name AS buyer_name,(k.grantor_id=" + player + ") AS is_mine," + names_of("ancillary_market", "grant_id", "k.id") + " AS markets";
+                q.from = "tv_airing a JOIN ancillary_grant k ON k.id=a.grant_id JOIN movie mv ON mv.id=k.movie_id JOIN company st ON st.id=k.grantor_id JOIN company co ON co.id=k.grantee_id";
+                if (r.entity_id > 0) add_int_filter(q, "a.grant_id=?", r.entity_id);
+                else q.where.push_back("a.aired_at>(SELECT current_minute FROM career WHERE id=1)-43200"); // the past 30 days
+                if (r.market_id > 0) add_int_filter(q, "EXISTS(SELECT 1 FROM ancillary_market x WHERE x.grant_id=k.id AND x.market_id=?)", r.market_id);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"aired", "a.aired_at"}, {"viewers", "a.viewers"}, {"rating", "a.rating_bp"}};
+                q.default_sort = "aired";
+                q.default_ascending = false;
+                q.tiebreak = "a.grant_id DESC,a.ordinal DESC";
+                return true;
+            }
+            if (r.kind == "rights_statements")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "rights_statements requires entity_id (deal).");
+                q.select = "s.period_end AS id,s.period_start AS sold_from,s.period_end AS sold_until,s.units,s.receipts_minor,s.royalty_minor,s.paid_minor,k.currency_code";
+                q.from = "ancillary_statement s JOIN ancillary_grant k ON k.id=s.grant_id";
+                q.where.push_back("k.grantor_id=" + player);
+                add_int_filter(q, "s.grant_id=?", r.entity_id);
+                q.sorts = {{"period", "s.period_end"}, {"units", "s.units"}};
+                q.default_sort = "period";
+                q.tiebreak = "s.period_end";
+                return true;
+            }
+            if (r.kind == "rights_payments")
+            {
+                q.select = "ap.id,ap.grant_id,k.kind AS right_kind,k.movie_id,mv.title,mv.genre_code AS genre,co.name AS buyer_name,ap.kind,ap.ordinal,ap.due_at,ap.amount_minor,k.currency_code,ap.state,ap.paid_at";
+                q.from = "ancillary_payment ap JOIN ancillary_grant k ON k.id=ap.grant_id JOIN movie mv ON mv.id=k.movie_id JOIN company co ON co.id=k.grantee_id";
+                q.where.push_back("k.grantor_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "ap.grant_id=?", r.entity_id);
+                if (!r.role.empty()) add_text_param_filter(q, "ap.state=?", r.role);
+                q.sorts = {{"due", "ap.due_at"}, {"amount", "ap.amount_minor"}};
+                q.default_sort = "due";
+                q.tiebreak = "ap.id";
+                return true;
+            }
+            if (r.kind == "remake_market")
+            {
+                // Foreign films other studios released in the past five years, which the player could remake in its own language.
+                const std::string own_language = "(SELECT hm.language_code FROM company hc JOIN market hm ON hm.id=hc.home_market_id WHERE hc.id=" + player + ")";
+                q.select =
+                    "mv.id,mv.id AS movie_id,mv.title,mv.genre_code AS genre,g.name AS genre_name,l.name AS language_name,st.id AS studio_id,st.name AS studio_name,"
+                    "pub.released_at,pub.audience_score,pub.admissions,"
+                    "(SELECT co.name FROM ancillary_grant x JOIN company co ON co.id=x.grantee_id WHERE x.movie_id=mv.id AND x.kind='remake' AND x.language_code=" + own_language +
+                    " AND x.state IN('active','used') LIMIT 1) AS holder,"
+                    "(SELECT t.id FROM ancillary_talk t WHERE t.movie_id=mv.id AND t.kind='remake' AND t.buyer_id=" + player + " AND t.status='open') AS talk_id";
+                q.from = "public_release pub JOIN movie mv ON mv.id=pub.movie_id JOIN project p ON p.id=mv.project_id JOIN company st ON st.id=p.lead_company_id "
+                         "JOIN genre g ON g.code=mv.genre_code JOIN language l ON l.code=mv.language_code";
+                q.where.push_back("p.lead_company_id<>" + player);
+                q.where.push_back("st.status='active'");
+                q.where.push_back("mv.language_code<>" + own_language);
+                q.where.push_back("pub.released_at>(SELECT current_minute FROM career WHERE id=1)-2628000");
+                if (r.entity_id > 0) add_int_filter(q, "mv.id=?", r.entity_id);
+                if (!r.role.empty()) add_text_param_filter(q, "mv.genre_code=?", r.role);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"admissions", "pub.admissions"}, {"score", "pub.audience_score"}, {"released", "pub.released_at"}, {"title", "mv.title COLLATE NOCASE"}};
+                q.default_sort = "admissions";
+                q.default_ascending = false;
+                q.tiebreak = "mv.id";
                 return true;
             }
             // ---------------------------------------------------------------- T5 career standing

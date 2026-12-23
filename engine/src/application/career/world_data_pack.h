@@ -66,7 +66,10 @@ namespace greenlight::application::career
         Studio = 0,
         Distributor = 1,
         Exhibitor = 2,
-        Ott = 3
+        Ott = 3,
+        Television = 4,
+        Music = 5,
+        Goods = 6
     };
 
     std::string make_company_name(core::random::RandomEngine& rng, CompanyKind kind, std::uint32_t style);

@@ -689,7 +689,7 @@ namespace
 
     bool pf001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 9, "migration 009 is the latest");
+        CHECK(pc::latest_career_schema_version() == 10, "migration 010 is the latest");
         const fs::path root = fresh_dir("pf001");
         std::string uuid;
         std::string networks;
@@ -804,15 +804,15 @@ namespace
             triggers.push_back(text_scalar(c, "SELECT sql FROM main.sqlite_master WHERE type='trigger' AND name='" + name + "';"));
             CHECK(c.execute(("DROP TRIGGER main." + name + ";").c_str()), "drop trigger " + name);
         }
-        const std::string partners = "(SELECT company_id FROM src.format_partner)";
+        const std::string partners = "(SELECT company_id FROM src.format_partner UNION SELECT company_id FROM src.ancillary_buyer)";
         const std::map<std::string, std::string> where = {
             {"company", "id NOT IN " + partners},
             {"company_role", "company_id NOT IN " + partners},
-            {"account", "company_id NOT IN " + partners + " AND code NOT IN('4600','4700','5700','5800')"},
+            {"account", "company_id NOT IN " + partners + " AND code NOT IN('4600','4700','5700','5800','4810','4820','4830','4840','4900','5900','5950')"},
             {"journal_entry", "company_id NOT IN " + partners},
             {"journal_line", "entry_id NOT IN(SELECT id FROM src.journal_entry WHERE company_id IN " + partners + ")"},
-            {"rule_version", "id NOT IN(20,21)"},
-            {"scheduled_event", "kind<>'format.network_review' AND kind NOT LIKE 'license.%' AND kind NOT LIKE 'streaming.%'"},
+            {"rule_version", "id NOT IN(20,21,22)"},
+            {"scheduled_event", "kind<>'format.network_review' AND kind NOT LIKE 'license.%' AND kind NOT LIKE 'streaming.%' AND kind NOT LIKE 'ancillary.%'"},
         };
         const std::int64_t tables = scalar(c, "SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'migration_history';");
         for (std::int64_t i = 0; i < tables; ++i)
@@ -846,6 +846,7 @@ namespace
             // Nobody can use premium formats, as in a T6.4 game.
             CHECK(c.execute("UPDATE format_partner SET available_from=available_from+1000000000;"), "no formats");
             CHECK(c.execute("UPDATE platform_profile SET launched_at=launched_at+1000000000;") && c.execute("DELETE FROM platform_subscribers;"), "no streaming");
+            CHECK(c.execute("UPDATE company SET status='inactive' WHERE id IN(SELECT company_id FROM ancillary_buyer);"), "and nobody trades other rights");
             project = create_project(svc, "Paper Lanterns", "action", "low", why);
             CHECK(project != 0, why);
             REQUIRE(staff_core(svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
@@ -874,7 +875,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.4 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 9, "upgraded to schema 9");
+        CHECK(scalar(c, "PRAGMA user_version;") == 10, "upgraded to schema 10");
         CHECK(text_scalar(c, digest) == before, "no show day, booking, programme or version is lost: " + before + " vs " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM show_day WHERE format<>'2d')+(SELECT count(*) FROM booking_day WHERE format<>'2d')+"
                         "(SELECT count(*) FROM programme_week WHERE format<>'2d')+(SELECT count(*) FROM movie_version WHERE method<>'original');") == 0,

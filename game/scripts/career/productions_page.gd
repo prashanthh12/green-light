@@ -196,7 +196,7 @@ func _render_detail() -> void:
 	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	about.add_child(name_lbl)
 	about.add_child(CareerTheme.muted("%s, %s budget, %s" % [p.get("genre_name", ""), String(TIER_LABELS.get(String(p.get("budget_tier", "")), "")).to_lower(),
-		"pitched by a director" if String(p.get("origin_kind", "")) == "director_pitch" else "studio concept"], 13))
+		{"director_pitch": "pitched by a director", "remake": "a remake of %s" % p.get("remake_of", "")}.get(String(p.get("origin_kind", "")), "studio concept")], 13))
 	if String(p.get("logline", "")) != "":
 		var logline_lbl := CareerTheme.muted(String(p.get("logline", "")), 15)
 		logline_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)

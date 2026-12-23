@@ -222,6 +222,26 @@ namespace greenlight::application::career
         return ok;
     }
 
+    bool CareerRuntime::rights_quote_for_player(RightsKind kind, std::int64_t movie_id, std::int64_t buyer_id, const RightsTerms& terms, RightsQuote& out, std::string& error)
+    {
+        std::int64_t player = 0, now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = player > 0 && rights_quote(reader_, player, kind, movie_id, buyer_id, terms, now, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
     bool CareerRuntime::distribution_quote_for_player(std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,
                                                       DistributionQuote& out, std::string& error)
     {

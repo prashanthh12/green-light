@@ -10,6 +10,7 @@ extends AcceptDialog
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
+const RightsPage = preload("res://scripts/career/rights_page.gd")
 
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
 const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer"}
@@ -246,6 +247,17 @@ func _render_movie(movie_id: int) -> void:
 			{"key": "starts_at", "title": "From", "fmt": "date", "width": 105, "expand": false},
 			{"key": "ends_at", "title": "Until", "fmt": "date", "width": 105, "expand": false},
 			{"key": "views", "title": "Views", "fmt": "int", "width": 110},
+		], "starts", false, 130)
+	var rights: Dictionary = client.query({"kind": "movie_rights", "entity_id": movie_id, "limit": 1})
+	if int(rights.get("total", 0)) > 0:
+		_body.add_child(CareerTheme.heading("Other rights", 18))
+		_table({"kind": "movie_rights", "entity_id": movie_id}, [
+			{"key": "kind", "title": "Right", "width": 100, "labels": RightsPage.KIND_LABELS},
+			{"key": "buyer_name", "title": "Held by", "width": 150, "art": "crest"},
+			{"key": "markets", "title": "Where", "width": 160, "fallback": "language_name"},
+			{"key": "state", "title": "Status", "width": 100, "labels": RightsPage.STATE_LABELS},
+			{"key": "starts_at", "title": "From", "fmt": "date", "width": 105, "expand": false},
+			{"key": "ends_at", "title": "Until", "fmt": "date", "width": 105, "expand": false},
 		], "starts", false, 130)
 	_awards_section("movie_awards", movie_id, false)
 

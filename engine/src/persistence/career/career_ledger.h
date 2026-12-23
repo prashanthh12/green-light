@@ -42,6 +42,14 @@ namespace greenlight::persistence::career
     inline constexpr const char* kAccountSubscriptions = "4700";
     inline constexpr const char* kAccountContentLicences = "5700";
     inline constexpr const char* kAccountPlatformOperations = "5800";
+    // T6.2 television, music, remake and merchandise rights (ADR 0013)
+    inline constexpr const char* kAccountTelevisionRights = "4810";
+    inline constexpr const char* kAccountMusicRights = "4820";
+    inline constexpr const char* kAccountRemakeRights = "4830";
+    inline constexpr const char* kAccountMerchandiseRights = "4840";
+    inline constexpr const char* kAccountCompanySales = "4900";
+    inline constexpr const char* kAccountRightsPurchases = "5900";
+    inline constexpr const char* kAccountCompanyOperations = "5950";
 
     /** Returns the account id, creating a known chart-of-accounts code on first use. */
     bool ensure_account(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,
