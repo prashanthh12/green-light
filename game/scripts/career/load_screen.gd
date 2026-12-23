@@ -1,6 +1,8 @@
 extends Control
 
 const CareerTheme = preload("res://themes/career_theme.gd")
+const EclipseBackdrop = preload("res://components/eclipse_backdrop.gd")
+const CrestArt = preload("res://components/crest_art.gd")
 
 var app = null
 var _list: VBoxContainer
@@ -9,6 +11,7 @@ var _busy: bool = false
 
 func setup(p_app) -> void:
 	app = p_app
+	add_child(EclipseBackdrop.make(Vector2(0.5, 0.56), 0.15, 0.6))
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for side in ["left", "right", "top", "bottom"]:
@@ -33,6 +36,7 @@ func setup(p_app) -> void:
 	var back := Button.new()
 	back.text = "Back"
 	back.custom_minimum_size = Vector2(140, 44)
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	back.pressed.connect(func() -> void: app.show_main_menu())
 	root.add_child(back)
 	_populate()
@@ -51,20 +55,23 @@ func _populate() -> void:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 16)
 		card.add_child(row)
+		if bool(c.get("readable", false)):
+			row.add_child(CrestArt.rect(String(c.get("studio_name", "")), 52))
 		var info := VBoxContainer.new()
 		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(info)
 		if bool(c.get("readable", false)):
 			info.add_child(CareerTheme.heading(String(c.get("studio_name", "")), 19))
 			var played := Time.get_datetime_string_from_unix_time(int(c.get("modified_unix", 0)), true)
-			info.add_child(CareerTheme.muted("Founder %s · in-game date %s · world %s · last played %s" % [
+			info.add_child(CareerTheme.muted("Founded by %s. In-game date %s, %s world. Last played %s." % [
 				c.get("founder_name", ""), c.get("current_date", ""), c.get("world_preset", ""), played], 13))
 		else:
 			info.add_child(CareerTheme.heading("Unreadable save", 19, CareerTheme.CORAL_ERR))
 			info.add_child(CareerTheme.muted("%s · %s" % [c.get("uuid", ""), c.get("error", "")], 12))
 		var open := Button.new()
 		open.text = "Open"
-		open.custom_minimum_size = Vector2(120, 40)
+		open.custom_minimum_size = Vector2(120, 42)
+		open.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		open.disabled = not bool(c.get("readable", false))
 		var uuid := String(c.get("uuid", ""))
 		open.pressed.connect(func() -> void: _open(uuid, open))

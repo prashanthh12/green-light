@@ -3,9 +3,17 @@ extends Control
 const CareerTheme = preload("res://themes/career_theme.gd")
 const EXPORTS_DIR := "user://exports"
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
+const EclipseBackdrop = preload("res://components/eclipse_backdrop.gd")
+const CrestArt = preload("res://components/crest_art.gd")
+
+# The eclipse plays once, when the game starts; coming back to the menu finds it settled.
+static var _opened: bool = false
 
 var app = null
 var _continue_btn: Button
+var _last_row: HBoxContainer
+var _last_crest: TextureRect
+var _last_lbl: Label
 var _buttons: Array = []
 var _status: Label
 var _import_dialog: FileDialog
@@ -19,47 +27,74 @@ var sound_box: CheckBox
 
 func setup(p_app) -> void:
 	app = p_app
-	var center := CenterContainer.new()
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(center)
+	var sky = EclipseBackdrop.make(Vector2(0.69, 0.40), 0.205)
+	add_child(sky)
+	if not _opened:
+		sky.rise()
+	_opened = true
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 64)
+	margin.add_theme_constant_override("margin_right", 24)
+	margin.add_theme_constant_override("margin_top", 20)
+	margin.add_theme_constant_override("margin_bottom", 14)
+	add_child(margin)
+	var root := VBoxContainer.new()
+	root.add_theme_constant_override("separation", 0)
+	margin.add_child(root)
 
 	var box := VBoxContainer.new()
-	box.custom_minimum_size = Vector2(420, 0)
-	box.add_theme_constant_override("separation", 12)
-	center.add_child(box)
+	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	box.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	box.custom_minimum_size = Vector2(330, 0)
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_theme_constant_override("separation", 6)
+	root.add_child(box)
 
-	var title := CareerTheme.heading("THE GREENLIGHT", 52, CareerTheme.TEXT_PRIMARY)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var title := CareerTheme.heading("THE GREENLIGHT", 72)
 	box.add_child(title)
-	var sub := CareerTheme.muted("Run a film studio across a living, fictional world.", 16)
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var sub := CareerTheme.muted("Run a film studio across a living, fictional world.", 17)
+	sub.autowrap_mode = TextServer.AUTOWRAP_OFF
 	box.add_child(sub)
-	box.add_child(HSeparator.new())
+	box.add_child(_gap(18))
 
 	if not app.client.available:
-		var err := CareerTheme.heading("Native career engine not loaded.", 18, CareerTheme.CORAL_ERR)
-		err.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		box.add_child(err)
+		box.add_child(CareerTheme.heading("Native career engine not loaded.", 18, CareerTheme.CORAL_ERR))
 
 	_continue_btn = _button(box, "Continue", _on_continue)
+	_last_row = HBoxContainer.new()
+	_last_row.add_theme_constant_override("separation", 9)
+	_last_crest = CrestArt.rect("", 26)
+	_last_row.add_child(_last_crest)
+	_last_lbl = CareerTheme.one_line(CareerTheme.muted("", 14))
+	_last_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_last_row.add_child(_last_lbl)
+	_last_row.custom_minimum_size = Vector2(0, 34)
+	box.add_child(_last_row)
 	_button(box, "New Career", func() -> void: app.show_new_career())
 	_button(box, "Load Career", func() -> void: app.show_load())
-	_button(box, "Import Save…", _on_import)
-	var settings := _button(box, "Settings…", _open_settings)
-	settings.disabled = false
-	box.add_child(HSeparator.new())
-	_button(box, "Engine Benchmarks (T1)", func() -> void: app.open_benchmarks())
-	_button(box, "Exit", func() -> void: app.quit_app())
-
-	_status = CareerTheme.muted("", 13)
-	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_gap(8))
+	var small := HBoxContainer.new()
+	small.add_theme_constant_override("separation", 2)
+	box.add_child(small)
+	for b in [_button(small, "Import Save…", _on_import, "import"), _button(small, "Settings…", _open_settings, "settings"),
+			_button(small, "Exit", func() -> void: app.quit_app(), "exit")]:
+		if b.text == "Settings…":
+			b.disabled = false
+	_status = CareerTheme.muted("", 14)
+	_status.custom_minimum_size = Vector2(0, 22)
 	box.add_child(_status)
 
-	var foot := CareerTheme.muted("Technical prototype (T5) · rules and settlement terms are provisional", 12)
-	foot.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	foot.offset_top = -30
-	foot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	add_child(foot)
+	var foot := HBoxContainer.new()
+	root.add_child(foot)
+	var note := CareerTheme.muted("Technical prototype. Rules and settlement terms are provisional.", 12)
+	note.autowrap_mode = TextServer.AUTOWRAP_OFF
+	note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	foot.add_child(note)
+	var bench := _button(foot, "Engine Benchmarks (T1)", func() -> void: app.open_benchmarks(), "gauge")
+	bench.add_theme_font_size_override("font_size", 13)
 
 	_build_import_dialogs()
 	_build_settings_dialog()
@@ -112,11 +147,23 @@ func set_interface_size(index: int) -> void:
 		app.toast("Could not save the setting.", CareerTheme.AMBER_WARN)
 
 
-func _button(parent: Control, text: String, cb: Callable) -> Button:
+func _gap(height: int) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(0, height)
+	return c
+
+
+# Career choices are full rows; buttons given an icon are the small ones beneath.
+func _button(parent: Control, text: String, cb: Callable, icon: String = "") -> Button:
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(0, 46)
-	b.add_theme_font_size_override("font_size", 18)
+	if icon == "":
+		b.custom_minimum_size = Vector2(0, 46)
+		b.add_theme_font_size_override("font_size", 18)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	else:
+		CareerTheme.style_button(b, "ghost", icon, 18)
+		b.custom_minimum_size = Vector2(0, 42)
 	b.pressed.connect(cb)
 	b.disabled = not app.client.available and text != "Exit" and not text.begins_with("Engine")
 	parent.add_child(b)
@@ -136,10 +183,12 @@ func _refresh_continue() -> void:
 		return
 	var latest := _latest()
 	_continue_btn.disabled = latest.is_empty()
-	if latest.is_empty():
-		_continue_btn.text = "Continue"
-	else:
-		_continue_btn.text = "Continue - %s (%s)" % [latest.get("studio_name", ""), latest.get("current_date", "")]
+	CareerTheme.style_button(_continue_btn, "" if latest.is_empty() else "primary")
+	_last_row.visible = not latest.is_empty()
+	if not latest.is_empty():
+		var studio := String(latest.get("studio_name", ""))
+		_last_crest.texture = CrestArt.crest(studio, 26)
+		_last_lbl.text = "%s, %s" % [studio, latest.get("current_date", "")]
 
 
 func _set_busy(busy: bool, message: String = "") -> void:

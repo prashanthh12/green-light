@@ -5,6 +5,7 @@ extends Node
 # GD-T6-013): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
+# Animations are off in this run unless --career-motion is added.
 # Exit code = number of failed checks.
 
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
@@ -117,6 +118,9 @@ func _run_all() -> void:
 	await _shot("01_main_menu")
 	app.show_new_career()
 	await _shot("02_new_career")
+	app.current_screen()._studio.text = "Lantern Hall Pictures"
+	app.current_screen()._studio.text_changed.emit("Lantern Hall Pictures")
+	await _shot("02b_new_career_named")
 
 	var setup := {"studio_name": "Smoke Signal Films", "founder_name": "Ira Quill", "home_market_code": "NVT",
 		"start_year": 2026, "capital_tier": "indie", "world_size": "tiny", "seed": 2026}
@@ -205,6 +209,12 @@ func _run_all() -> void:
 	_check("GD-T2-012", "T1 benchmark flags still route to the benchmark dashboard",
 		app.wants_benchmark(PackedStringArray(["--auto-bench"])) and app.wants_benchmark(PackedStringArray(["--stability-mins=5"]))
 		and not app.wants_benchmark(PackedStringArray(["--career-smoke"])))
+
+	if _shots_dir != "":
+		app.show_main_menu()
+		await _shot("03_main_menu_continue")
+		app.show_load()
+		await _shot("04_load_career")
 
 	await _run_t3(uuid)
 	await _run_t4(uuid)
@@ -462,6 +472,9 @@ func _run_t4(uuid: String) -> void:
 			if t._error.visible:
 				errors.append(t._error.text)
 	await _shot("41_cinebook")
+	if bo != null:
+		(bo._run_detail.get_parent() as ScrollContainer).scroll_vertical = 440
+		await _shot("41b_cinebook_days")
 	_check("GD-T4-004", "CineBook live before release; Box Office page renders the run",
 		bool(r.get("ok", false)) and (cine.get("rows", []) as Array).size() >= 7 and sold > 0 and int(hourly.get("total", 0)) > 0
 		and future_hours == 0 and bo != null and bo._run_detail.get_child_count() > 6 and errors.is_empty(),

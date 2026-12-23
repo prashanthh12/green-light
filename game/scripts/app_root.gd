@@ -62,7 +62,7 @@ func _ready() -> void:
 	_toast = Label.new()
 	_toast.visible = false
 	_toast.add_theme_font_size_override("font_size", 15)
-	_toast.add_theme_stylebox_override("normal", CareerTheme.make_box(CareerTheme.BG_PANEL, CareerTheme.BORDER_SOFT, 1, 6, 14, 8))
+	_toast.add_theme_stylebox_override("normal", _toast_box())
 	_toast.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	_toast.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_toast.grow_vertical = Control.GROW_DIRECTION_BEGIN
@@ -87,6 +87,13 @@ func _ready() -> void:
 		smoke.run.call_deferred(self)
 		return
 	show_main_menu()
+
+
+func _toast_box() -> StyleBoxFlat:
+	var box := CareerTheme.make_box(CareerTheme.BG_PANEL, CareerTheme.BG_ACCENT, 1, 8, 18, 10)
+	box.shadow_color = Color(0.02, 0.02, 0.1, 0.5)
+	box.shadow_size = 14
+	return box
 
 
 func show_screen(screen: Control) -> void:

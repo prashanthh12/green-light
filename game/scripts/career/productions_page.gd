@@ -8,6 +8,8 @@ extends VBoxContainer
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
+const FilmPoster = preload("res://components/film_poster.gd")
+const StageTrack = preload("res://components/stage_track.gd")
 
 const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-production", "shooting": "Shooting",
 	"postproduction": "Post-production", "suspended": "Suspended", "release_ready": "Ready for release",
@@ -105,6 +107,7 @@ func _build() -> void:
 	head.add_child(_pitch_btn)
 	var new_btn := Button.new()
 	new_btn.text = "New Project"
+	CareerTheme.style_button(new_btn, "", "plus")
 	new_btn.custom_minimum_size = Vector2(140, 40)
 	new_btn.pressed.connect(_open_new_project)
 	head.add_child(new_btn)
@@ -119,9 +122,10 @@ func _build() -> void:
 	left.size_flags_stretch_ratio = 1.0
 	split.add_child(left)
 	_projects = hq._table(left, {"kind": "projects", "role": "active"}, [
-		{"key": "title", "title": "Title", "sort": "title", "width": 150},
-		{"key": "stage", "title": "Stage", "sort": "stage", "width": 110, "labels": STAGE_LABELS},
-		{"key": "budget_minor", "title": "Budget", "fmt": "money", "sort": "budget", "width": 100},
+		{"key": "title", "title": "Title", "sort": "title", "width": 150, "art": "poster"},
+		{"key": "stage", "title": "Stage", "sort": "stage", "width": 116, "expand": false, "labels": STAGE_LABELS,
+			"tones": {"suspended": CareerTheme.AMBER_WARN, "cancelled": CareerTheme.TEXT_MUTED}},
+		{"key": "budget_minor", "title": "Budget", "fmt": "money", "sort": "budget", "width": 114, "expand": false},
 	], "created", false, 25)
 	hq._option(filters, SLATE_FILTERS, func(v) -> void: _projects.set_filter("role", v))
 	hq._search(filters, _projects)
@@ -130,7 +134,7 @@ func _build() -> void:
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_stretch_ratio = 1.5
+	scroll.size_flags_stretch_ratio = 1.35
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	split.add_child(scroll)
 	_detail = VBoxContainer.new()
@@ -180,18 +184,28 @@ func _render_detail() -> void:
 	var p: Dictionary = rows[0]
 	var stage := String(p.get("stage", ""))
 
-	_detail.add_child(CareerTheme.heading(String(p.get("title", "")), 22))
-	_detail.add_child(CareerTheme.muted("%s · %s budget · %s" % [p.get("genre_name", ""), TIER_LABELS.get(String(p.get("budget_tier", "")), ""),
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 18)
+	_detail.add_child(head)
+	head.add_child(FilmPoster.make(String(p.get("title", "")), p.get("genre"), 136.0, stage == "cancelled"))
+	var about := VBoxContainer.new()
+	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	about.add_theme_constant_override("separation", 7)
+	head.add_child(about)
+	var name_lbl := CareerTheme.heading(String(p.get("title", "")), 26)
+	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	about.add_child(name_lbl)
+	about.add_child(CareerTheme.muted("%s, %s budget, %s" % [p.get("genre_name", ""), String(TIER_LABELS.get(String(p.get("budget_tier", "")), "")).to_lower(),
 		"pitched by a director" if String(p.get("origin_kind", "")) == "director_pitch" else "studio concept"], 13))
 	if String(p.get("logline", "")) != "":
-		var logline_lbl := CareerTheme.muted("\"%s\"" % p.get("logline", ""), 13)
+		var logline_lbl := CareerTheme.muted(String(p.get("logline", "")), 15)
 		logline_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
-		_detail.add_child(logline_lbl)
-	var stage_lbl := CareerTheme.heading(STAGE_LABELS.get(stage, stage), 17, CareerTheme.AMBER_WARN if stage == "suspended" else CareerTheme.ICE_PASS)
-	_detail.add_child(stage_lbl)
+		about.add_child(logline_lbl)
+	about.add_child(StageTrack.make(stage))
 	if stage == "suspended":
-		_detail.add_child(CareerTheme.muted("Suspended: %s. Resuming needs %s." % [String(p.get("suspended_reason", "")).replace("_", " "),
+		about.add_child(CareerTheme.muted("Suspended: %s. Resuming needs %s." % [String(p.get("suspended_reason", "")).replace("_", " "),
 			money(int(p.get("pending_cost_minor", 0)))], 13))
+	_render_actions(about, p)
 
 	var grid := GridContainer.new()
 	grid.columns = 3
@@ -214,22 +228,13 @@ func _render_detail() -> void:
 	else:
 		_fact(grid, "Audience", _rating(p.get("awareness")) + " aware", _rating(p.get("anticipation")) + " anticipation")
 
-	_render_actions(p)
 	_render_formats(p)
 	_render_team(p)
 	_render_history(p)
 
 
 func _fact(grid: GridContainer, title: String, value: String, note: String) -> void:
-	var box := CareerTheme.panel(CareerTheme.BG_DEEP)
-	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var v := VBoxContainer.new()
-	box.add_child(v)
-	v.add_child(CareerTheme.muted(title, 12))
-	v.add_child(CareerTheme.heading(value, 16))
-	if note != "":
-		v.add_child(CareerTheme.muted(note, 11))
-	grid.add_child(box)
+	grid.add_child(CareerTheme.stat(title, value, note, 16))
 
 
 func _estimate(p: Dictionary, lo_key: String, hi_key: String) -> String:
@@ -242,12 +247,12 @@ func _rating(v) -> String:
 	return "-" if v == null else "%.1f%%" % (float(v) / 100.0)
 
 
-func _render_actions(p: Dictionary) -> void:
+func _render_actions(parent: Control, p: Dictionary) -> void:
 	var stage := String(p.get("stage", ""))
 	var row := HFlowContainer.new()
 	row.add_theme_constant_override("h_separation", 8)
 	row.add_theme_constant_override("v_separation", 8)
-	_detail.add_child(row)
+	parent.add_child(row)
 	var drafted := int(p.get("drafts", 0)) > 0
 	var writing := int(p.get("draft_due", 0)) == 1
 	if stage == "development":
@@ -256,6 +261,8 @@ func _render_actions(p: Dictionary) -> void:
 		rewrite.tooltip_text = "The writer revises the script (up to three rewrites; costs part of the writer's fee)."
 		var go := _action(row, "Greenlight", "greenlight", p)
 		go.disabled = not drafted or writing or int(p.get("required_open", 1)) > 0
+		if not go.disabled:
+			CareerTheme.style_button(go, "primary", "check")
 		go.tooltip_text = "Needs a delivered script and a signed director, writer and lead. Reserves the production budget."
 	if stage == "suspended":
 		_action(row, "Resume Production", "resume_project", p)
@@ -266,6 +273,7 @@ func _render_actions(p: Dictionary) -> void:
 	if stage == "release_ready":
 		var plan := Button.new()
 		plan.text = "Plan Release…"
+		CareerTheme.style_button(plan, "primary")
 		plan.custom_minimum_size = Vector2(0, 38)
 		plan.tooltip_text = "Pick an opening Friday and a distributor in each market. Bookings open a week before release."
 		plan.pressed.connect(func() -> void: _open_release(p))
@@ -288,7 +296,7 @@ func _render_actions(p: Dictionary) -> void:
 		row.add_child(camp)
 	if stage in ["development", "preproduction", "shooting", "postproduction", "suspended"]:
 		var cancel := _action(row, "Cancel Project", "cancel_project", p)
-		cancel.add_theme_color_override("font_color", CareerTheme.CORAL_ERR)
+		CareerTheme.style_button(cancel, "danger")
 		cancel.tooltip_text = "Before shooting, unpaid fee instalments lapse; once cameras roll the cast is paid in full (pay-or-play)."
 
 
@@ -330,7 +338,7 @@ func _render_formats(p: Dictionary) -> void:
 			rows.append(f)
 	if rows.is_empty() and shot_with.is_empty() and stage == "catalogue":
 		return
-	_detail.add_child(CareerTheme.heading("Premium formats", 17, CareerTheme.ICE_PASS))
+	_detail.add_child(CareerTheme.heading("Premium formats", 17))
 	if before_shoot:
 		_detail.add_child(CareerTheme.muted("Shooting with a format's own cameras makes its master cheaper, faster and better looking. Premium Hall and Motion Seats need no cameras; order those once the film is finished.", 12))
 	elif finished:
@@ -433,7 +441,7 @@ func _confirm_format_order() -> void:
 
 
 func _render_team(p: Dictionary) -> void:
-	_detail.add_child(CareerTheme.heading("Cast & crew", 17, CareerTheme.ICE_PASS))
+	_detail.add_child(CareerTheme.heading("Cast & crew", 17))
 	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": int(p.get("id", 0)), "limit": 20})
 	var castable := String(p.get("stage", "")) == "development"
 	for r in roles.get("rows", []):
@@ -444,14 +452,16 @@ func _render_team(p: Dictionary) -> void:
 		var label := "%s%s" % [ROLE_LABELS.get(kind, kind), " %d" % int(r.get("billing_order", 1)) if kind != "director" and kind != "writer" else ""]
 		var role_lbl := Label.new()
 		role_lbl.text = label + (" *" if int(r.get("required", 0)) == 1 else "")
-		role_lbl.custom_minimum_size = Vector2(110, 0)
+		role_lbl.custom_minimum_size = Vector2(110, 32)
+		role_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		role_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
 		line.add_child(role_lbl)
 		var who := Label.new()
 		who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		who.clip_text = true
 		line.add_child(who)
 		if r.get("contract_id") != null:
-			who.text = "%s · %s" % [r.get("person_name", ""), money(int(r.get("fee_minor", 0)))]
+			who.text = "%s, %s" % [r.get("person_name", ""), money(int(r.get("fee_minor", 0)))]
 		elif r.get("offer_id") != null:
 			who.text = "Offer to %s (%s) awaiting reply" % [r.get("offer_person_name", ""), money(int(r.get("offer_fee_minor", 0)))]
 			who.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
@@ -608,7 +618,7 @@ func _build_dialogs() -> void:
 	_cast_table.configure(client, {"kind": "people", "role": "actor"}, [
 		{"key": "name", "title": "Name", "sort": "name", "width": 200},
 		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
-		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100},
+		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100, "bar": true},
 		{"key": "credits", "title": "Credits", "fmt": "int", "sort": "credits", "width": 80},
 	], "popularity", false, 25)
 	hq._search(cast_filters, _cast_table)
@@ -635,6 +645,7 @@ func _build_dialogs() -> void:
 	offer_row.add_child(_cast_audition_btn)
 	_cast_offer_btn = Button.new()
 	_cast_offer_btn.text = "Make Offer"
+	CareerTheme.style_button(_cast_offer_btn, "primary")
 	_cast_offer_btn.pressed.connect(_make_offer)
 	offer_row.add_child(_cast_offer_btn)
 	add_child(_cast_dialog)
@@ -650,7 +661,7 @@ func _build_dialogs() -> void:
 	_pitch_table = PagedTable.new()
 	pitch_box.add_child(_pitch_table)
 	_pitch_table.configure(client, {"kind": "pitches", "role": "pending"}, [
-		{"key": "title", "title": "Title", "width": 180},
+		{"key": "title", "title": "Title", "width": 200, "art": "poster"},
 		{"key": "genre_name", "title": "Genre", "width": 90},
 		{"key": "director_name", "title": "Director", "width": 160},
 		{"key": "budget_tier", "title": "Budget", "width": 80, "labels": TIER_LABELS},
@@ -666,6 +677,7 @@ func _build_dialogs() -> void:
 	pitch_box.add_child(pitch_row)
 	_pitch_accept = Button.new()
 	_pitch_accept.text = "Develop It"
+	CareerTheme.style_button(_pitch_accept, "primary")
 	_pitch_accept.pressed.connect(func() -> void: _answer_pitch("accept_pitch", "Pitch accepted"))
 	pitch_row.add_child(_pitch_accept)
 	_pitch_decline = Button.new()
@@ -718,7 +730,7 @@ func _build_dialogs() -> void:
 	date_row.add_child(_release_date)
 	rbox.add_child(CareerTheme.muted("Films open on Fridays, %d to %d days ahead. CineBook opens bookings %d days before; a run lasts up to %d weeks while audiences keep coming." % [
 		int(rules.get("min_lead_days", 14)), int(rules.get("max_lead_days", 365)), int(rules.get("booking_window_days", 7)), int(rules.get("max_run_weeks", 16))], 12))
-	rbox.add_child(CareerTheme.heading("Markets and distributors", 16, CareerTheme.ICE_PASS))
+	rbox.add_child(CareerTheme.heading("Markets and distributors", 16))
 	rbox.add_child(CareerTheme.muted("A distributor takes a film only if its forecast share of the market is worth the screens. Each market needs one.", 12))
 	var rscroll := ScrollContainer.new()
 	rscroll.custom_minimum_size = Vector2(0, 200)
