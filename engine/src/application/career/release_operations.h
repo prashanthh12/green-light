@@ -77,6 +77,13 @@ namespace greenlight::application::career
     bool npc_plan_release(StudioContext& ctx, std::int64_t company_id, std::int64_t project_id, std::int64_t risk_appetite,
                           std::string* error_message);
 
+    /** Public drawing power (0..10000) of a film's director and two leads in a market. */
+    bool film_star_power(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t& out,
+                         std::string* error_message);
+    /** Public taste (0..10000) for a genre in a market. */
+    bool film_genre_fit(persistence::sqlite::SqliteConnection& conn, std::int64_t market_id, const std::string& genre, std::int64_t& out,
+                        std::string* error_message);
+
     /** Show-slot plan for a runtime: shows per screen per day (0 if the film is too long for any slot). */
     std::int64_t shows_per_screen_for_runtime(std::int64_t runtime_minutes) noexcept;
 }

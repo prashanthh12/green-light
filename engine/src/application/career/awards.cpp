@@ -378,7 +378,8 @@ namespace greenlight::application::career
         /**
          * Films eligible for the edition, with their entry (if any). `company` and
          * `movie` narrow the search (0: any). Festivals apply the premiere rule:
-         * the film has not opened, and is not booked to open, before the festival.
+         * the film has not opened or started streaming, and is not booked to,
+         * before the festival.
          */
         bool load_films(SqliteConnection& conn, const EventInfo& ev, std::int64_t company, std::int64_t movie, std::vector<Film>& out,
                         std::string* e)
@@ -397,9 +398,10 @@ namespace greenlight::application::career
                     " FROM movie mv JOIN project p ON p.id=mv.project_id "
                     "WHERE p.origin='career' AND p.stage<>'cancelled' AND mv.created_at>=? AND mv.created_at<? "
                     "AND NOT EXISTS(SELECT 1 FROM release_run r WHERE r.movie_id=mv.id AND r.status<>'cancelled' AND r.release_at<?) "
+                    "AND NOT EXISTS(SELECT 1 FROM rights_grant g WHERE g.movie_id=mv.id AND g.state<>'draft' AND g.starts_at<?) "
                     "AND (?=0 OR p.lead_company_id=?) AND (?=0 OR mv.id=?) ORDER BY mv.id;";
                 Sql q(conn, text.c_str());
-                q.i(ev.market_id).i(kTasteNeutralAffinity).i(ev.id).i(ev.eligible_from).i(ev.eligible_until).i(ev.opens_at).i(company).i(company)
+                q.i(ev.market_id).i(kTasteNeutralAffinity).i(ev.id).i(ev.eligible_from).i(ev.eligible_until).i(ev.opens_at).i(ev.opens_at).i(company).i(company)
                     .i(movie).i(movie);
                 while (q.next())
                 {
@@ -1148,8 +1150,10 @@ namespace greenlight::application::career
                 if (n.code != "grand_prize") continue;
                 const std::int64_t noise = uniform_i64(ctx.rng(), -kFinalVoteNoise, kFinalVoteNoise);
                 std::int64_t opened = 0;
-                Sql q(conn, "SELECT count(*) FROM release_run WHERE movie_id=? AND status<>'cancelled' AND release_at<?;");
-                q.i(n.movie_id).i(ev.opens_at);
+                Sql q(conn,
+                    "SELECT (SELECT count(*) FROM release_run WHERE movie_id=? AND status<>'cancelled' AND release_at<?)+"
+                    "(SELECT count(*) FROM rights_grant WHERE movie_id=? AND state<>'draft' AND starts_at<?);");
+                q.i(n.movie_id).i(ev.opens_at).i(n.movie_id).i(ev.opens_at);
                 if (!q.one(opened, e)) return false;
                 if (opened == 0) votes.push_back(Vote{n.movie_id, n.jury + noise, i});
             }

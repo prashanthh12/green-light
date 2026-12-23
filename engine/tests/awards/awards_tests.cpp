@@ -210,6 +210,7 @@ namespace
      * A new career's own films mostly reach cinemas in its second year, so the 2027 edition is
      * the first full season. Every 2027 ceremony has taken place by 20 March 2028.
      */
+    constexpr std::uint32_t kFirstSeasonSeed = 42U; // a world whose busiest market has enough films in the very first season
     constexpr std::int32_t kSeason = 2027;
     std::int64_t after_season() { return cal::minute_from_date(cal::CivilDate{kSeason + 1, 3U, 20U}); }
 
@@ -287,7 +288,7 @@ namespace
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
             const std::int64_t markets = scalar(c, "SELECT count(*) FROM market;");
-            CHECK(pc::latest_career_schema_version() == 8, "migration 008 is the latest");
+            CHECK(pc::latest_career_schema_version() == 9, "migration 009 is the latest");
             CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=19;") == "t6-awards-1/provisional",
                   "awards rule version registered as provisional");
             CHECK(scalar(c, "SELECT count(*) FROM award_body WHERE scope='national';") == markets, "one national body per market");
@@ -377,7 +378,7 @@ namespace
         std::string e;
         CHECK(svc5.open_career(uuid5, &e), "open T5 save: " + e);
         SqliteConnection& c5 = svc5.writer();
-        CHECK(scalar(c5, "PRAGMA user_version;") == 8, "upgraded to schema 8");
+        CHECK(scalar(c5, "PRAGMA user_version;") == 9, "upgraded to schema 9");
         CHECK(text_scalar(c5, "SELECT reason||'/'||run_id||'/'||after_rating FROM reputation_history;") == "release_verdict/77/5240",
               "reputation history kept through the table rebuild");
         CHECK(text_scalar(c5, "SELECT awareness||'/'||anticipation||'/'||source FROM audience_snapshot WHERE project_id=9001;") == "1234/2345/announcement",
@@ -639,8 +640,8 @@ namespace
         // scores and nothing to anyone else's.
         ac::CareerService a(fresh_dir("aw005a"));
         ac::CareerService b(fresh_dir("aw005b"));
-        REQUIRE(create(a, setup(), why));
-        REQUIRE(create(b, setup(), why));
+        REQUIRE(create(a, setup(dc::WorldSize::Mvp, kFirstSeasonSeed), why));
+        REQUIRE(create(b, setup(dc::WorldSize::Mvp, kFirstSeasonSeed), why));
         SqliteConnection& ca = a.writer();
         SqliteConnection& cb = b.writer();
         const ac::AwardSchedule s = ac::award_schedule(2026, 0);
@@ -848,7 +849,7 @@ namespace
         // The player enters films through the studio command path; fees and campaigns are paid from
         // available cash, entries close on time, and only entered films are judged.
         ac::CareerService svc(fresh_dir("aw008"));
-        REQUIRE(create(svc, setup(), why));
+        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, kFirstSeasonSeed), why));
         SqliteConnection& c = svc.writer();
         const ac::AwardSchedule s = ac::award_schedule(2026, 0);
         REQUIRE(advance_to(svc, s.reminder_at - 60, why));

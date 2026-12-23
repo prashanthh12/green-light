@@ -2,6 +2,7 @@
 
 #include "awards.h"
 #include "premium_formats.h"
+#include "streaming_rights.h"
 #include "release_operations.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -122,6 +123,7 @@ namespace greenlight::application::career
         register_release_handlers(calendar_);
         register_award_handlers(calendar_);
         register_format_handlers(calendar_);
+        register_streaming_handlers(calendar_);
     }
 
     CareerService::~CareerService() { close_career(); }
@@ -265,6 +267,7 @@ namespace greenlight::application::career
             if (!ensure_release_operations(conn, &e)) return e;
             if (!ensure_awards(conn, &e)) return e;
             if (!ensure_premium_formats(conn, &e)) return e;
+            if (!ensure_streaming(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -340,6 +343,12 @@ namespace greenlight::application::career
         }
         // Careers that predate T6.1 gain technology partners, premium prices and screens once.
         if (!ensure_premium_formats(writer_, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        // Careers that predate T6.2 gain platform tastes, subscribers and their monthly review once.
+        if (!ensure_streaming(writer_, &e))
         {
             close_career();
             return fail(error_message, e);

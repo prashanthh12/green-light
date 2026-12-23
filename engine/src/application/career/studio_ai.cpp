@@ -1,6 +1,7 @@
 #include "studio_operations.h"
 
 #include "premium_formats.h"
+#include "streaming_rights.h"
 #include "release_operations.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -642,7 +643,10 @@ namespace greenlight::application::career
             }
         }
 
-        // 3. A new project when the slate has room.
+        // 3. A finished film nobody streams yet is offered to the platform that should value it most.
+        if (!npc_license_films(ctx, company_id, e)) return false;
+
+        // 4. A new project when the slate has room.
         std::int64_t active = 0;
         if (!count_active_projects(conn, company_id, active, e)) return false;
         if (active < prof->slate && !start_new_project(ctx, c, *prof, price, e)) return false;

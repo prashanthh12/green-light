@@ -4,6 +4,7 @@
 #include "career_service.h"
 #include "awards.h"
 #include "premium_formats.h"
+#include "streaming_rights.h"
 #include "release_operations.h"
 
 #include <atomic>
@@ -104,6 +105,8 @@ namespace greenlight::application::career
         bool award_entry_options_for_player(std::int64_t award_event_id, AwardEntryOptions& out, std::string& error);
         /** Premium cameras and masters the player could order for its own project, priced and dated (read connection). */
         bool format_options_for_player(std::int64_t project_id, FormatOptions& out, std::string& error);
+        /** What the player may know about licensing one of its films on these terms (read connection). */
+        bool license_quote_for_player(std::int64_t movie_id, std::int64_t platform_id, const LicenseTerms& terms, LicenseQuote& out, std::string& error);
         const std::filesystem::path& careers_root() const noexcept { return root_; }
 
         /** Test seam: runs `fn` on the worker with exclusive access to the service. */

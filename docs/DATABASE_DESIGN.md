@@ -172,6 +172,15 @@ Physical screens belong to cinemas, not movies. `screen_format` lists capabiliti
 - `settlement_format`: each format's share of a settlement. The rows add up to its gross, tax and net; immutable.
 - Ledger accounts: `5600 Premium formats` and `4500 Technology licensing`.
 
+**Implemented (T6.2, migration `009_streaming_rights.sql`, provisional rules `t6-streaming-1`, ADR 0012):**
+- `market_streaming`, `platform_profile`, `platform_market`, `platform_subscribers`: streaming in each market, each platform's executive, tastes and launch, where it operates, and its subscribers over time.
+- `license_screening`: private screenings of unseen films.
+- `license_negotiation`, `license_offer`, `license_offer_market`, `license_offer_language`: the talks. Offers are immutable; an answer is a new revision.
+- `rights_grant`, `rights_market`, `rights_language`: a signed licence and its scope. A grant is written as a draft, given its scope, then signed; from then on it cannot be changed or deleted. A trigger refuses a signature that overlaps another licence in time, market and language when either is exclusive.
+- `license_payment`: the whole schedule, written at signing. Amounts are fixed.
+- `streaming_title`, `streaming_report`: totals per licence and market, and the immutable weekly and monthly reports behind them.
+- Ledger accounts: `4600`, `4700`, `5700` and `5800`.
+
 ## 10. CineBook and theatrical accounting
 
 ```mermaid
@@ -292,7 +301,7 @@ The companion `schema_core.sql` is a fresh-database reference for T0–T4, not a
 | Physical screen overlap | Core SQL insert/update triggers; engine also checks runtime and turnaround |
 | Valid version and release identity | Composite FK; engine checks approval, compatible screen, market certification |
 | Distributor terms belong to assigned run | Composite FK; engine checks role, signed/effective dates and sum of weights |
-| No exclusive OTT overlap | Engine transaction validation in future module |
+| No exclusive OTT overlap | Engine transaction validation and the `rights_grant_no_overlap` trigger (T6.2) |
 | No overlapping incompatible talent contracts | Engine transaction validation in future module |
 | Balanced journal | Core posting trigger; C++ checked arithmetic before posting |
 | Posted ledger immutable | Core triggers on entries and lines |
@@ -400,7 +409,7 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 | Mixed currencies | No unconverted aggregate; original amount preserved |
 | Unbalanced ledger | Posting rejected |
 | Mutation of posted journal | Rejected; reversal is new entry |
-| OTT exclusivity conflict | Rejected once licensing module exists |
+| OTT exclusivity conflict | Rejected by the engine and by the database (OT-006) |
 | Save interrupted/disk full | Last successful commit remains recoverable; verify on device |
 | Award replay | Stored result unchanged |
 | Same seed + same commands | Equivalent world state after save/reload |
