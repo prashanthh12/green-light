@@ -1,7 +1,8 @@
 extends VBoxContainer
 
 # What the pages with lists, detail panes and dialogs share: tables, choice
-# lists, amounts and engine commands (Streaming, Other Rights, Franchises).
+# lists, amounts and engine commands (Streaming, Other Rights,
+# Franchises, Back Catalogue).
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")

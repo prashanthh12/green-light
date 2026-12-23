@@ -262,6 +262,46 @@ namespace greenlight::application::career
         return ok;
     }
 
+    bool CareerRuntime::rerelease_outlook_for_player(const ReturnRequest& request, RereleaseOutlook& out, std::string& error)
+    {
+        std::int64_t player = 0, now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = player > 0 && rerelease_outlook(reader_, player, request, now, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
+    bool CareerRuntime::edition_options_for_player(std::int64_t movie_id, EditionOptions& out, std::string& error)
+    {
+        std::int64_t player = 0, now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = player > 0 && edition_options(reader_, player, movie_id, now, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
     bool CareerRuntime::crossover_quote_for_player(std::int64_t film_id, CrossoverQuote& out, std::string& error)
     {
         std::int64_t player = 0, now = 0;

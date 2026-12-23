@@ -38,6 +38,7 @@ namespace greenlight::persistence::career
     inline constexpr const char* kAccountTechnologyRevenue = "4500";
     inline constexpr const char* kAccountFormats = "5600";
     // T6.2 streaming licences (ADR 0012)
+    inline constexpr const char* kAccountEditions = "5650"; // T6.5: restorations, director's cuts and dubs
     inline constexpr const char* kAccountStreamingRevenue = "4600";
     inline constexpr const char* kAccountSubscriptions = "4700";
     inline constexpr const char* kAccountContentLicences = "5700";

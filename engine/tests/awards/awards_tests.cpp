@@ -210,7 +210,6 @@ namespace
      * A new career's own films mostly reach cinemas in its second year, so the 2027 edition is
      * the first full season. Every 2027 ceremony has taken place by 20 March 2028.
      */
-    constexpr std::uint32_t kFirstSeasonSeed = 42U; // a world whose busiest market has enough films in the very first season
     constexpr std::int32_t kSeason = 2027;
     std::int64_t after_season() { return cal::minute_from_date(cal::CivilDate{kSeason + 1, 3U, 20U}); }
 
@@ -225,20 +224,33 @@ namespace
         return scalar(c, "SELECT " + col + " FROM award_event WHERE id=" + n(ev) + ";");
     }
 
-    /** Runs of films that qualify for a market's 2026 national edition (released there in 2026 and seen). */
+    /** Runs of films that qualify for a market's national edition of the first full season (released there in that year and seen). */
     std::string eligible_runs_sql(const std::string& market)
     {
-        return "SELECT r.id FROM release_run r JOIN release_market rm ON rm.run_id=r.id JOIN market m ON m.id=rm.market_id WHERE m.code='" + market +
-               "' AND r.release_at>=" + n(ac::award_schedule(2026, 0).eligible_from) + " AND r.release_at<" + n(ac::award_schedule(2026, 0).eligible_until) +
+        return "SELECT r.id FROM release_run r JOIN release_market rm ON rm.run_id=r.id JOIN market m ON m.id=rm.market_id WHERE r.kind='original' AND m.code='" + market +
+               "' AND r.release_at>=" + n(ac::award_schedule(kSeason, 0).eligible_from) + " AND r.release_at<" + n(ac::award_schedule(kSeason, 0).eligible_until) +
                " AND rm.status IN('playing','ended') AND rm.admissions_total>0";
     }
 
-    /** The market with the most qualifying 2026 films, by code. */
-    std::string busiest_2026(SqliteConnection& c)
+    /** Fixture: the runs become the player's. Release runs keep their producer for good, so their triggers step aside once. */
+    bool hand_to_player(SqliteConnection& c, const std::string& runs, std::string& why)
+    {
+        const std::string where = " FROM sqlite_master WHERE type='trigger' AND name=";
+        const std::string final_sql = text_scalar(c, "SELECT sql" + where + "'release_run_final';");
+        const std::string keeps_sql = text_scalar(c, "SELECT sql" + where + "'release_run_keeps_kind';");
+        CHECK(!final_sql.empty() && !keeps_sql.empty(), "fixture: triggers found");
+        CHECK(c.execute("DROP TRIGGER release_run_final;") && c.execute("DROP TRIGGER release_run_keeps_kind;"), "fixture: triggers set aside");
+        CHECK(c.execute(("UPDATE release_run SET producer_id=" + kPlayer + " WHERE id IN(" + runs + ");").c_str()), "fixture: films handed to the player");
+        CHECK(c.execute((final_sql + ";").c_str()) && c.execute((keeps_sql + ";").c_str()), "fixture: triggers back in place");
+        return true;
+    }
+
+    /** The market with the most qualifying films of the first full season, by code. */
+    std::string busiest_market(SqliteConnection& c)
     {
         return text_scalar(c, "SELECT m.code FROM market m ORDER BY (SELECT count(DISTINCT r.movie_id) FROM release_run r JOIN release_market rm ON rm.run_id=r.id "
-                              "WHERE rm.market_id=m.id AND r.release_at>=" + n(ac::award_schedule(2026, 0).eligible_from) + " AND r.release_at<" +
-                              n(ac::award_schedule(2026, 0).eligible_until) + " AND rm.status IN('playing','ended') AND rm.admissions_total>0) DESC,m.id LIMIT 1;");
+                              "WHERE r.kind='original' AND rm.market_id=m.id AND r.release_at>=" + n(ac::award_schedule(kSeason, 0).eligible_from) + " AND r.release_at<" +
+                              n(ac::award_schedule(kSeason, 0).eligible_until) + " AND rm.status IN('playing','ended') AND rm.admissions_total>0) DESC,m.id LIMIT 1;");
     }
 
     std::vector<std::int64_t> ids(SqliteConnection& c, const std::string& select_one_column)
@@ -288,7 +300,7 @@ namespace
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
             const std::int64_t markets = scalar(c, "SELECT count(*) FROM market;");
-            CHECK(pc::latest_career_schema_version() == 11, "migration 011 is the latest");
+            CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
             CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=19;") == "t6-awards-1/provisional",
                   "awards rule version registered as provisional");
             CHECK(scalar(c, "SELECT count(*) FROM award_body WHERE scope='national';") == markets, "one national body per market");
@@ -378,7 +390,7 @@ namespace
         std::string e;
         CHECK(svc5.open_career(uuid5, &e), "open T5 save: " + e);
         SqliteConnection& c5 = svc5.writer();
-        CHECK(scalar(c5, "PRAGMA user_version;") == 11, "upgraded to schema 11");
+        CHECK(scalar(c5, "PRAGMA user_version;") == 12, "upgraded to schema 12");
         CHECK(text_scalar(c5, "SELECT reason||'/'||run_id||'/'||after_rating FROM reputation_history;") == "release_verdict/77/5240",
               "reputation history kept through the table rebuild");
         CHECK(text_scalar(c5, "SELECT awareness||'/'||anticipation||'/'||source FROM audience_snapshot WHERE project_id=9001;") == "1234/2345/announcement",
@@ -449,13 +461,13 @@ namespace
         CHECK(scalar(c,
                   "SELECT count(*) FROM award_nomination n JOIN award_category c ON c.id=n.category_id JOIN award_event e ON e.id=c.award_event_id "
                   "JOIN award_body b ON b.id=e.body_id WHERE b.scope='national' AND NOT EXISTS(SELECT 1 FROM release_market rm JOIN release_run r ON r.id=rm.run_id "
-                  "WHERE r.movie_id=n.movie_id AND rm.market_id=b.market_id AND r.release_at>=e.eligible_from AND r.release_at<e.eligible_until "
+                  "WHERE r.movie_id=n.movie_id AND rm.market_id=b.market_id AND r.kind='original' AND r.release_at>=e.eligible_from AND r.release_at<e.eligible_until "
                   "AND rm.status IN('playing','ended') AND rm.admissions_total>0);") == 0,
               "national nominees were released in the market during the year and sold tickets there");
         CHECK(scalar(c,
                   "SELECT count(*) FROM award_nomination n JOIN award_category c ON c.id=n.category_id JOIN award_event e ON e.id=c.award_event_id "
                   "JOIN award_body b ON b.id=e.body_id WHERE b.scope='international' AND (SELECT count(DISTINCT rm.market_id) FROM release_market rm "
-                  "JOIN release_run r ON r.id=rm.run_id WHERE r.movie_id=n.movie_id AND r.release_at>=e.eligible_from AND r.release_at<e.eligible_until "
+                  "JOIN release_run r ON r.id=rm.run_id WHERE r.movie_id=n.movie_id AND r.kind='original' AND r.release_at>=e.eligible_from AND r.release_at<e.eligible_until "
                   "AND rm.status IN('playing','ended') AND rm.admissions_total>0)<2;") == 0,
               "international nominees played in at least two markets during the year");
         CHECK(scalar(c,
@@ -633,28 +645,38 @@ namespace
 
     bool aw005_budget_and_campaigns(std::string& why)
     {
-        // Two identical careers reach the first entry deadline. In both, every qualifying film of the
+        // Two copies of one career reach the entry deadline of the first full season. In both, every qualifying film of the
         // busiest market is handed to the player, who enters them all. In B the films cost ten times
         // as much and one of them runs a campaign of exactly the half-saturation amount. Budget must
         // change nothing; the campaign must add exactly half the maximum bonus to that film's jury
         // scores and nothing to anyone else's.
-        ac::CareerService a(fresh_dir("aw005a"));
-        ac::CareerService b(fresh_dir("aw005b"));
-        REQUIRE(create(a, setup(dc::WorldSize::Mvp, kFirstSeasonSeed), why));
-        REQUIRE(create(b, setup(dc::WorldSize::Mvp, kFirstSeasonSeed), why));
+        const fs::path root_a = fresh_dir("aw005a");
+        const fs::path root_b = fresh_dir("aw005b");
+        const ac::AwardSchedule s = ac::award_schedule(kSeason, 0);
+        std::string uuid, opened;
+        {
+            ac::CareerService grown(root_a);
+            REQUIRE(create(grown, setup(), why));
+            REQUIRE(advance_to(grown, s.reminder_at - 60, why));
+            uuid = grown.open_uuid();
+        }
+        std::error_code copied;
+        fs::copy(root_a, root_b, fs::copy_options::recursive | fs::copy_options::overwrite_existing, copied);
+        CHECK(!copied, "copy the save: " + copied.message());
+        ac::CareerService a(root_a);
+        ac::CareerService b(root_b);
+        CHECK(a.open_career(uuid, &opened) && b.open_career(uuid, &opened), "open both copies: " + opened);
+        CHECK(fingerprint_of(a) == fingerprint_of(b), "both copies start out the same");
         SqliteConnection& ca = a.writer();
         SqliteConnection& cb = b.writer();
-        const ac::AwardSchedule s = ac::award_schedule(2026, 0);
-        REQUIRE(advance_to(a, s.reminder_at - 60, why));
-        REQUIRE(advance_to(b, s.reminder_at - 60, why));
-        const std::string market = busiest_2026(ca);
-        const std::int64_t ev = national_event(ca, market, 2026);
+        const std::string market = busiest_market(ca);
+        const std::int64_t ev = national_event(ca, market, kSeason);
         const std::string runs = eligible_runs_sql(market);
         const std::vector<std::int64_t> films = ids(ca, "SELECT DISTINCT movie_id FROM release_run WHERE id IN(" + runs + ") ORDER BY movie_id");
         CHECK(static_cast<std::int64_t>(films.size()) >= ac::kMinEligibleFilms, "enough qualifying films in " + market);
         for (SqliteConnection* c : {&ca, &cb})
         {
-            CHECK(c->execute(("UPDATE release_run SET producer_id=" + kPlayer + " WHERE id IN(" + runs + ");").c_str()), "fixture: films handed to the player");
+            REQUIRE(hand_to_player(*c, runs, why));
         }
         CHECK(cb.execute(("UPDATE project SET budget_minor=budget_minor*10 WHERE id IN(SELECT project_id FROM release_run WHERE id IN(" + runs + "));").c_str()),
               "fixture: ten times the budget in B");
@@ -684,7 +706,13 @@ namespace
             const std::string key = text_scalar(ca, "SELECT k FROM (" + q + " ORDER BY n.id) LIMIT 1 OFFSET " + n(i) + ";");
             const std::int64_t sa = scalar(ca, "SELECT s FROM (" + q + ") WHERE k='" + key + "';");
             const std::int64_t sb = scalar(cb, "SELECT s FROM (" + q + ") WHERE k='" + key + "';");
-            if (sb == -1) continue; // not nominated in B (pushed out by the campaign)
+            if (scalar(cb, "SELECT count(*) FROM (" + q + ") WHERE k='" + key + "';") == 0)
+            {
+                // Pushed out in B: only the campaigned film can have taken the place.
+                const std::string mine = "SELECT count(*) FROM (" + q + ") WHERE k LIKE '" + key.substr(0, key.find(':')) + ":" + n(campaigned) + ":%';";
+                CHECK(scalar(cb, mine) > scalar(ca, mine), key + " lost its place to the campaigned film");
+                continue;
+            }
             const bool is_campaigned = key.find(":" + n(campaigned) + ":") != std::string::npos;
             const std::int64_t expected = is_campaigned ? std::min<std::int64_t>(10000, sa + ac::kCampaignMaxBonus / 2) : sa;
             CHECK(sb == expected, "jury score of " + key + ": " + n(sa) + " vs " + n(sb) + (is_campaigned ? " (campaign)" : ""));
@@ -701,7 +729,7 @@ namespace
         t0 = std::chrono::steady_clock::now();
         REQUIRE(advance_to(a, ceremony + 1, why));
         const double ceremony_ms = elapsed_ms(t0);
-        std::printf("       %s 2026: %lld films entered by the player; nominations minute %.2f ms, ceremony minute %.2f ms\n", market.c_str(),
+        std::printf("       %s %d: %lld films entered by the player; nominations minute %.2f ms, ceremony minute %.2f ms\n", market.c_str(), static_cast<int>(kSeason),
                     (long long)films.size(), nominations_ms, ceremony_ms);
         CHECK(text_scalar(ca, "SELECT status FROM award_event WHERE id=" + n(ev) + ";") == "complete", "ceremony held");
         CHECK(scalar(ca, "SELECT count(*) FROM award_result r JOIN award_category c ON c.id=r.category_id WHERE c.award_event_id=" + n(ev) +
@@ -849,28 +877,28 @@ namespace
         // The player enters films through the studio command path; fees and campaigns are paid from
         // available cash, entries close on time, and only entered films are judged.
         ac::CareerService svc(fresh_dir("aw008"));
-        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, kFirstSeasonSeed), why));
+        REQUIRE(create(svc, setup(), why));
         SqliteConnection& c = svc.writer();
-        const ac::AwardSchedule s = ac::award_schedule(2026, 0);
+        const ac::AwardSchedule s = ac::award_schedule(kSeason, 0);
         REQUIRE(advance_to(svc, s.reminder_at - 60, why));
-        const std::string market = busiest_2026(c);
-        const std::int64_t ev = national_event(c, market, 2026);
+        const std::string market = busiest_market(c);
+        const std::int64_t ev = national_event(c, market, kSeason);
         const std::string runs = eligible_runs_sql(market);
         const std::int64_t player = state_of(svc).player_company_id;
         // A qualifying film of another market stays with its studio (for the ownership check).
         const std::int64_t foreign_ev = scalar(c, "SELECT e.id FROM award_event e JOIN award_body b ON b.id=e.body_id JOIN market m ON m.id=b.market_id "
-                                                  "WHERE b.scope='national' AND e.edition=2026 AND m.code<>'" + market + "' AND EXISTS(SELECT 1 FROM release_market rm "
-                                                  "JOIN release_run r ON r.id=rm.run_id WHERE rm.market_id=b.market_id AND r.release_at>=e.eligible_from AND "
+                                                  "WHERE b.scope='national' AND e.edition=" + n(kSeason) + " AND m.code<>'" + market + "' AND EXISTS(SELECT 1 FROM release_market rm "
+                                                  "JOIN release_run r ON r.id=rm.run_id WHERE rm.market_id=b.market_id AND r.kind='original' AND r.release_at>=e.eligible_from AND "
                                                   "r.release_at<e.eligible_until AND rm.status IN('playing','ended') AND rm.admissions_total>0 AND r.id NOT IN(" + runs +
                                                   ")) ORDER BY e.id LIMIT 1;");
         const std::int64_t foreign_movie =
             foreign_ev > 0 ? scalar(c, "SELECT r.movie_id FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN award_event e ON e.id=" + n(foreign_ev) +
-                                           " JOIN award_body b ON b.id=e.body_id WHERE rm.market_id=b.market_id AND r.release_at>=e.eligible_from AND "
+                                           " JOIN award_body b ON b.id=e.body_id WHERE rm.market_id=b.market_id AND r.kind='original' AND r.release_at>=e.eligible_from AND "
                                            "r.release_at<e.eligible_until AND rm.status IN('playing','ended') AND rm.admissions_total>0 AND r.id NOT IN(" + runs +
                                            ") ORDER BY r.movie_id LIMIT 1;")
                            : 0;
         const std::vector<std::int64_t> films = ids(c, "SELECT DISTINCT movie_id FROM release_run WHERE id IN(" + runs + ") ORDER BY movie_id");
-        CHECK(c.execute(("UPDATE release_run SET producer_id=" + n(player) + " WHERE id IN(" + runs + ");").c_str()), "fixture: films handed to the player");
+        REQUIRE(hand_to_player(c, runs, why));
         CHECK(films.size() >= 3, "at least three films to enter (got " + n(static_cast<std::int64_t>(films.size())) + ")");
         REQUIRE(advance_to(svc, s.reminder_at + 1, why));
         CHECK(scalar(c, "SELECT count(*) FROM inbox_item WHERE kind='award_entries' AND json_extract(payload_json,'$.award_event_id')=" + n(ev) + ";") == 1,

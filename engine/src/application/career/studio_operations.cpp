@@ -3,6 +3,7 @@
 #include "awards.h"
 
 #include "franchises.h"
+#include "rereleases.h"
 #include "premium_formats.h"
 #include "ancillary_rights.h"
 #include "streaming_rights.h"
@@ -396,6 +397,24 @@ namespace greenlight::application::career
                 out.announced_at = q.col_opt(19);
                 out.trailer_at = q.col_opt(20);
                 return true;
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        bool load_film_project(SqliteConnection& conn, std::int64_t project_id, ProjectInfo& p, std::string* e)
+        {
+            if (!load_project(conn, project_id, p, e)) return false;
+            if (p.id != 0) return true;
+            Sql q(conn, "SELECT p.id,p.lead_company_id,mv.title,mv.genre_code,mv.language_code,p.stage FROM project p JOIN movie mv ON mv.project_id=p.id WHERE p.id=? AND p.origin='generated_history';");
+            q.i(project_id);
+            if (q.next())
+            {
+                p.id = q.col_i(0);
+                p.company_id = q.col_i(1);
+                p.title = q.col_t(2);
+                p.genre = q.col_t(3);
+                p.language = q.col_t(4);
+                p.stage = q.col_t(5);
             }
             return q.ok() ? true : q.fail_into(e);
         }
@@ -1836,10 +1855,20 @@ namespace greenlight::application::career
         SqliteConnection& conn = ctx.conn();
         CompanyInfo c;
         ProjectInfo p;
-        OpResult r = load_owned(ctx, actor, project_id, c, p);
+        OpResult r = require_studio(ctx, actor, c);
         if (!r.ok) return r;
+        std::string e;
+        if (!studio_detail::load_film_project(conn, project_id, p, &e)) return from_error(e);
+        if (p.id == 0) return OpResult::error("not_found", "Project not found.");
+        if (p.company_id != actor) return OpResult::error("not_owner", "This project belongs to another studio.");
         if (p.stage == "cancelled" || p.stage == "suspended") return OpResult::error("invalid_stage", "This project cannot be marketed now.");
-        if (!p.announced_at.has_value()) return OpResult::error("invalid_stage", "Announce the project before a campaign.");
+        if (p.stage == "catalogue")
+        {
+            Sql q(conn, "SELECT 1 FROM release_run WHERE project_id=? AND status IN('planned','booking','playing');"); // T6.5: a film on the shelf has nothing to advertise
+            q.i(p.id);
+            if (!q.next()) return q.ok() ? OpResult::error("invalid_stage", "Plan its return to cinemas first; there is nothing to advertise.") : from_error(q.error());
+        }
+        else if (!p.announced_at.has_value() && p.stage != "released") return OpResult::error("invalid_stage", "Announce the project before a campaign.");
         if (weeks < 1 || weeks > kCampaignMaxWeeks) return OpResult::error("invalid_command", "A campaign runs 1-12 weeks.");
         if (budget_minor < weeks || budget_minor > 10'000'000'000'000LL) return OpResult::error("invalid_command", "The campaign budget is out of range.");
         std::string currency;
@@ -1860,7 +1889,6 @@ namespace greenlight::application::career
             if (q.next()) return OpResult::error("invalid_command", "A campaign is already running in this market.");
             if (!q.ok()) return from_error(q.error());
         }
-        std::string e;
         const std::int64_t now = ctx.now();
         Sql camp(conn,
             "INSERT INTO campaign(project_id,company_id,market_id,kind,budget_minor,currency_code,weeks,started_at,ends_at,status) "
@@ -1905,7 +1933,7 @@ namespace greenlight::application::career
         }
         if (status != "active") return true;
         ProjectInfo p;
-        if (!load_project(conn, project_id, p, error_message)) return false;
+        if (!studio_detail::load_film_project(conn, project_id, p, error_message)) return false;
         const std::string key = "campaign:" + num(id);
         const std::int64_t week = run + 1;
         const std::int64_t spend = week == weeks ? budget - spent : budget / weeks;
@@ -2045,6 +2073,9 @@ namespace greenlight::application::career
             {StudioAction::StartFilm, "start_film"}, {StudioAction::CastCharacter, "cast_character"},
             {StudioAction::TeaseFilm, "tease_film"}, {StudioAction::OfferCrossover, "offer_crossover"},
             {StudioAction::AcceptCrossover, "accept_crossover"}, {StudioAction::DeclineCrossover, "decline_crossover"},
+            {StudioAction::OrderEdition, "order_edition"}, {StudioAction::PlanRerelease, "plan_rerelease"},
+            {StudioAction::PlanMarathon, "plan_marathon"}, {StudioAction::AcceptRerelease, "accept_rerelease"},
+            {StudioAction::DeclineRerelease, "decline_rerelease"},
         };
     }
 
@@ -2105,6 +2136,15 @@ namespace greenlight::application::career
             {
                 s += "|u" + num(a.franchise_id) + ":" + num(a.film_id) + ":" + num(a.follows_id) + ":" + num(a.partner_id) + ":" + num(a.phase_id) + ":" + num(a.character_id) + ":" +
                      num(static_cast<std::int64_t>(a.relation.size())) + ":" + a.relation + ":" + num(static_cast<std::int64_t>(a.hero.size())) + ":" + a.hero;
+            }
+            if (a.version_id != 0 || a.proposal_id != 0 || !a.edition.empty() || !a.movies.empty())
+            {
+                s += "|v" + num(a.version_id) + ":" + num(a.proposal_id) + ":" + num(static_cast<std::int64_t>(a.edition.size())) + ":" + a.edition;
+                for (std::int64_t m : a.movies) s += "|m" + num(m);
+                if (!a.edition.empty())
+                {
+                    for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
+                }
             }
             return s;
         }
@@ -2188,6 +2228,18 @@ namespace greenlight::application::career
         case StudioAction::OfferCrossover: r = op_offer_crossover(ctx, actor, a.film_id, a.negotiation_id, a.amount_minor); break;
         case StudioAction::AcceptCrossover: r = op_accept_crossover(ctx, actor, a.negotiation_id); break;
         case StudioAction::DeclineCrossover: r = op_decline_crossover(ctx, actor, a.negotiation_id); break;
+        case StudioAction::OrderEdition: r = op_order_edition(ctx, actor, a.movie_id, a.edition, a.languages.empty() ? std::string() : a.languages.front()); break;
+        case StudioAction::PlanRerelease:
+        case StudioAction::PlanMarathon:
+        {
+            std::vector<DistributionAssignment> plan;
+            for (const auto& [market, distributor] : a.assignments) plan.push_back(DistributionAssignment{market, distributor});
+            r = action == StudioAction::PlanRerelease ? op_plan_rerelease(ctx, actor, a.movie_id, a.version_id, a.release_at, plan) :
+                                                        op_plan_marathon(ctx, actor, a.title, a.movies, a.release_at, plan);
+            break;
+        }
+        case StudioAction::AcceptRerelease: r = op_accept_rerelease(ctx, actor, a.proposal_id); break;
+        case StudioAction::DeclineRerelease: r = op_decline_rerelease(ctx, actor, a.proposal_id); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());

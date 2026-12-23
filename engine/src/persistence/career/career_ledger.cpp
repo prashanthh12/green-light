@@ -40,6 +40,7 @@ namespace greenlight::persistence::career
             {kAccountAwards, "Awards and festivals", "expense"},
             {kAccountTechnologyRevenue, "Technology licensing", "revenue"},
             {kAccountFormats, "Premium formats", "expense"},
+            {kAccountEditions, "Restorations and new editions", "expense"},
             {kAccountStreamingRevenue, "Streaming licences", "revenue"},
             {kAccountSubscriptions, "Subscriptions", "revenue"},
             {kAccountContentLicences, "Content licences", "expense"},

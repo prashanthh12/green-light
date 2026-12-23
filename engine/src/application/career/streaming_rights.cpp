@@ -1224,7 +1224,7 @@ namespace greenlight::application::career
         return check_terms(conn, film, platform, markets, terms, now, kMinLicenseLeadDays, reason, e);
     }
 
-    bool streaming_blocks_release(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t release_at, std::string& reason,
+    bool streaming_blocks_release(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t release_at, bool returning, std::string& reason,
                                   std::string* e)
     {
         reason.clear();
@@ -1241,6 +1241,7 @@ namespace greenlight::application::career
                 reason = q.col_t(0) + " paid for the first showing on " + date_text(starts) + "; no cinema can open the film before then.";
                 return true;
             }
+            if (returning && starts <= release_at) continue; // who has it at home may still come to see it on a big screen
             if (q.col_i(4) != 0 && starts < release_at + kMinTheatricalWindowDays * kDay)
             {
                 reason = q.col_t(0) + " streams the film in " + q.col_t(3) + " from " + date_text(starts) + ". Cinemas there need to open it at least " +

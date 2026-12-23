@@ -9,6 +9,7 @@
 #include "../../persistence/career/career_ledger.h"
 #include "../../persistence/career/sql_query.h"
 #include "release_operations.h"
+#include "rereleases.h"
 
 #include <algorithm>
 #include <optional>
@@ -183,8 +184,8 @@ namespace greenlight::application::career
     {
         out.clear();
         Sql q(conn,
-            "SELECT r.id,v.format,v.presentation FROM release_run r JOIN movie_version v ON v.movie_id=r.movie_id "
-            "WHERE r.status IN('planned','booking','playing') AND v.format<>'2d' AND v.state='approved' ORDER BY r.id,v.id;");
+            "SELECT r.id,v.format,v.presentation FROM release_run r JOIN movie_version u ON u.id=r.version_id JOIN movie_version v ON v.movie_id=r.movie_id "
+            "WHERE u.edition<>'directors_cut' AND r.status IN('planned','booking','playing') AND v.format<>'2d' AND v.state='approved' ORDER BY r.id,v.id;");
         while (q.next())
         {
             const std::size_t f = format_index(q.col_t(1));
@@ -219,11 +220,27 @@ namespace greenlight::application::career
     // Options and orders
     // =====================================================================
 
+    namespace
+    {
+        /** T6.5: very old films are mastered from a restored print only. */
+        bool needs_restoring(SqliteConnection& conn, std::int64_t project_id, std::int64_t now, bool& out, std::string* e)
+        {
+            std::int64_t n = 0;
+            Sql q(conn,
+                "SELECT count(*) FROM movie mv JOIN public_release h ON h.movie_id=mv.id WHERE mv.project_id=? AND h.released_at<=? "
+                "AND NOT EXISTS(SELECT 1 FROM movie_version v WHERE v.movie_id=mv.id AND v.edition='restored');");
+            q.i(project_id).i(cal::add_months(now, static_cast<std::int32_t>(-12 * kPremiumRestoreYears)));
+            if (!q.one(n, e)) return false;
+            out = n > 0;
+            return true;
+        }
+    }
+
     bool format_options(SqliteConnection& conn, std::int64_t company_id, std::int64_t project_id, std::int64_t now, FormatOptions& out, std::string* e)
     {
         out = FormatOptions{};
         studio_detail::ProjectInfo p;
-        if (!studio_detail::load_project(conn, project_id, p, e)) return false;
+        if (!studio_detail::load_film_project(conn, project_id, p, e)) return false;
         if (p.id == 0 || p.company_id != company_id) return true;
         studio_detail::CompanyInfo c;
         if (!studio_detail::load_company(conn, company_id, c, e)) return false;
@@ -235,9 +252,9 @@ namespace greenlight::application::career
         if (!pc::available_cash(conn, company_id, c.currency, out.available_minor, e)) return false;
         {
             Sql q(conn,
-                "SELECT v.runtime_minutes FROM movie mv JOIN movie_version v ON v.movie_id=mv.id WHERE mv.project_id=? AND v.format='2d' "
-                "AND v.state='approved' ORDER BY v.id LIMIT 1;");
-            q.i(project_id);
+                "SELECT mv.runtime_minutes FROM movie mv WHERE mv.project_id=? AND (?='catalogue' OR EXISTS(SELECT 1 FROM movie_version v WHERE v.movie_id=mv.id "
+                "AND v.format='2d' AND v.state='approved'));");
+            q.i(project_id).t(p.stage);
             if (q.next()) out.runtime = q.col_i(0);
             if (!q.ok()) return q.fail_into(e);
         }
@@ -260,7 +277,9 @@ namespace greenlight::application::career
         }
 
         const bool before_shoot = p.stage == "development" || p.stage == "preproduction";
-        const bool finished = p.stage == "release_ready" || p.stage == "released";
+        const bool finished = p.stage == "release_ready" || p.stage == "released" || p.stage == "catalogue";
+        bool restore_first = false;
+        if (finished && !needs_restoring(conn, project_id, now, restore_first, e)) return false;
         const auto group = static_cast<std::size_t>(genre_group(p.genre));
         const std::int64_t runtime = out.runtime > 0 ? out.runtime : kReferenceRuntime;
         for (std::size_t f = 1; f < kFormatCount; ++f)
@@ -341,8 +360,8 @@ namespace greenlight::application::career
             if (o.job_state == "approved") o.order_reason = "The master is approved.";
             else if (!o.job_state.empty()) o.order_reason = "The master is being made.";
             else if (!o.launched) o.order_reason = "This technology has not launched yet.";
-            else if (p.stage == "catalogue") o.order_reason = "The theatrical run is over; re-releases are not in the game yet.";
             else if (!finished || out.runtime == 0) o.order_reason = "Masters are ordered once the film is finished.";
+            else if (restore_first) o.order_reason = "A film this old is mastered from a restored print. Restore it first.";
             else if (out.runtime > rule.max_runtime || shows_per_screen_for_runtime(out.runtime + rule.extra_turnaround) == 0)
             {
                 o.order_reason = "The film runs " + num(out.runtime) + " minutes; " + rule.name + " takes films up to " +
@@ -363,7 +382,7 @@ namespace greenlight::application::career
         SqliteConnection& conn = ctx.conn();
         std::string e;
         studio_detail::ProjectInfo p;
-        if (!studio_detail::load_project(conn, project_id, p, &e)) return from_error(e);
+        if (!studio_detail::load_film_project(conn, project_id, p, &e)) return from_error(e);
         if (p.id == 0) return OpResult::error("not_found", "Project not found.");
         if (p.company_id != actor) return OpResult::error("not_owner", "This project belongs to another studio.");
         const std::size_t f = format_index(format_code);
@@ -396,7 +415,7 @@ namespace greenlight::application::career
         SqliteConnection& conn = ctx.conn();
         std::string e;
         studio_detail::ProjectInfo p;
-        if (!studio_detail::load_project(conn, project_id, p, &e)) return from_error(e);
+        if (!studio_detail::load_film_project(conn, project_id, p, &e)) return from_error(e);
         if (p.id == 0) return OpResult::error("not_found", "Project not found.");
         if (p.company_id != actor) return OpResult::error("not_owner", "This project belongs to another studio.");
         const std::size_t f = format_index(format_code);
@@ -408,15 +427,15 @@ namespace greenlight::application::career
         if (o == nullptr) return OpResult::error("failed", "The format has no options for this project.");
         if (!o->can_order)
         {
-            const bool stage = o->job_state.empty() && o->launched && p.stage != "release_ready" && p.stage != "released";
+            const bool stage = o->job_state.empty() && o->launched && p.stage != "release_ready" && p.stage != "released" && p.stage != "catalogue";
             return OpResult::error(stage ? "invalid_stage" : "invalid_command", o->order_reason);
         }
         const FormatRule& rule = kFormats[f];
         std::int64_t movie_id = 0, source_id = 0;
         {
             Sql q(conn,
-                "SELECT mv.id,v.id FROM movie mv JOIN movie_version v ON v.movie_id=mv.id WHERE mv.project_id=? AND v.format='2d' "
-                "AND v.state='approved' ORDER BY v.id LIMIT 1;");
+                "SELECT mv.id,COALESCE((SELECT v.id FROM movie_version v WHERE v.movie_id=mv.id AND v.state='approved' AND v.method IN('original','restoration') "
+                "ORDER BY v.edition='restored' DESC,v.id LIMIT 1),0) FROM movie mv WHERE mv.project_id=?;");
             q.i(project_id);
             if (q.next())
             {
@@ -425,6 +444,7 @@ namespace greenlight::application::career
             }
             if (!q.ok()) return from_error(q.error());
         }
+        if (movie_id != 0 && source_id == 0 && !theatrical_version(conn, movie_id, source_id, &e)) return from_error(e);
         if (movie_id == 0) return OpResult::error("invalid_stage", "The film has no approved version to master from.");
 
         Sql agr(conn,

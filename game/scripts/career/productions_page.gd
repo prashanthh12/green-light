@@ -132,7 +132,7 @@ func _build() -> void:
 		{"key": "title", "title": "Title", "sort": "title", "width": 150, "art": "poster"},
 		{"key": "stage", "title": "Stage", "sort": "stage", "width": 116, "expand": false, "labels": STAGE_LABELS,
 			"tones": {"suspended": CareerTheme.AMBER_WARN, "cancelled": CareerTheme.TEXT_MUTED}},
-		{"key": "budget_minor", "title": "Budget", "fmt": "money", "sort": "budget", "width": 114, "expand": false},
+		{"key": "budget_minor", "title": "Budget", "fmt": "money", "sort": "budget", "width": 114, "expand": false, "spare": 1},
 	], "created", false, 25)
 	hq._option(filters, SLATE_FILTERS, func(v) -> void: _projects.set_filter("role", v))
 	hq._search(filters, _projects)
@@ -312,7 +312,8 @@ func _render_actions(parent: Control, p: Dictionary) -> void:
 			view.custom_minimum_size = Vector2(0, 38)
 			view.pressed.connect(func() -> void: hq.open_release(run_id))
 			row.add_child(view)
-	if p.get("announced_at") != null and stage not in ["cancelled", "suspended", "released", "catalogue"]:
+	var returning := stage == "catalogue" and int(client.query({"kind": "releases", "role": "mine_active", "entity_id": int(p.get("id", 0)), "limit": 1}).get("total", 0)) > 0
+	if returning or (p.get("announced_at") != null and stage not in ["cancelled", "suspended", "released", "catalogue"]):
 		var camp := Button.new()
 		camp.text = "Run Campaign…"
 		camp.custom_minimum_size = Vector2(0, 38)
@@ -618,11 +619,11 @@ func _render_history(p: Dictionary) -> void:
 	sched.name = "Schedule"
 	tabs.add_child(sched)
 	var t1 = hq._table(sched, {"kind": "tasks", "entity_id": pid}, [
-		{"key": "kind", "title": "Stage", "width": 120, "labels": TASK_LABELS},
-		{"key": "state", "title": "State", "width": 80, "capitalize": true},
+		{"key": "kind", "title": "Stage", "width": 88, "labels": TASK_LABELS},
+		{"key": "state", "title": "State", "width": 80, "capitalize": true, "spare": 1},
 		{"key": "planned_start", "title": "Start", "fmt": "date", "width": 100, "expand": false},
 		{"key": "planned_end", "title": "End", "fmt": "date", "width": 100, "expand": false},
-		{"key": "delay_days", "title": "Delay (days)", "fmt": "int", "width": 90},
+		{"key": "delay_days", "title": "Days late", "fmt": "int", "width": 70},
 	], "start", true, 10)
 	t1.money_lookup = lookup
 

@@ -236,6 +236,8 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_license_quote", "args"), &GreenlightCareer::get_license_quote);
     ClassDB::bind_method(D_METHOD("get_rights_quote", "args"), &GreenlightCareer::get_rights_quote);
     ClassDB::bind_method(D_METHOD("get_franchise_outlook", "project_id", "franchise_id", "release_at"), &GreenlightCareer::get_franchise_outlook);
+    ClassDB::bind_method(D_METHOD("get_rerelease_outlook", "args"), &GreenlightCareer::get_rerelease_outlook);
+    ClassDB::bind_method(D_METHOD("get_edition_options", "movie_id"), &GreenlightCareer::get_edition_options);
     ClassDB::bind_method(D_METHOD("get_crossover_quote", "film_id"), &GreenlightCareer::get_crossover_quote);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
@@ -478,6 +480,16 @@ namespace
         a.relation = to_std(String(args.get("relation", "")));
         a.hero = to_std(String(args.get("hero", "")));
     }
+
+    /** T6.5 re-releases: a marathon's name travels in title, a dub's language in languages. */
+    void read_rerelease_args(const Dictionary &args, ac::StudioArgs &a)
+    {
+        a.version_id = int64_t(args.get("version_id", int64_t(0)));
+        a.proposal_id = int64_t(args.get("proposal_id", int64_t(0)));
+        a.edition = to_std(String(args.get("edition", "")));
+        const Array movies = args.get("movies", Array());
+        for (int64_t i = 0; i < movies.size(); ++i) a.movies.push_back(int64_t(movies[i]));
+    }
 }
 
 int64_t GreenlightCareer::submit_studio_command(const String &command_id, const String &action, const Dictionary &args,
@@ -511,6 +523,7 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     a.format = to_std(String(args.get("format", "")));
     read_license_args(args, a);
     read_franchise_args(args, a);
+    read_rerelease_args(args, a);
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
     {
@@ -788,6 +801,114 @@ Dictionary GreenlightCareer::get_franchise_outlook(int64_t project_id, int64_t f
     return d;
 }
 
+Dictionary GreenlightCareer::get_rerelease_outlook(const Dictionary &args)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::ReturnRequest request;
+    request.movie_id = int64_t(args.get("movie_id", int64_t(0)));
+    request.version_id = int64_t(args.get("version_id", int64_t(0)));
+    request.release_at = int64_t(args.get("release_at", int64_t(0)));
+    const Array movies = args.get("movies", Array());
+    for (int64_t i = 0; i < movies.size(); ++i) request.marathon.push_back(int64_t(movies[i]));
+    ac::RereleaseOutlook o;
+    std::string error;
+    d["ok"] = runtime_->rerelease_outlook_for_player(request, o, error);
+    d["error"] = to_godot(error);
+    d["movie_id"] = o.movie_id;
+    d["title"] = to_godot(o.title);
+    d["version_id"] = o.version_id;
+    d["edition"] = to_godot(o.edition);
+    d["runtime"] = o.runtime;
+    d["print_rating"] = o.print_rating;
+    d["weeks"] = o.weeks;
+    d["currency_code"] = to_godot(o.currency);
+    d["available_minor"] = o.available_minor;
+    d["problem"] = to_godot(o.problem);
+    Array markets;
+    for (const ac::RereleaseOutlook::Market &m : o.markets)
+    {
+        Dictionary md;
+        md["market_id"] = m.market_id;
+        md["name"] = to_godot(m.name);
+        md["shown_before"] = m.shown_before;
+        md["interest_bp"] = m.interest_bp;
+        md["problem"] = to_godot(m.problem);
+        md["foreign"] = m.foreign;
+        md["dubbed"] = m.dubbed;
+        Array reasons;
+        for (const ac::InterestReason &r : m.reasons)
+        {
+            Dictionary rd;
+            rd["reason"] = to_godot(r.code);
+            rd["interest_bp"] = r.interest_bp;
+            rd["detail"] = to_godot(r.detail);
+            reasons.push_back(rd);
+        }
+        md["reasons"] = reasons;
+        Array distributors;
+        for (const ac::RereleaseOutlook::Distributor &x : m.distributors)
+        {
+            Dictionary xd;
+            xd["id"] = x.id;
+            xd["name"] = to_godot(x.name);
+            xd["reputation"] = x.reputation;
+            xd["accepts"] = x.accepts;
+            xd["admissions"] = x.admissions;
+            xd["cost_minor"] = x.cost_minor;
+            xd["earns_minor"] = x.earns_minor;
+            xd["reason"] = to_godot(x.reason);
+            distributors.push_back(xd);
+        }
+        md["distributors"] = distributors;
+        markets.push_back(md);
+    }
+    d["markets"] = markets;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_edition_options(int64_t movie_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::EditionOptions o;
+    std::string error;
+    d["ok"] = runtime_->edition_options_for_player(movie_id, o, error);
+    d["error"] = to_godot(error);
+    d["movie_id"] = o.movie_id;
+    d["title"] = to_godot(o.title);
+    d["currency_code"] = to_godot(o.currency);
+    d["available_minor"] = o.available_minor;
+    Array editions;
+    for (const ac::EditionOption &x : o.editions)
+    {
+        Dictionary xd;
+        xd["edition"] = String(ac::edition_code(x.kind));
+        xd["language_code"] = to_godot(x.language_code);
+        xd["name"] = to_godot(x.name);
+        xd["state"] = to_godot(x.state);
+        xd["can_order"] = x.can_order;
+        xd["reason"] = to_godot(x.reason);
+        xd["cost_minor"] = x.cost_minor;
+        xd["ready_at"] = x.ready_at;
+        xd["ready_at_date"] = to_godot(greenlight::core::calendar::format_minute(x.ready_at));
+        xd["rating"] = x.rating;
+        editions.push_back(xd);
+    }
+    d["editions"] = editions;
+    return d;
+}
+
 Dictionary GreenlightCareer::get_crossover_quote(int64_t film_id)
 {
     Dictionary d;
@@ -889,6 +1010,21 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     franchise["cameo_fee_pct"] = ac::kCameoFeePct;
     franchise["dropped_cost"] = ac::kDroppedPlanCost;
     d["franchise"] = franchise;
+    // T6.5 re-releases (ADR 0015).
+    Dictionary legacy;
+    legacy["weeks"] = ac::kReturnWeeks;
+    legacy["marathon_weeks"] = ac::kMarathonWeeks;
+    legacy["marathon_min"] = ac::kMinMarathonFilms;
+    legacy["marathon_max"] = ac::kMaxMarathonFilms;
+    legacy["marathon_name_max"] = int64_t(ac::kMaxMarathonName);
+    legacy["rest_days"] = ac::kRestDays;
+    legacy["restore_years"] = ac::kRestoreYears;
+    legacy["premium_restore_years"] = ac::kPremiumRestoreYears;
+    legacy["subtitled_bp"] = ac::kForeignLanguageBp;
+    legacy["dubbed_bp"] = ac::kDubbedLanguageBp;
+    legacy["proposal_days"] = ac::kProposalDays;
+    legacy["producer_bp"] = 10'000 - ac::kTestExhibitorBp - ac::kTestDistributorBp;
+    d["legacy"] = legacy;
     // Budgets, fees, schedules and quality weights are provisional (ADR 0006).
     d["provisional"] = true;
     return d;

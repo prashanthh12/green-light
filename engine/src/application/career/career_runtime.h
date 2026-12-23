@@ -6,6 +6,7 @@
 #include "premium_formats.h"
 #include "ancillary_rights.h"
 #include "franchises.h"
+#include "rereleases.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -115,6 +116,9 @@ namespace greenlight::application::career
         bool franchise_outlook_for_player(std::int64_t project_id, std::int64_t franchise_id, std::int64_t release_at, FranchiseOutlook& out, std::string& error);
         /** T6.3: what another studio would ask for its characters in a planned crossover. */
         bool crossover_quote_for_player(std::int64_t film_id, CrossoverQuote& out, std::string& error);
+        /** T6.5: what the player may expect of a film's return to cinemas, and which new editions can be made. */
+        bool rerelease_outlook_for_player(const ReturnRequest& request, RereleaseOutlook& out, std::string& error);
+        bool edition_options_for_player(std::int64_t movie_id, EditionOptions& out, std::string& error);
         const std::filesystem::path& careers_root() const noexcept { return root_; }
 
         /** Test seam: runs `fn` on the worker with exclusive access to the service. */

@@ -137,7 +137,12 @@ namespace greenlight::application::career
         TeaseFilm = 34,
         OfferCrossover = 35,
         AcceptCrossover = 36,
-        DeclineCrossover = 37
+        DeclineCrossover = 37,
+        OrderEdition = 38,  // T6.5 re-releases and legacy (rereleases.h)
+        PlanRerelease = 39,
+        PlanMarathon = 40,
+        AcceptRerelease = 41,
+        DeclineRerelease = 42
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -190,6 +195,11 @@ namespace greenlight::application::career
         std::int64_t character_id = 0;
         std::string relation;
         std::string hero;             // the leading character of the first film
+        // T6.5 re-releases (movie_id, release_at and assignments above; a marathon's name in title, a dub's language in languages)
+        std::int64_t version_id = 0;
+        std::int64_t proposal_id = 0;
+        std::string edition;
+        std::vector<std::int64_t> movies;
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */
@@ -314,6 +324,8 @@ namespace greenlight::application::career
 
         bool load_company(persistence::sqlite::SqliteConnection& conn, std::int64_t id, CompanyInfo& out, std::string* error_message);
         bool load_project(persistence::sqlite::SqliteConnection& conn, std::int64_t id, ProjectInfo& out, std::string* error_message);
+        /** The same, or what is known of a film from before the career: it has no plan and is only ever finished. */
+        bool load_film_project(persistence::sqlite::SqliteConnection& conn, std::int64_t id, ProjectInfo& out, std::string* error_message);
         bool person_popularity(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t market_id, std::int64_t& out);
         bool exclusive_conflict(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t start,
                                 std::int64_t end, std::optional<std::int64_t> ignore_project, bool& out_conflict,

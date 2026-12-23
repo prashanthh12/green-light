@@ -116,7 +116,7 @@ New checks cover each one: GD-T2-013 (last played), GD-T6-014 (rounding) and GD-
 4. What circuits pay to install premium screens (currently nothing).
 5. Carried over: the real theatrical settlement policy. The split remains TEST-ONLY, and the 70%/50% splits are not implemented.
 
-Premium masters for library films belong to T6.5.
+Premium masters for library films were added in T6.5 (ADR 0015).
 
 ## 5. Reproduction
 

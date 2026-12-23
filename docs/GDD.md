@@ -146,6 +146,8 @@ Regional, national and international awards and festivals have eligibility rules
 
 Maintain permanent movie profiles, original and subsequent release runs, contracts, credits, reviews, awards, box office history and franchise links. Demand may revive through anniversaries, viral scenes, sequels, nostalgia or festival attention. Producers or partners can propose re-releases, restorations, director's cuts, premium versions, new language releases and marathons. Respect existing rights and streaming windows. Track separate run collections and lifetime totals without double counting. Repeat releases may face audience fatigue. No fixed re-release count cap is proposed.
 
+Implemented in T6.5 with provisional rules (ADR 0015). A return to cinemas is a run of its own: the first run keeps its figures and its verdict, and lifetime totals are the sum of all runs. Distributors can propose a return and advance the preparation. Reviews in the press follow in T6.6.
+
 ## 20. Studio management and progression
 
 Track studio reputation, balance, active projects, partnerships, catalogue and achievements. Hire creative, casting, production, finance, legal, marketing and distribution staff (proposed). Delegation can automate routine approvals within limits while preserving player control over key decisions. New business opportunities include rights auctions, film markets and co-productions. Owning cinemas, distribution companies, VFX firms or OTT platforms is a possible future expansion, not a confirmed launch feature.
@@ -185,6 +187,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Streaming licences | Implemented with provisional rules (T6.2, ADR 0012); numbers await approval |
 | Television (satellite), music, merchandise and remake rights | Implemented with provisional rules (T6.2, ADR 0013); numbers await approval |
 | Franchises, characters and crossovers | Implemented with provisional rules (T6.3, ADR 0014); numbers await approval |
+| Re-releases, restored prints, director's cuts, dubs and marathons | Implemented with provisional rules (T6.5, ADR 0015); numbers await approval |
 | Premium screen formats | Implemented with provisional rules (T6.1, ADR 0011); numbers and negotiated premium slots await approval |
 | New talent, historical world depth, ageing, calendar controls | Proposed details |
 | Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |

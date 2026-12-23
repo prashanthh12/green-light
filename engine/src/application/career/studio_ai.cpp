@@ -5,6 +5,7 @@
 #include "franchises.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
+#include "rereleases.h"
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../persistence/career/career_ledger.h"
@@ -680,7 +681,10 @@ namespace greenlight::application::career
         // 4. Television, music and merchandise rights are offered too, and now and then a studio wants to remake a foreign film.
         if (!npc_trade_rights(ctx, company_id, e)) return false;
 
-        // 5. A new project when the slate has room.
+        // 5. Old films come back when there is a reason, and the best prints are looked after.
+        if (!npc_rereleases(ctx, company_id, e)) return false;
+
+        // 6. A new project when the slate has room.
         std::int64_t active = 0;
         if (!count_active_projects(conn, company_id, active, e)) return false;
         if (active < prof->slate && !start_new_project(ctx, c, *prof, price, e)) return false;
