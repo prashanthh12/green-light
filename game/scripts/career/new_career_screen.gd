@@ -1,6 +1,8 @@
 extends Control
 
 const CareerTheme = preload("res://themes/career_theme.gd")
+const EclipseBackdrop = preload("res://components/eclipse_backdrop.gd")
+const CrestArt = preload("res://components/crest_art.gd")
 
 var app = null
 var _limits: Dictionary = {}
@@ -20,6 +22,9 @@ var _seed: SpinBox
 var _error: Label
 var _create: Button
 var _back: Button
+var _ident_crest: TextureRect
+var _ident_name: Label
+var _ident_note: Label
 
 
 func setup(p_app) -> void:
@@ -27,6 +32,7 @@ func setup(p_app) -> void:
 	var native = app.client.native
 	_limits = native.get_setup_limits()
 
+	add_child(EclipseBackdrop.make(Vector2(0.5, 0.735), 0.165, 0.6, false))
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for side in ["left", "right", "top", "bottom"]:
@@ -36,18 +42,24 @@ func setup(p_app) -> void:
 	var root := VBoxContainer.new()
 	root.add_theme_constant_override("separation", 14)
 	margin.add_child(root)
-	root.add_child(CareerTheme.heading("New Career", 30))
-	root.add_child(CareerTheme.muted("Found your studio. The rest of the industry - rival studios, distributors, cinemas, streaming services and decades of film history - is generated from the seed.", 14))
+	root.add_child(CareerTheme.heading("Found your studio", 32))
+	root.add_child(CareerTheme.muted("Rival studios, distributors, cinemas, streaming services and decades of film history are generated around it from the world seed.", 14))
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	root.add_child(scroll)
 
+	var stack := VBoxContainer.new()
+	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	stack.add_theme_constant_override("separation", 14)
+	scroll.add_child(stack)
 	var cols := HBoxContainer.new()
-	cols.add_theme_constant_override("separation", 24)
+	cols.add_theme_constant_override("separation", 14)
 	cols.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(cols)
+	stack.add_child(cols)
+	stack.add_child(_ident())
 
 	var left := _section(cols, "Studio")
 	_studio = _line(left, "Studio name", "e.g. Lantern Hall Pictures")
@@ -106,17 +118,55 @@ func setup(p_app) -> void:
 	bar.add_child(spacer)
 	_create = Button.new()
 	_create.text = "Found Studio"
-	_create.custom_minimum_size = Vector2(220, 44)
+	_create.custom_minimum_size = Vector2(220, 46)
+	CareerTheme.style_button(_create, "primary")
 	_create.pressed.connect(_on_create)
 	bar.add_child(_create)
 	root.add_child(bar)
 
+	_studio.text_changed.connect(func(_t: String) -> void: _refresh_ident())
+	_founder.text_changed.connect(func(_t: String) -> void: _refresh_ident())
 	_market.item_selected.connect(func(_i: int) -> void: _refresh_capital())
 	_capital.item_selected.connect(func(_i: int) -> void: _refresh_capital_info())
 	_custom.value_changed.connect(func(_v: float) -> void: _refresh_capital_info())
 	_year.value_changed.connect(func(_v: float) -> void: _load_markets())
 	_load_markets()
+	_refresh_ident()
 	_studio.grab_focus()
+
+
+# The card that will open your films, taking shape as you type.
+func _ident() -> Control:
+	var center := CenterContainer.new()
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.custom_minimum_size = Vector2(0, 150)
+	var v := VBoxContainer.new()
+	v.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_theme_constant_override("separation", 6)
+	center.add_child(v)
+	_ident_crest = CrestArt.rect("", 84)
+	_ident_crest.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	v.add_child(_ident_crest)
+	_ident_name = CareerTheme.heading("", 30)
+	_ident_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_ident_name.add_theme_color_override("font_shadow_color", Color(CareerTheme.BG_DEEP, 0.9))
+	_ident_name.add_theme_constant_override("shadow_outline_size", 14)
+	v.add_child(_ident_name)
+	_ident_note = CareerTheme.muted("", 14)
+	_ident_note.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_ident_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(_ident_note)
+	return center
+
+
+func _refresh_ident() -> void:
+	var studio := _studio.text.strip_edges()
+	var founder := _founder.text.strip_edges()
+	_ident_crest.texture = CrestArt.crest(studio, 84)
+	_ident_crest.modulate.a = 1.0 if studio != "" else 0.35
+	_ident_name.text = studio if studio != "" else "Your studio"
+	_ident_name.modulate.a = 1.0 if studio != "" else 0.5
+	_ident_note.text = "Founded by %s" % founder if founder != "" else "The crest follows the name"
 
 
 func _section(parent: Control, title: String) -> VBoxContainer:
@@ -126,7 +176,7 @@ func _section(parent: Control, title: String) -> VBoxContainer:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 10)
 	p.add_child(v)
-	v.add_child(CareerTheme.heading(title, 18, CareerTheme.ICE_PASS))
+	v.add_child(CareerTheme.heading(title, 18))
 	return v
 
 

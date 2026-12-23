@@ -9,6 +9,7 @@ extends AcceptDialog
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
+const FilmPoster = preload("res://components/film_poster.gd")
 
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
 const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer"}
@@ -40,7 +41,8 @@ func setup(p_hq) -> void:
 	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_body.add_theme_constant_override("separation", 10)
 	scroll.add_child(_body)
-	_back = add_button("< Back", true, "back")
+	_back = add_button("Back", true, "back")
+	CareerTheme.style_button(_back, "", "chevron_left", 16)
 	custom_action.connect(func(action: StringName) -> void:
 		if action == &"back":
 			go_back())
@@ -114,14 +116,42 @@ func _cards(cols: int) -> GridContainer:
 
 
 func _card(grid: GridContainer, caption: String, value: String, note: String) -> void:
-	var p := CareerTheme.panel(CareerTheme.BG_DEEP)
-	p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_child(CareerTheme.stat(caption, value, note, 18))
+
+
+# A picture beside a name and a line about it; returns the column for anything more.
+func _header(picture: Control, name: String, about: String) -> VBoxContainer:
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 20)
+	_body.add_child(head)
+	head.add_child(picture)
 	var v := VBoxContainer.new()
-	p.add_child(v)
-	v.add_child(CareerTheme.muted(caption, 13))
-	v.add_child(CareerTheme.heading(value, 18))
-	v.add_child(CareerTheme.muted(note, 12))
-	grid.add_child(p)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	v.add_theme_constant_override("separation", 8)
+	head.add_child(v)
+	var l := CareerTheme.heading(name, 34)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(l)
+	v.add_child(CareerTheme.muted(about, 15))
+	return v
+
+
+# People are shown by their initials.
+func _monogram(name: String, size: int) -> Control:
+	var disc := PanelContainer.new()
+	var inks := [Color("#3F6FA8"), Color("#8D4691"), Color("#505081"), Color("#A3604F"), Color("#C44F6A"), Color("#34508C")]
+	disc.add_theme_stylebox_override("panel", CareerTheme.make_box(inks[absi(hash(name)) % inks.size()], Color(1, 1, 1, 0.25), 2, size / 2, 0, 0))
+	disc.custom_minimum_size = Vector2(size, size)
+	disc.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var letters := ""
+	for part in name.split(" ", false):
+		letters += part.substr(0, 1).to_upper()
+	var l := CareerTheme.heading(letters.substr(0, 2), int(size * 0.36))
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	disc.add_child(l)
+	return disc
 
 
 func _table(request: Dictionary, columns: Array, sort: String, ascending: bool, height: int):
@@ -144,9 +174,8 @@ func _render_movie(movie_id: int) -> void:
 		return
 	current = {"kind": "movie", "id": movie_id, "title": String(m.get("title", ""))}
 	title = "Film - %s" % m.get("title", "")
-	_body.add_child(CareerTheme.heading(String(m.get("title", "")), 26, CareerTheme.ICE_PASS if int(m.get("is_mine", 0)) == 1 else CareerTheme.TEXT_PRIMARY))
-	_body.add_child(CareerTheme.muted("%s · %s · %d min · %s" % [m.get("genre_name", ""), m.get("language_name", ""),
-		int(m.get("runtime_minutes", 0)), m.get("studio_name", "")], 14))
+	var about := _header(FilmPoster.make(String(m.get("title", "")), m.get("genre"), 124.0), String(m.get("title", "")),
+		"%s in %s, %d minutes. Produced by %s." % [m.get("genre_name", ""), m.get("language_name", ""), int(m.get("runtime_minutes", 0)), m.get("studio_name", "")])
 
 	var grid := _cards(4)
 	var released := m.get("released_at") != null
@@ -171,7 +200,7 @@ func _render_movie(movie_id: int) -> void:
 	for v in client.query({"kind": "movie_versions", "entity_id": movie_id, "limit": 20}).get("rows", []):
 		versions.append(String(v.get("name", "")) if v.get("rating") == null else "%s (rated %d)" % [v.get("name", ""), int(v.get("rating", 0))])
 	if versions.size() > 1:
-		_body.add_child(CareerTheme.muted("Formats: %s." % ", ".join(versions), 13))
+		about.add_child(CareerTheme.muted("Formats: %s." % ", ".join(versions), 13))
 
 	if int(m.get("is_mine", 0)) == 1 and m.get("run_id") != null:
 		var open := Button.new()
@@ -183,9 +212,9 @@ func _render_movie(movie_id: int) -> void:
 			hide()
 			_clear_stack()
 			hq.open_release(run_id))
-		_body.add_child(open)
+		about.add_child(open)
 
-	_body.add_child(CareerTheme.heading("Credits", 18, CareerTheme.ICE_PASS))
+	_body.add_child(CareerTheme.heading("Credits", 18))
 	var credits = _table({"kind": "movie_credits", "entity_id": movie_id}, [
 		{"key": "name", "title": "Name", "width": 220},
 		{"key": "role_kind", "title": "Role", "width": 110, "labels": ROLE_LABELS},
@@ -196,7 +225,7 @@ func _render_movie(movie_id: int) -> void:
 	_body.add_child(CareerTheme.muted("Double-click a name for their profile. Popularity is for your home market.", 12))
 
 	if m.get("run_id") != null:
-		_body.add_child(CareerTheme.heading("Box office by market", 18, CareerTheme.ICE_PASS))
+		_body.add_child(CareerTheme.heading("Box office by market", 18))
 		var mk = _table({"kind": "movie_markets", "entity_id": movie_id}, [
 			{"key": "market_name", "title": "Market", "width": 130},
 			{"key": "distributor_name", "title": "Distributor", "width": 180},
@@ -224,11 +253,10 @@ func _render_person(person_id: int) -> void:
 	var professions: Array = []
 	for code in String(p.get("professions", "")).split(",", false):
 		professions.append(String(PROFESSION_LABELS.get(code, code.capitalize())))
-	_body.add_child(CareerTheme.heading(String(p.get("name", "")), 26))
 	var status := String(p.get("status", ""))
-	_body.add_child(CareerTheme.muted("%s · from %s · age %d%s%s" % [" / ".join(professions), p.get("market_name", ""), age,
-		"" if status == "active" else " · %s" % status,
-		" · debut %s" % String(p.get("debut_at_date", "")).substr(0, 4) if p.get("debut_at") != null else ""], 14))
+	_header(_monogram(String(p.get("name", "")), 92), String(p.get("name", "")), "%s from %s, age %d%s%s" % [" / ".join(professions), p.get("market_name", ""), age,
+		"" if status == "active" else ", %s" % status,
+		", debut %s" % String(p.get("debut_at_date", "")).substr(0, 4) if p.get("debut_at") != null else ""])
 
 	var pops: Array = client.query({"kind": "person_popularity", "entity_id": person_id, "limit": 50}).get("rows", [])
 	var home_id: int = hq._home_market_id()
@@ -237,7 +265,8 @@ func _render_person(person_id: int) -> void:
 		if int(row.get("market_id", 0)) == home_id and int(row.get("change", 0)) != 0:
 			pop_note = "%+.1f on %s" % [float(row.get("change", 0)) / 100.0, String(row.get("changed_at_date", ""))]
 	var grid := _cards(4)
-	_card(grid, "Popularity", "%.1f" % (float(p.get("popularity", 0) if p.get("popularity") != null else 0) / 100.0), pop_note)
+	var pop := float(p.get("popularity", 0) if p.get("popularity") != null else 0) / 100.0
+	grid.add_child(CareerTheme.stat("Popularity, of 100", "%.1f" % pop, pop_note, 18, pop / 100.0))
 	var films := int(p.get("released_films", 0))
 	_card(grid, "Released films", str(films), "%d credit(s) in all" % int(p.get("credits", 0)))
 	_card(grid, "Audience scores", "%d avg" % int(p.get("avg_score", 0)) if films > 0 else "-",
@@ -256,10 +285,10 @@ func _render_person(person_id: int) -> void:
 	if int(p.get("active_contracts", 0)) > 0:
 		_body.add_child(CareerTheme.muted("Currently under contract on %d project(s)." % int(p.get("active_contracts", 0)), 13))
 
-	_body.add_child(CareerTheme.heading("Filmography", 18, CareerTheme.ICE_PASS))
+	_body.add_child(CareerTheme.heading("Filmography", 18))
 	var fl = _table({"kind": "filmography", "entity_id": person_id}, [
 		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 105, "expand": false},
-		{"key": "title", "title": "Title", "sort": "title", "width": 210},
+		{"key": "title", "title": "Title", "sort": "title", "width": 220, "art": "poster"},
 		{"key": "role_kind", "title": "Role", "width": 100, "labels": ROLE_LABELS},
 		{"key": "studio_name", "title": "Studio", "width": 170},
 		{"key": "gross_minor", "title": "Gross", "fmt": "money", "width": 130},
@@ -270,10 +299,10 @@ func _render_person(person_id: int) -> void:
 	_awards_section("person_awards", person_id, true)
 
 	if not pops.is_empty():
-		_body.add_child(CareerTheme.heading("Popularity by market", 18, CareerTheme.ICE_PASS))
+		_body.add_child(CareerTheme.heading("Popularity by market", 18))
 		_table({"kind": "person_popularity", "entity_id": person_id}, [
 			{"key": "market_name", "title": "Market", "width": 140},
-			{"key": "rating", "title": "Popularity", "fmt": "rating", "sort": "rating", "width": 100},
+			{"key": "rating", "title": "Popularity", "fmt": "rating", "sort": "rating", "width": 100, "bar": true},
 			{"key": "change", "title": "Last change", "fmt": "rating", "width": 100},
 			{"key": "changed_at", "title": "Since", "fmt": "date", "width": 105, "expand": false},
 		], "rating", false, 150)
@@ -289,14 +318,14 @@ func _awards_section(kind: String, id: int, with_film: bool) -> void:
 	if int(page.get("total", 0)) == 0:
 		return
 	var wins := int(client.query({"kind": kind, "entity_id": id, "role": "wins", "limit": 1}).get("total", 0))
-	_body.add_child(CareerTheme.heading("Awards and festivals · %d nomination(s) or selection(s), %d win(s)" % [int(page.get("total", 0)), wins], 18, CareerTheme.ICE_PASS))
+	_body.add_child(CareerTheme.heading("Awards and festivals: %d nomination(s) or selection(s), %d win(s)" % [int(page.get("total", 0)), wins], 18))
 	var cols := [
 		{"key": "edition", "title": "Year", "width": 56, "expand": false},
 		{"key": "body_name", "title": "Awards", "width": 200},
 		{"key": "category_name", "title": "Category", "width": 190},
 	]
 	if with_film:
-		cols.append({"key": "title", "title": "Film", "width": 180})
+		cols.append({"key": "title", "title": "Film", "width": 190, "art": "poster"})
 	cols.append({"key": "result", "title": "Result", "width": 104})
 	var t = _table({"kind": kind, "entity_id": id}, cols, "category", true, 150)
 	if with_film:

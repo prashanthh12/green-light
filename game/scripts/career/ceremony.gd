@@ -12,6 +12,9 @@ extends Control
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
+const EclipseBackdrop = preload("res://components/eclipse_backdrop.gd")
+const FilmPoster = preload("res://components/film_poster.gd")
+const FilmArt = preload("res://components/film_art.gd")
 
 signal finished
 
@@ -57,6 +60,7 @@ var _player: AudioStreamPlayer
 var _chime: AudioStreamWAV
 var _roll: AudioStreamWAV
 var _card_nodes: Array = []
+var _sky = null
 
 
 func setup(p_hq) -> void:
@@ -71,10 +75,9 @@ func setup(p_hq) -> void:
 
 
 func _build() -> void:
-	var bg := ColorRect.new()
-	bg.color = Color(CareerTheme.BG_DEEP, 0.97)
-	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(bg)
+	# The stage: the eclipse is the spotlight, the house sits in front of it.
+	_sky = EclipseBackdrop.make(Vector2(0.5, 0.345), 0.155, 0.85)
+	add_child(_sky)
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for side in ["left", "right", "top", "bottom"]:
@@ -84,16 +87,19 @@ func _build() -> void:
 	root.add_theme_constant_override("separation", 10)
 	margin.add_child(root)
 
-	_title = CareerTheme.heading("", 26, CareerTheme.TEXT_PRIMARY)
+	_title = CareerTheme.heading("", 24, CareerTheme.TEXT_PRIMARY)
 	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	root.add_child(_title)
 	_subtitle = CareerTheme.muted("", 14)
+	_subtitle.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+	_subtitle.add_theme_color_override("font_shadow_color", Color(CareerTheme.BG_DEEP, 0.9))
+	_subtitle.add_theme_constant_override("shadow_outline_size", 10)
 	_subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	root.add_child(_subtitle)
 
 	_stage = PanelContainer.new()
 	_stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_stage.add_theme_stylebox_override("panel", CareerTheme.make_box(CareerTheme.BG_BASE, CareerTheme.BORDER_SOFT, 1, 10, 18, 14))
+	_stage.add_theme_stylebox_override("panel", CareerTheme.make_box(CareerTheme.CLEAR, CareerTheme.CLEAR, 0, 0, 18, 6))
 	root.add_child(_stage)
 	var stage_scroll := ScrollContainer.new()
 	stage_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -105,10 +111,15 @@ func _build() -> void:
 	_stage_box.add_theme_constant_override("separation", 12)
 	stage_scroll.add_child(_stage_box)
 
-	_category = CareerTheme.heading("", 30, CareerTheme.ICE_PASS)
+	_category = CareerTheme.heading("", 34)
+	_category.add_theme_color_override("font_shadow_color", Color(CareerTheme.BG_DEEP, 0.9))
+	_category.add_theme_constant_override("shadow_outline_size", 14)
 	_category.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_stage_box.add_child(_category)
 	_lead_in = CareerTheme.muted("The nominees are…", 15)
+	_lead_in.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+	_lead_in.add_theme_color_override("font_shadow_color", Color(CareerTheme.BG_DEEP, 0.9))
+	_lead_in.add_theme_constant_override("shadow_outline_size", 10)
 	_lead_in.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_stage_box.add_child(_lead_in)
 	_cards = HFlowContainer.new()
@@ -117,9 +128,12 @@ func _build() -> void:
 	_cards.add_theme_constant_override("v_separation", 10)
 	_stage_box.add_child(_cards)
 	_announce = CareerTheme.muted("And the award goes to…", 17)
+	_announce.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
 	_announce.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_stage_box.add_child(_announce)
-	_winner = CareerTheme.heading("", 30, CareerTheme.TEXT_PRIMARY)
+	_winner = CareerTheme.heading("", 34, CareerTheme.ICE_PASS)
+	_winner.add_theme_color_override("font_shadow_color", CareerTheme.BG_DEEP)
+	_winner.add_theme_constant_override("shadow_outline_size", 16)
 	_winner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_winner.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_stage_box.add_child(_winner)
@@ -153,9 +167,9 @@ func _build() -> void:
 	_progress = CareerTheme.muted("", 14)
 	_progress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar.add_child(_progress)
-	_sound_btn = _bar_button(bar, "Sound: On", func() -> void: set_sound(not sound_on))
-	_next_btn = _bar_button(bar, "Next >", next_category)
+	_sound_btn = CareerTheme.style_button(_bar_button(bar, "Sound: On", func() -> void: set_sound(not sound_on)), "ghost", "sound_on")
 	_skip_btn = _bar_button(bar, "Skip to results", show_results)
+	_next_btn = CareerTheme.style_button(_bar_button(bar, "Next", next_category), "", "next_event", 16)
 	_bar_button(bar, "Close", close)
 
 	_player = AudioStreamPlayer.new()
@@ -235,6 +249,7 @@ func set_sound(on: bool) -> void:
 	sound_on = on
 	if _sound_btn != null:
 		_sound_btn.text = "Sound: On" if on else "Sound: Off"
+		CareerTheme.style_button(_sound_btn, "ghost", "sound_on" if on else "sound_off")
 	if not on and _player != null:
 		_player.stop()
 
@@ -267,7 +282,7 @@ func _load() -> bool:
 					cat["winner"] = r
 			if not (cat["winner"] as Dictionary).is_empty():
 				categories.append(cat)
-		_subtitle.text = "Closing night · %s · %s" % [String(edition.get("ceremony_at_date", "")), edition.get("market_name", "")]
+		_subtitle.text = "Closing night, %s, %s" % [String(edition.get("ceremony_at_date", "")), edition.get("market_name", "")]
 		return not categories.is_empty()
 	var by_cat := {}
 	for r in noms:
@@ -280,7 +295,7 @@ func _load() -> bool:
 		if int(r.get("is_winner", 0)) == 1:
 			by_cat[cid]["winner"] = r
 	categories.sort_custom(func(a, b) -> bool: return int(a["order"]) < int(b["order"]))
-	_subtitle.text = "The ceremony · %s · %s" % [String(edition.get("ceremony_at_date", "")), edition.get("market_name", "")]
+	_subtitle.text = "The ceremony, %s, %s" % [String(edition.get("ceremony_at_date", "")), edition.get("market_name", "")]
 	return not categories.is_empty()
 
 
@@ -339,8 +354,9 @@ func _show_category(ci: int) -> void:
 	for c in _cards.get_children():
 		c.queue_free()
 	_card_nodes = []
+	var art := _art_width(cat["nominees"].size())
 	for r in cat["nominees"]:
-		var card := _nominee_card(r)
+		var card := _nominee_card(r, art)
 		card.modulate.a = 0.0
 		_cards.add_child(card)
 		_card_nodes.append(card)
@@ -348,19 +364,32 @@ func _show_category(ci: int) -> void:
 	_fade_in(_category)
 
 
-func _nominee_card(r: Dictionary) -> PanelContainer:
+# Posters as large as the room allows: smaller for a long lineup or a large
+# interface size, none when even small ones would push the winner off the stage.
+func _art_width(nominees: int) -> float:
+	if get_viewport_rect().size.y < 660.0:
+		return 52.0 if nominees <= 5 else 0.0
+	return 112.0 if nominees <= 5 else 78.0
+
+
+func _nominee_card(r: Dictionary, art: float) -> PanelContainer:
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(150, 92)
-	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.add_theme_stylebox_override("panel", CareerTheme.make_box(CareerTheme.BG_PANEL, CareerTheme.BG_ACCENT, 1, 8, 10, 8))
+	card.custom_minimum_size = Vector2(150 if art != 78.0 else 132, 0)
+	card.add_theme_stylebox_override("panel", CareerTheme.make_box(Color(CareerTheme.BG_PANEL, 0.88), Color(CareerTheme.BG_ACCENT, 0.8), 1, 8, 12, 12))
 	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 3)
 	card.add_child(v)
+	if art > 0.0:
+		var poster = FilmPoster.make(String(r.get("title", "")), FilmArt.row_genre(client, r), art)
+		poster.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		v.add_child(poster)
 	var person: Variant = r.get("person_name")
 	var name_lbl := Label.new()
 	name_lbl.text = String(person) if person != null else String(r.get("title", ""))
 	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	name_lbl.add_theme_font_size_override("font_size", 16)
+	name_lbl.add_theme_font_override("font", CareerTheme.bold_font())
+	name_lbl.add_theme_font_size_override("font_size", 15)
 	v.add_child(name_lbl)
 	if person != null:
 		var film := CareerTheme.muted(String(r.get("title", "")), 13)
@@ -391,7 +420,7 @@ func _reveal_winner(ci: int, with_effects: bool) -> void:
 	for card in _card_nodes:
 		card.modulate.a = 1.0
 		if int(card.get_meta("nomination_id", 0)) == wid:
-			card.add_theme_stylebox_override("panel", CareerTheme.make_box(CareerTheme.BG_ACCENT, CareerTheme.ICE_PASS, 3, 8, 10, 8))
+			card.add_theme_stylebox_override("panel", CareerTheme.make_box(CareerTheme.BG_ACCENT, CareerTheme.ICE_PASS, 3, 8, 12, 12))
 			if with_effects and not reduce_motion:
 				card.pivot_offset = card.size / 2.0
 				var tw := create_tween()
@@ -402,13 +431,15 @@ func _reveal_winner(ci: int, with_effects: bool) -> void:
 				_particles.restart()
 				_particles.emitting = true
 		else:
-			card.modulate.a = 0.55
+			card.modulate.a = 0.4
 	var person: Variant = w.get("person_name")
-	_winner.text = ("%s · %s" % [person, w.get("title", "")]) if person != null else String(w.get("title", ""))
+	_winner.text = ("%s for %s" % [person, w.get("title", "")]) if person != null else String(w.get("title", ""))
 	_winner.visible = true
 	_announce.visible = true
 	_fade_in(_winner)
 	if with_effects:
+		if not reduce_motion:
+			_sky.flare()
 		_play(_chime)
 	if ci == categories.size() - 1:
 		_mark_seen()
@@ -427,27 +458,44 @@ func _render_results() -> void:
 	_winner.visible = false
 	_next_btn.disabled = true
 	_skip_btn.disabled = true
-	_progress.text = "%d %s · results are final" % [categories.size(), "prizes" if String(edition.get("scope", "")) == "festival" else "categories"]
+	_progress.text = "%d %s, results are final" % [categories.size(), "prizes" if String(edition.get("scope", "")) == "festival" else "categories"]
 	for c in _results.get_children():
 		c.queue_free()
+	# One line per prize: the film, what it won, and who for.
+	var board := PanelContainer.new()
+	board.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	board.custom_minimum_size = Vector2(minf(820.0, get_viewport_rect().size.x - 100.0), 0)
+	board.add_theme_stylebox_override("panel", CareerTheme.make_box(Color(CareerTheme.BG_PANEL, 0.94), CareerTheme.CLEAR, 0, 10, 20, 14))
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 8)
+	board.add_child(list)
+	_results.add_child(board)
+	var art := 34.0 if get_viewport_rect().size.y >= 660.0 else 0.0
 	for cat in categories:
 		var w: Dictionary = cat["winner"]
+		if list.get_child_count() > 0:
+			list.add_child(HSeparator.new())
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 12)
+		row.add_theme_constant_override("separation", 16)
+		list.add_child(row)
+		if art > 0.0:
+			row.add_child(FilmPoster.make(String(w.get("title", "")), FilmArt.row_genre(client, w), art))
 		var cn := CareerTheme.muted(String(cat["name"]), 15)
-		cn.custom_minimum_size = Vector2(250, 0)
+		cn.custom_minimum_size = Vector2(210, 0)
+		cn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.add_child(cn)
 		var person: Variant = w.get("person_name")
 		var wl := Label.new()
-		wl.text = ("%s (%s)" % [person, w.get("title", "")]) if person != null else String(w.get("title", ""))
-		wl.text += " · %s" % w.get("studio_name", "")
+		wl.text = ("%s for %s" % [person, w.get("title", "")]) if person != null else String(w.get("title", ""))
+		wl.text += ", %s" % w.get("studio_name", "")
 		wl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		wl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		wl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		wl.add_theme_font_override("font", CareerTheme.bold_font())
 		wl.add_theme_font_size_override("font_size", 16)
 		if int(w.get("is_mine", 0)) == 1:
 			wl.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
 		row.add_child(wl)
-		_results.add_child(row)
 	var again := Button.new()
 	again.text = "Watch again"
 	again.custom_minimum_size = Vector2(160, 44)

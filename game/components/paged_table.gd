@@ -6,8 +6,16 @@ extends VBoxContainer
 #        "money" (whole units, uses money_lookup by currency), "pct_bp",
 #        "rating" (0..10000 shown as 0..100.0), "bool"
 #   fallback: another key shown when the column's value is null
+#   art: a picture before the text - "poster" (the row's film), "crest" (the
+#        company named in the column), "event" or "mail" (an icon by kind)
+#   bar: true draws the figure's size behind it, as a share of the page's
+#        largest (ratings: of 100); the figure itself stays readable
+#   tones: value -> colour for a status column
 
 const CareerTheme = preload("res://themes/career_theme.gd")
+const Icons = preload("res://components/icons.gd")
+const FilmArt = preload("res://components/film_art.gd")
+const CrestArt = preload("res://components/crest_art.gd")
 
 signal row_selected(row: Dictionary)
 signal row_activated(row: Dictionary)
@@ -30,6 +38,7 @@ var _pager: Label
 var _prev: Button
 var _next: Button
 var _error: Label
+var _empty: Label
 
 
 func _init() -> void:
@@ -48,6 +57,14 @@ func _init() -> void:
 	_tree.item_activated.connect(_on_item_activated)
 	_tree.column_title_clicked.connect(_on_title_clicked)
 	add_child(_tree)
+	_empty = CareerTheme.muted("Nothing to show here yet.", 14)
+	_empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_empty.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_empty.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_empty.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tree.add_child(_empty)
 
 	_error = Label.new()
 	_error.add_theme_color_override("font_color", CareerTheme.CORAL_ERR)
@@ -57,13 +74,16 @@ func _init() -> void:
 	var bar := HBoxContainer.new()
 	bar.add_theme_constant_override("separation", 8)
 	_prev = Button.new()
-	_prev.text = "< Prev"
+	_prev.tooltip_text = "Previous page"
+	CareerTheme.style_button(_prev, "", "chevron_left", 16)
 	_prev.pressed.connect(func() -> void: _go(_offset - page_size))
 	_next = Button.new()
-	_next.text = "Next >"
+	_next.tooltip_text = "Next page"
+	CareerTheme.style_button(_next, "", "chevron_right", 16)
 	_next.pressed.connect(func() -> void: _go(_offset + page_size))
 	_pager = Label.new()
 	_pager.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
+	_pager.add_theme_font_size_override("font_size", 13)
 	bar.add_child(_prev)
 	bar.add_child(_next)
 	bar.add_child(_pager)
@@ -82,8 +102,10 @@ func configure(p_client, p_request: Dictionary, p_columns: Array, default_sort: 
 	for i in columns.size():
 		var c: Dictionary = columns[i]
 		_tree.set_column_expand(i, bool(c.get("expand", true)))
-		_tree.set_column_custom_minimum_width(i, int(c.get("width", 80)))
+		# A date is never worth cutting short.
+		_tree.set_column_custom_minimum_width(i, maxi(int(c.get("width", 80)), 114 if String(c.get("fmt", "")) == "date" else 0))
 		_tree.set_column_clip_content(i, true)
+		_tree.set_column_title_alignment(i, HORIZONTAL_ALIGNMENT_RIGHT if _right(c) else HORIZONTAL_ALIGNMENT_LEFT)
 	_offset = 0
 	refresh()
 
@@ -110,28 +132,77 @@ func refresh() -> void:
 	_total = int(page.get("total", 0))
 	_update_titles()
 	var root := _tree.create_item()
+	var peaks := {}
+	for i in columns.size():
+		if bool(columns[i].get("bar", false)):
+			var peak := 10000.0 if String(columns[i].get("fmt", "")) == "rating" else 1.0
+			for row in page.get("rows", []):
+				if row.get(columns[i]["key"]) != null:
+					peak = maxf(peak, float(row.get(columns[i]["key"])))
+			peaks[i] = peak
 	for row in page.get("rows", []):
 		_rows.append(row)
 		var item := _tree.create_item(root)
 		item.set_metadata(0, _rows.size() - 1)
 		for i in columns.size():
 			var c: Dictionary = columns[i]
+			# The cell mode comes first: setting it clears the cell.
+			if peaks.has(i) and row.get(c["key"]) != null:
+				item.set_cell_mode(i, TreeItem.CELL_MODE_CUSTOM)
+				item.set_custom_draw_callback(i, _draw_bar.bind(float(row.get(c["key"])) / float(peaks[i])))
 			item.set_text(i, _format(row, c))
-			var align := String(c.get("align", ""))
-			if align == "right" or (align == "" and String(c.get("fmt", "text")) in ["int", "money", "money_exact", "pct_bp", "rating", "age"]):
+			if _right(c):
 				item.set_text_alignment(i, HORIZONTAL_ALIGNMENT_RIGHT)
+			if c.has("art"):
+				_set_art(item, i, row, c)
 		if row.get("is_player", 0) == 1:
 			for i in columns.size():
 				item.set_custom_color(i, CareerTheme.ICE_PASS)
 		if row.has("read_at") and row.get("read_at") == null:
 			for i in columns.size():
-				item.set_custom_color(i, CareerTheme.AMBER_WARN)
+				item.set_custom_font(i, CareerTheme.bold_font())
+		for i in columns.size():
+			var tones: Dictionary = columns[i].get("tones", {})
+			if tones.has(str(row.get(columns[i].get("key", "")))):
+				item.set_custom_color(i, tones[str(row.get(columns[i]["key"]))])
+	_empty.visible = _total == 0 and not _error.visible
 	var first := 0 if _total == 0 else _offset + 1
 	var last := mini(_total, _offset + page_size)
-	_pager.text = "%d-%d of %d" % [first, last, _total]
+	# Page buttons only where there is more than one page.
+	var paged := _total > page_size
+	_prev.visible = paged
+	_next.visible = paged
+	_pager.text = "%d-%d of %d" % [first, last, _total] if paged else ("%d in all" % _total if _total > 0 else "")
 	_prev.disabled = _offset <= 0
 	_next.disabled = _offset + page_size >= _total
 	page_loaded.emit(_total)
+
+
+static func _right(c: Dictionary) -> bool:
+	var align := String(c.get("align", ""))
+	return align == "right" or (align == "" and String(c.get("fmt", "text")) in ["int", "money", "money_exact", "pct_bp", "rating", "age"])
+
+
+func _set_art(item: TreeItem, i: int, row: Dictionary, c: Dictionary) -> void:
+	match String(c.get("art", "")):
+		"poster":
+			item.set_icon(i, FilmArt.poster(String(row.get("title", "")), FilmArt.row_genre(client, row), 22.0))
+		"crest":
+			item.set_icon(i, CrestArt.crest(String(row.get(c["key"], "")), 24))
+		"event":
+			item.set_icon(i, Icons.tex(Icons.event_icon(String(row.get("kind", ""))), 20))
+			item.set_icon_modulate(i, CareerTheme.BORDER_SOFT)
+		"mail":
+			item.set_icon(i, Icons.tex(Icons.mail_icon(String(row.get("kind", ""))), 20))
+			item.set_icon_modulate(i, CareerTheme.BORDER_SOFT if row.get("read_at") != null else CareerTheme.AMBER_WARN)
+
+
+# The figure's size as a bar along the foot of its cell.
+func _draw_bar(_item: TreeItem, rect: Rect2, share: float) -> void:
+	var w := maxf(2.0, (rect.size.x - 4.0) * clampf(share, 0.0, 1.0))
+	var y := rect.end.y - 3.0
+	_tree.draw_rect(Rect2(rect.position.x + 4.0, y, rect.size.x - 4.0, 2.0), Color(CareerTheme.BG_ACCENT, 0.35))
+	_tree.draw_rect(Rect2(rect.end.x - w, y, w, 2.0), Color(CareerTheme.ICE_PASS, 0.8))
 
 
 func rows() -> Array:

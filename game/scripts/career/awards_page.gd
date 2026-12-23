@@ -12,6 +12,7 @@ extends VBoxContainer
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
+const FilmPoster = preload("res://components/film_poster.gd")
 
 const STATUS_LABELS := {"open": "Open", "nominated": "Nominated", "complete": "Held", "skipped": "Not held"}
 const STATUS_TEXT := {"open": "Open", "nominated": "Nominees announced", "complete": "Ceremony held", "skipped": "Not held this year"}
@@ -76,9 +77,10 @@ func _build() -> void:
 	_editions = PagedTable.new()
 	left.add_child(_editions)
 	_editions.configure(client, {"kind": "award_editions"}, [
-		{"key": "body_name", "title": "Awards", "width": 180},
-		{"key": "edition", "title": "Year", "width": 52, "expand": false},
-		{"key": "status", "title": "Status", "width": 92, "labels": STATUS_LABELS},
+		{"key": "body_name", "title": "Awards", "width": 186},
+		{"key": "edition", "title": "Year", "width": 64, "expand": false},
+		{"key": "status", "title": "Status", "width": 80, "labels": STATUS_LABELS,
+			"tones": {"open": CareerTheme.ICE_PASS, "skipped": CareerTheme.TEXT_MUTED}},
 		{"key": "entries_close_at", "title": "Entries close", "fmt": "date", "sort": "entries", "width": 104, "expand": false},
 		{"key": "ceremony_at", "title": "Ceremony", "fmt": "date", "sort": "ceremony", "width": 100, "expand": false},
 		{"key": "my_nominations", "title": "Yours", "fmt": "int", "width": 56},
@@ -90,7 +92,7 @@ func _build() -> void:
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_stretch_ratio = 1.5
+	scroll.size_flags_stretch_ratio = 1.2
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	split.add_child(scroll)
 	_detail = VBoxContainer.new()
@@ -204,7 +206,7 @@ func _render_detail() -> void:
 	var festival := scope == "festival"
 	var id := int(e.get("id", 0))
 	var texts: Dictionary = FESTIVAL_STATUS_TEXT if festival else STATUS_TEXT
-	_detail.add_child(CareerTheme.heading("%s %d" % [e.get("body_name", ""), int(e.get("edition", 0))], 22, CareerTheme.ICE_PASS))
+	_detail.add_child(CareerTheme.heading("%s %d" % [e.get("body_name", ""), int(e.get("edition", 0))], 26))
 	var from_d := String(e.get("eligible_from_date", ""))
 	var until_d := _day_before(String(e.get("eligible_until_date", "")))
 	var what := ""
@@ -212,10 +214,10 @@ func _render_detail() -> void:
 		"international":
 			what = "films shown in two or more markets from %s to %s" % [from_d, until_d]
 		"festival":
-			what = "held in %s from %s · world premieres of films finished from %s to %s" % [e.get("market_name", ""), String(e.get("opens_at_date", "")), from_d, until_d]
+			what = "held in %s from %s, world premieres of films finished from %s to %s" % [e.get("market_name", ""), String(e.get("opens_at_date", "")), from_d, until_d]
 		_:
 			what = "films released in %s from %s to %s" % [e.get("market_name", ""), from_d, until_d]
-	_detail.add_child(CareerTheme.muted("%s · %s" % [texts.get(status, status), what], 13))
+	_detail.add_child(CareerTheme.muted("%s: %s" % [texts.get(status, status), what], 13))
 
 	var grid := GridContainer.new()
 	grid.columns = 2
@@ -249,6 +251,7 @@ func _render_detail() -> void:
 		var watch := Button.new()
 		watch.text = "Watch closing night" if festival else "Watch the ceremony"
 		watch.custom_minimum_size = Vector2(200, 44)
+		CareerTheme.style_button(watch, "primary", "play", 16)
 		watch.pressed.connect(func() -> void: hq.watch_ceremony(id))
 		actions.add_child(watch)
 		if not results_visible():
@@ -260,12 +263,12 @@ func _render_detail() -> void:
 	else:
 		actions.add_child(CareerTheme.muted("The winners are revealed on %s." % String(e.get("ceremony_at_date", "")), 14))
 
-	_detail.add_child(CareerTheme.heading("In Competition" if festival else "Nominees", 18, CareerTheme.ICE_PASS))
+	_detail.add_child(CareerTheme.heading("In Competition" if festival else "Nominees", 18))
 	var cols: Array = []
 	if festival:
 		cols = [
-			{"key": "title", "title": "Film", "width": 200},
-			{"key": "studio_name", "title": "Studio", "width": 170},
+			{"key": "title", "title": "Film", "width": 210, "art": "poster"},
+			{"key": "studio_name", "title": "Studio", "width": 160},
 		]
 		if results_visible():
 			cols.append({"key": "prize_name", "title": "Prize", "width": 110})
@@ -273,11 +276,11 @@ func _render_detail() -> void:
 		cols = [
 			{"key": "category_name", "title": "Category", "width": 190},
 			{"key": "person_name", "title": "Nominee", "width": 160, "fallback": "title"},
-			{"key": "title", "title": "Film", "width": 170},
+			{"key": "title", "title": "Film", "width": 180, "art": "poster"},
 			{"key": "studio_name", "title": "Studio", "width": 150},
 		]
 		if results_visible():
-			cols.append({"key": "is_winner", "title": "Result", "width": 76, "labels": {"1": "Winner", "0": ""}})
+			cols.append({"key": "is_winner", "title": "Result", "width": 76, "labels": {"1": "Winner", "0": ""}, "tones": {"1": CareerTheme.ICE_PASS}})
 	if results_visible():
 		cols.append({"key": "prize_minor", "title": "Prize money", "fmt": "money", "currency_key": "prize_currency", "width": 110})
 	_nominees = PagedTable.new()
@@ -307,7 +310,7 @@ func _render_entries(e: Dictionary) -> void:
 			"lineup" if festival else "list of nominees", String(e.get("nominations_at_date", ""))], 14))
 		_render_my_entries(id, int(e.get("my_entries", 0)))
 		return
-	_detail.add_child(CareerTheme.heading("Enter your films", 18, CareerTheme.ICE_PASS))
+	_detail.add_child(CareerTheme.heading("Enter your films", 18))
 	var fee := int(opts.get("fee_minor", 0))
 	var rules := "Entry fee %s per film, paid now and not refunded." % hq._home_money(fee)
 	if festival:
@@ -330,19 +333,23 @@ func _render_entries(e: Dictionary) -> void:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 8)
 		list.add_child(row)
+		row.add_child(FilmPoster.make(film_title, f.get("genre", FilmPoster.FilmArt.row_genre(client, {"title": film_title, "movie_id": movie_id})), 30.0))
 		var name_lbl := Label.new()
 		name_lbl.text = film_title
 		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		name_lbl.clip_text = true
 		name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		name_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.add_child(name_lbl)
 		var blocked := String(f.get("blocked", ""))
 		if bool(f.get("entered", false)) or blocked != "":
 			var note := blocked
 			if bool(f.get("entered", false)):
 				var campaign_minor := int(f.get("campaign_minor", 0))
-				note = "Entered" + (" · campaign %s" % hq._home_money(campaign_minor) if campaign_minor > 0 else "")
-			row.add_child(CareerTheme.muted(note, 13))
+				note = "Entered" + (", campaign %s" % hq._home_money(campaign_minor) if campaign_minor > 0 else "")
+			var note_lbl := CareerTheme.muted(note, 13)
+			note_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			row.add_child(note_lbl)
 			_entry_rows[movie_id] = {"button": null, "campaign": null}
 			continue
 		var spin: SpinBox = null
@@ -353,11 +360,13 @@ func _render_entries(e: Dictionary) -> void:
 			spin.step = maxi(1, int(opts.get("campaign_half_minor", 0)) / scale / 10)
 			spin.prefix = "Campaign"
 			spin.custom_minimum_size = Vector2(190, 40)
+			spin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			spin.tooltip_text = "Optional campaign, in whole currency units"
 			row.add_child(spin)
 		var button := Button.new()
 		button.text = "Enter"
 		button.custom_minimum_size = Vector2(90, 40)
+		button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.add_child(button)
 		_entry_rows[movie_id] = {"button": button, "campaign": spin}
 		var campaign_spin: SpinBox = spin
@@ -383,13 +392,13 @@ func _enter(award_event_id: int, movie_id: int, campaign_minor: int, film_title:
 func _render_my_entries(award_event_id: int, count: int) -> void:
 	if count <= 0:
 		return
-	_detail.add_child(CareerTheme.heading("Your entries", 16, CareerTheme.ICE_PASS))
+	_detail.add_child(CareerTheme.heading("Your entries", 16))
 	var t = PagedTable.new()
 	t.custom_minimum_size = Vector2(0, 120)
 	t.money_lookup = hq._money_lookup
 	_detail.add_child(t)
 	t.configure(client, {"kind": "award_entries", "entity_id": award_event_id}, [
-		{"key": "title", "title": "Film", "width": 200},
+		{"key": "title", "title": "Film", "width": 210, "art": "poster"},
 		{"key": "fee_minor", "title": "Fee", "fmt": "money", "width": 100},
 		{"key": "campaign_minor", "title": "Campaign", "fmt": "money", "width": 110},
 	], "entered", false, 20)
