@@ -539,13 +539,13 @@ func _page_home(page: VBoxContainer) -> void:
 		var h: Dictionary = rep_hist[0]
 		match String(h.get("reason", "")):
 			"award_win":
-				rep_note = "%+.1f for winning %s (%s)" % [float(h.get("change", 0)) / 100.0, h.get("award_category", ""), h.get("title", "")]
+				rep_note = "%+.1f for winning %s (%s)" % [CareerTheme.rounded(float(h.get("change", 0)) / 100.0, 1), h.get("award_category", ""), h.get("title", "")]
 			"award_nomination":
-				rep_note = "%+.1f for a %s nomination (%s)" % [float(h.get("change", 0)) / 100.0, h.get("award_category", ""), h.get("title", "")]
+				rep_note = "%+.1f for a %s nomination (%s)" % [CareerTheme.rounded(float(h.get("change", 0)) / 100.0, 1), h.get("award_category", ""), h.get("title", "")]
 			_:
-				rep_note = "%+.1f after %s (%s)" % [float(h.get("change", 0)) / 100.0, h.get("title", ""), String(h.get("verdict", "")).capitalize()]
+				rep_note = "%+.1f after %s (%s)" % [CareerTheme.rounded(float(h.get("change", 0)) / 100.0, 1), h.get("title", ""), String(h.get("verdict", "")).capitalize()]
 	var rep := float(sm.get("reputation", 0)) / 100.0
-	grid.add_child(CareerTheme.stat("Reputation, of 100", "%.1f" % rep, rep_note, 22, rep / 100.0))
+	grid.add_child(CareerTheme.stat("Reputation, of 100", "%.1f" % CareerTheme.rounded(rep, 1), rep_note, 22, rep / 100.0))
 	var cash := float(sm.get("cash_minor", 0))
 	grid.add_child(CareerTheme.stat("Free to spend", String(sm.get("available_text", "")), "After money reserved for budgets", 22,
 		float(sm.get("available_minor", 0)) / cash if cash > 0.0 else 0.0))

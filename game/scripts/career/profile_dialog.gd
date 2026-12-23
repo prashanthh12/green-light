@@ -263,10 +263,10 @@ func _render_person(person_id: int) -> void:
 	var pop_note := "In your home market"
 	for row in pops:
 		if int(row.get("market_id", 0)) == home_id and int(row.get("change", 0)) != 0:
-			pop_note = "%+.1f on %s" % [float(row.get("change", 0)) / 100.0, String(row.get("changed_at_date", ""))]
+			pop_note = "%+.1f on %s" % [CareerTheme.rounded(float(row.get("change", 0)) / 100.0, 1), String(row.get("changed_at_date", ""))]
 	var grid := _cards(4)
 	var pop := float(p.get("popularity", 0) if p.get("popularity") != null else 0) / 100.0
-	grid.add_child(CareerTheme.stat("Popularity, of 100", "%.1f" % pop, pop_note, 18, pop / 100.0))
+	grid.add_child(CareerTheme.stat("Popularity, of 100", "%.1f" % CareerTheme.rounded(pop, 1), pop_note, 18, pop / 100.0))
 	var films := int(p.get("released_films", 0))
 	_card(grid, "Released films", str(films), "%d credit(s) in all" % int(p.get("credits", 0)))
 	_card(grid, "Audience scores", "%d avg" % int(p.get("avg_score", 0)) if films > 0 else "-",

@@ -1,14 +1,15 @@
 extends Node
 
-# Headless career integration smoke (GD-T2-001 .. GD-T2-012, GD-T3-001 ..
+# Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-013): drives the real
+# GD-T6-015): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # Exit code = number of failed checks.
 
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
+const PagedTable = preload("res://components/paged_table.gd")
 const SMOKE_DIR := "user://careers_smoke"
 const EXPORT_PATH := "user://careers_smoke_exports/smoke.glcareer"
 const HIDDEN := ["craft", "potential", "professionalism", "ambition", "reliability", "screen_presence", "quality", "share_ppm"]
@@ -210,11 +211,20 @@ func _run_all() -> void:
 		app.wants_benchmark(PackedStringArray(["--auto-bench"])) and app.wants_benchmark(PackedStringArray(["--stability-mins=5"]))
 		and not app.wants_benchmark(PackedStringArray(["--career-smoke"])))
 
-	if _shots_dir != "":
-		app.show_main_menu()
-		await _shot("03_main_menu_continue")
-		app.show_load()
-		await _shot("04_load_career")
+	app.show_main_menu()
+	await _shot("03_main_menu_continue")
+	app.show_load()
+	await _frames(3)
+	await _shot("04_load_career")
+	# The save was written moments ago, so the time shown must be close to this device's own clock.
+	var played := ""
+	for l in app.find_children("*", "Label", true, false):
+		if l.text.find("Last played ") >= 0:
+			played = l.text.get_slice("Last played ", 1).trim_suffix(".")
+	var clock := Time.get_datetime_string_from_system(false, true)
+	_check("GD-T2-013", "Load Career shows when a career was last played on this device's clock",
+		played != "" and absi(Time.get_unix_time_from_datetime_string(clock) - Time.get_unix_time_from_datetime_string(played)) < 900,
+		"shown='%s' clock='%s'" % [played, clock])
 
 	await _run_t3(uuid)
 	await _run_t4(uuid)
@@ -596,6 +606,30 @@ func _dialog_fits(d: Window) -> bool:
 	return d.visible and d.position.x >= 0 and d.position.y >= 0 and d.position.x + d.size.x <= view.x + 0.5 and d.position.y + d.size.y <= view.y + 0.5
 
 
+# Figures, dates and codes that their column cuts short in any table under a node. "VRD" cut to "VR" reads as another market.
+func _cut_values(under: Node) -> Array:
+	var cut: Array = []
+	for table in under.find_children("*", "VBoxContainer", true, false):
+		if not table is PagedTable or table._tree.get_root() == null:
+			continue
+		var tree: Tree = table._tree
+		var room := tree.get_theme_constant("inner_item_margin_left") + tree.get_theme_constant("inner_item_margin_right") + tree.get_theme_constant("h_separation")
+		for item in tree.get_root().get_children():
+			for i in table.columns.size():
+				var c: Dictionary = table.columns[i]
+				if String(c.get("fmt", "text")) == "text" and not String(c.get("key", "")).ends_with("code"):
+					continue
+				var font: Font = item.get_custom_font(i) if item.get_custom_font(i) != null else tree.get_theme_font("font")
+				var needs := font.get_string_size(item.get_text(i), HORIZONTAL_ALIGNMENT_LEFT, -1, tree.get_theme_font_size("font_size")).x + room
+				needs += tree.get_theme_constant("item_margin") if i == 0 else 0
+				if tree.get_column_width(i) < needs - 1.0:
+					cut.append("%s '%s' has %d of %d" % [c.get("title", ""), item.get_text(i), tree.get_column_width(i), ceili(needs)])
+					break
+			if cut.size() >= 6:
+				return cut
+	return cut
+
+
 # Opens every Productions dialog for the first time, as the player would, and names those that do not fit.
 func _tight_dialogs(hq, project: int) -> Array:
 	var tight: Array = []
@@ -635,6 +669,21 @@ func _premium_masters(hq, project: int) -> void:
 	var before := int(client.summary().get("cash_minor", 0))
 	prod._detail.get_parent().scroll_vertical = 380
 	await _shot("44_premium_formats")
+	# An exact half rounds up on every platform: 68.5% must not read 69% here and 68% there.
+	var texts: PackedStringArray = []
+	for l in prod._detail.find_children("*", "Label", true, false):
+		texts.append(l.text)
+	var shown_all := "\n".join(texts)
+	var halves := 0
+	var missing: PackedStringArray = []
+	for f in client.native.get_format_options(project).get("formats", []):
+		if int(f.get("home_screens", 0)) > 0:
+			var above := int(f.get("home_price_bp", 10000)) - 10000
+			halves += 1 if above % 100 == 50 else 0
+			var label := "tickets +%d%%" % int((above + 50) / 100)
+			if shown_all.find(label) < 0:
+				missing.append("%s: %s" % [f.get("name", ""), label])
+	_check("GD-T6-014", "ticket premiums round the same way on every platform", missing.is_empty() and halves > 0, "halves=%d missing=%s" % [halves, ", ".join(missing)])
 	prod.open_format_order(_project_row(project), first, false)
 	await _frames(3)
 	await _shot("45_format_order")
@@ -744,6 +793,7 @@ func _premium_box_office(hq, run_id: int) -> void:
 		if bo._run_detail.get_child(i) is TabContainer:
 			bo._run_detail.get_child(i).current_tab = 1
 	await _shot("47_run_formats")
+	var cut := _cut_values(hq)
 	_check("GD-T6-011", "premium and standard receipts add up to the film's box office; no hidden figures",
 		sums_ok and premium > 0 and split_text.begins_with("Audience by format: Standard 2D") and versions == 3 and leak == "" and errors.is_empty(),
 		"sums=%s premium=%d split='%s' versions=%d leak=%s errors=%s" % [sums_ok, premium, split_text, versions, leak, ", ".join(errors)])
@@ -761,6 +811,7 @@ func _premium_box_office(hq, run_id: int) -> void:
 	var fits: bool = hq.layout_fits()
 	var need: Vector2 = hq.layout_need()
 	await _shot("49_premium_formats_large_interface")
+	cut += _cut_values(hq)
 	hq.show_page_named("Productions")
 	await _frames(4)
 	var prod_fits: bool = hq.layout_fits()
@@ -769,6 +820,7 @@ func _premium_box_office(hq, run_id: int) -> void:
 	_check("GD-T6-012", "the Premium Formats tab lists six networks and the films in them; it and Productions fit at 130%",
 		networks == 6 and in_premium > 0 and fits and prod_fits and hq.EVENT_LABELS.has("format.mastering_due") and hq.ROLE_LABELS.has("technology"),
 		"networks=%d films=%d fits=%s need=%s productions=%s" % [networks, in_premium, fits, str(need), prod_fits])
+	_check("GD-T6-015", "Box Office tables never cut a figure, date or market code, at 100% and 130%", cut.is_empty(), str(cut))
 
 
 # T5: the loop closes. The run ends, the result goes on the public record,
@@ -926,6 +978,8 @@ func _run_t5(uuid: String) -> void:
 		await _frames(2)
 		if not hq.layout_fits():
 			tight.append("%s needs %s" % [page_name, str(hq.layout_need())])
+		for v in _cut_values(hq):
+			tight.append("%s cuts %s" % [page_name, v])
 	hq.show_page_named("Productions")
 	await _frames(3)
 	await _shot("56_productions_large_interface")
@@ -935,7 +989,7 @@ func _run_t5(uuid: String) -> void:
 	var scale_ok := is_equal_approx(tree.root.content_scale_factor, 1.3) and scaled_size.y < base_size.y - 100.0 and tight.is_empty()
 	UiSettings.apply_scale(tree, 1.0)
 	await _frames(2)
-	_check("GD-T5-008", "the interface size setting scales every screen; navigation and Home scroll to fit",
+	_check("GD-T5-008", "the interface size setting scales every screen; navigation and Home scroll to fit; no figure is cut",
 		scale_ok and is_equal_approx(tree.root.content_scale_factor, 1.0) and UiSettings.size_index(1.15) == 2 and UiSettings.size_index(5.0) == 3,
 		"base=%s scaled=%s tight=%s" % [str(base_size), str(scaled_size), str(tight)])
 	app.show_main_menu()

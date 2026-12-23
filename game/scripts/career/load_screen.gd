@@ -62,7 +62,9 @@ func _populate() -> void:
 		row.add_child(info)
 		if bool(c.get("readable", false)):
 			info.add_child(CareerTheme.heading(String(c.get("studio_name", "")), 19))
-			var played := Time.get_datetime_string_from_unix_time(int(c.get("modified_unix", 0)), true)
+			# File times are UTC; the player reads this device's clock.
+			var local := int(c.get("modified_unix", 0)) + int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+			var played := Time.get_datetime_string_from_unix_time(local, true)
 			info.add_child(CareerTheme.muted("Founded by %s. In-game date %s, %s world. Last played %s." % [
 				c.get("founder_name", ""), c.get("current_date", ""), c.get("world_preset", ""), played], 13))
 		else:

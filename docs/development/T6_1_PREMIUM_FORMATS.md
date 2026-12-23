@@ -84,9 +84,29 @@ Both were in committed code and had passed the earlier smoke checks.
 
 Windowed screenshots were reviewed: Productions, the order dialog, approved masters, Plan Release, the run's Formats tab, and the Premium Formats tab at both sizes.
 
-### Not verified: Android
+### Android (Pixel 7, Android 17, ARM64, 2026-12-23)
 
-T6.1 has **not** been run on Android; testing was limited to Windows on the owner's instruction (2026-12-22). The Android library and test programs compile. Still to do on the Pixel 7: the five suites, the new goldens and the smoke APK.
+Run on the merged `main` (`4e065a8`), which also holds the screen redesign and the save-date fix.
+
+| Suite | Result | Notes |
+|---|---|---|
+| PF | **12/12** | Every figure matches Windows: PF-006 shares, both PF-007 films, and the PF-012 counts (59 licences, 7 native shoots, 9 sent back, 17%). |
+| CR | **28/28** | Goldens `8587834b1a2167be` / `ed70aa5f45388c1a`, identical to Windows. CR-028 came with the save-date fix. |
+| RL / AW / ST | **17/17, 10/10, 17/17** | Same figures as Windows. |
+| T1 foundation suites | **187/187** | Nine suites. |
+| Smoke APK (`com.greenlight.game.t2smoke`) | **48/48** | Two launches, 37.9 s and 37.8 s, with screenshots at 2400 × 1080. No crash. Windows on the same code: 48/48. |
+
+The timing benchmarks completed, and a live save backup was verified from Windows to Android and back.
+
+**Display slips found in the screenshots and fixed the same day.** The stored values were always correct.
+
+| Slip | Where | Cause and fix |
+|---|---|---|
+| Market code reads "VR" instead of "VRD". On Windows, "Full" also loses its % sign. | Tables under a film's run in Box Office, on both platforms | The redesigned text no longer fitted its columns. Tables now widen a column to show its figures, dates and codes whole; only names are cut. This also fixed Calendar times and the gross columns in Box Office and Film Library. |
+| Giant Screen tickets read "+68%" on the phone and "+69%" on Windows. | Productions, Premium formats | The value is 68.5%, and the two platforms round an exact half differently. Rounded labels now go through `CareerTheme.rounded`. |
+| "Last played" is 5½ hours early in India. | Load Career, on both platforms | The time was shown in UTC. It now uses the device's clock. |
+
+New checks cover each one: GD-T2-013 (last played), GD-T6-014 (rounding) and GD-T6-015 (cut figures in Box Office). GD-T5-008 now also looks for cut figures on every page at 130%. The smoke passes **51/51** on Windows (headless and windowed) and on the Pixel 7 (37.3 s).
 
 ## 4. Open decisions (owner approval needed)
 
@@ -103,5 +123,5 @@ Premium masters for library films belong to T6.5.
 ```
 cd engine/tests/formats && python -m SCons -Q -j8 && cd ../../..
 builds/tests/greenlight_formats_tests.exe                 # "" PF-007 runs one test
-<godot console> --headless --path game -- --career-smoke  # 48 checks; add --career-shots=<dir> windowed
+<godot console> --headless --path game -- --career-smoke  # 51 checks; add --career-shots=<dir> windowed
 ```

@@ -11,6 +11,8 @@ extends VBoxContainer
 #   bar: true draws the figure's size behind it, as a share of the page's
 #        largest (ratings: of 100); the figure itself stays readable
 #   tones: value -> colour for a status column
+# Figures, dates and codes widen their column when they need to; only names and
+# other text are cut to the column's width.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const Icons = preload("res://components/icons.gd")
@@ -102,8 +104,6 @@ func configure(p_client, p_request: Dictionary, p_columns: Array, default_sort: 
 	for i in columns.size():
 		var c: Dictionary = columns[i]
 		_tree.set_column_expand(i, bool(c.get("expand", true)))
-		# A date is never worth cutting short.
-		_tree.set_column_custom_minimum_width(i, maxi(int(c.get("width", 80)), 114 if String(c.get("fmt", "")) == "date" else 0))
 		_tree.set_column_clip_content(i, true)
 		_tree.set_column_title_alignment(i, HORIZONTAL_ALIGNMENT_RIGHT if _right(c) else HORIZONTAL_ALIGNMENT_LEFT)
 	_offset = 0
@@ -165,6 +165,7 @@ func refresh() -> void:
 			var tones: Dictionary = columns[i].get("tones", {})
 			if tones.has(str(row.get(columns[i].get("key", "")))):
 				item.set_custom_color(i, tones[str(row.get(columns[i]["key"]))])
+	_fit_columns()
 	_empty.visible = _total == 0 and not _error.visible
 	var first := 0 if _total == 0 else _offset + 1
 	var last := mini(_total, _offset + page_size)
@@ -176,6 +177,35 @@ func refresh() -> void:
 	_prev.disabled = _offset <= 0
 	_next.disabled = _offset + page_size >= _total
 	page_loaded.emit(_total)
+
+
+# A cut figure or code reads as a different one, so these are always shown whole.
+static func _whole(c: Dictionary) -> bool:
+	return String(c.get("fmt", "text")) != "text" or String(c.get("key", "")).ends_with("code")
+
+
+# The Tree can fit a column to its content, but leaves out the gap between
+# columns, which still cuts the last letter; so the values are measured here.
+func _fit_columns() -> void:
+	var root := _tree.get_root()
+	var gap := _tree.get_theme_constant("inner_item_margin_left") + _tree.get_theme_constant("inner_item_margin_right") + _tree.get_theme_constant("h_separation")
+	var font_size := _tree.get_theme_font_size("font_size")
+	for i in columns.size():
+		var width := float(columns[i].get("width", 80))
+		if root != null and _whole(columns[i]):
+			var room := gap + (_tree.get_theme_constant("item_margin") if i == 0 else 0)
+			for item in root.get_children():
+				var font := item.get_custom_font(i)
+				if font == null:
+					font = _tree.get_theme_font("font")
+				width = maxf(width, font.get_string_size(item.get_text(i), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + room)
+		_tree.set_column_custom_minimum_width(i, ceili(width))
+
+
+func _notification(what: int) -> void:
+	# A table filled before it is on screen was measured without the career font.
+	if what == NOTIFICATION_THEME_CHANGED and _tree != null:
+		_fit_columns()
 
 
 static func _right(c: Dictionary) -> bool:
@@ -307,7 +337,7 @@ func _format(row: Dictionary, c: Dictionary) -> String:
 		"pct_bp":
 			return "%.2f%%" % (float(v) / 100.0)
 		"rating":
-			return "%.1f" % (float(v) / 100.0)
+			return "%.1f" % CareerTheme.rounded(float(v) / 100.0, 1)
 		"bool":
 			return "Yes" if int(v) != 0 else ""
 		_:

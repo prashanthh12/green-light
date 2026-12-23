@@ -326,7 +326,7 @@ func _render_run() -> void:
 		line.text = "%s: %s admissions, gross %s" % [m.get("market_name", ""), PagedTable._group(int(m.get("admissions_total", 0))),
 			_money(int(m.get("gross_total_minor", 0)), String(m.get("currency_code", "")))]
 		var more := CareerTheme.muted("%s on %d screens via %s. %s%s.%s" % [RUN_LABELS.get(String(m.get("status", "")), ""), int(m.get("screens", 0)),
-			m.get("distributor_name", ""), "Awareness not measured" if m.get("awareness") == null else "%.1f%% of people know it" % (float(m.get("awareness")) / 100.0),
+			m.get("distributor_name", ""), "Awareness not measured" if m.get("awareness") == null else "%.1f%% of people know it" % CareerTheme.rounded(float(m.get("awareness")) / 100.0, 1),
 			"" if m.get("audience_score") == null else ", audience score %d" % int(m.get("audience_score")), terms], 13)
 		var pair := VBoxContainer.new()
 		pair.add_theme_constant_override("separation", 1)
@@ -418,7 +418,7 @@ func _format_shares() -> Array:
 func _format_split() -> String:
 	var parts: PackedStringArray = []
 	for s in _format_shares():
-		parts.append("%s %.0f%%" % [s[0], 100.0 * float(s[1])])
+		parts.append("%s %.0f%%" % [s[0], CareerTheme.rounded(100.0 * float(s[1]))])
 	return "" if parts.is_empty() else "Audience by format: %s." % ", ".join(parts)
 
 
@@ -435,7 +435,7 @@ func _render_format_shares() -> void:
 	for s in shares:
 		_cell(grid, String(s[0]), CareerTheme.TEXT_PRIMARY)
 		grid.add_child(_meter(float(s[1]), CareerTheme.ICE_PASS))
-		_cell(grid, "%.0f%%" % (100.0 * float(s[1])), CareerTheme.TEXT_PRIMARY, true)
+		_cell(grid, "%.0f%%" % CareerTheme.rounded(100.0 * float(s[1])), CareerTheme.TEXT_PRIMARY, true)
 
 
 func _cell(grid: GridContainer, text: String, color: Color, right: bool = false) -> void:
@@ -491,7 +491,7 @@ func _render_cinebook(status: String) -> void:
 		var tone := CareerTheme.AMBER_WARN if full >= 0.95 else CareerTheme.ICE_PASS
 		_cell(days, "%s %s" % [String(r.get("played_at_date", "")), r.get("market_code", "")], CareerTheme.TEXT_PRIMARY)
 		days.add_child(_meter(full, tone))
-		_cell(days, "%.0f%% full" % (full * 100.0), tone if full >= 0.95 else CareerTheme.TEXT_PRIMARY, true)
+		_cell(days, "%.0f%% full" % CareerTheme.rounded(full * 100.0), tone if full >= 0.95 else CareerTheme.TEXT_PRIMARY, true)
 		_cell(days, "%s of %s seats" % [PagedTable._group(int(r.get("sold", 0))), PagedTable._group(int(r.get("capacity", 0)))], CareerTheme.TEXT_MUTED, true)
 		_cell(days, _money(int(r.get("gross_minor", 0)), String(r.get("currency_code", ""))), CareerTheme.TEXT_PRIMARY, true)
 
