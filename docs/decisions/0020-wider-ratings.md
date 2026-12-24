@@ -86,7 +86,7 @@ Three normal worlds, 36 months, no player, 301 films with ratings (before the ch
 - **RR-007** compares a print with the one the film had, instead of a fixed age. **RR-008** compared products of two amounts that no longer fit into 64 bits; it compares ratios now.
 - **FR-007** keeps the star free after their current job, because rivals booked them one film after another. **AR-003** keeps old films out of cinemas in its older save.
 
-**Pixel 7 (2026-12-24):** game test 85/85 with this build. The ten native suites still have to finish there. The build before it, with the economy of ADR 0019, passed everything.
+**Pixel 7 (2026-12-24):** all ten native suites 164/164 and the game test 85/85, with the same goldens as on Windows. A year with rival studios takes 8.4 seconds.
 
 ## Open items (owner decisions)
 
