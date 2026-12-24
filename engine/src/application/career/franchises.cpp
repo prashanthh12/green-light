@@ -502,19 +502,16 @@ namespace greenlight::application::career
         struct Sides
         {
             studio_detail::CompanyInfo owner, asker;
-            std::int64_t owner_ticket = 1, asker_ticket = 1; // a cinema ticket at home: converts between the two currencies
+            ExchangeQuote to_asker, to_owner;
         };
 
         bool load_sides(SqliteConnection& conn, std::int64_t owner_id, std::int64_t asker_id, Sides& s, std::string* e)
         {
             if (!studio_detail::load_company(conn, owner_id, s.owner, e) || !studio_detail::load_company(conn, asker_id, s.asker, e)) return false;
-            if (!tickets_worth(conn, owner_id, 1, s.owner_ticket, e) || !tickets_worth(conn, asker_id, 1, s.asker_ticket, e)) return false;
-            s.owner_ticket = std::max<std::int64_t>(1, s.owner_ticket);
-            s.asker_ticket = std::max<std::int64_t>(1, s.asker_ticket);
-            return true;
+            return exchange_quote(conn, s.owner.currency, s.asker.currency, s.to_asker, e) && exchange_quote(conn, s.asker.currency, s.owner.currency, s.to_owner, e);
         }
 
-        std::int64_t for_asker(const Sides& s, std::int64_t fee) { return std::max<std::int64_t>(1, scaled(fee, s.asker_ticket, s.owner_ticket)); }
+        std::int64_t for_asker(const Sides& s, std::int64_t fee) { return std::max<std::int64_t>(1, s.to_asker(fee)); }
 
         /** A fair fee in the owner's currency for a studio of this reputation. */
         bool fair_fee(SqliteConnection& conn, const Franchise& partner, std::int64_t reputation, std::int64_t& out, std::string* e)
@@ -526,7 +523,9 @@ namespace greenlight::application::career
                 q.i(partner.id);
                 if (!q.one(admissions, e)) return false;
             }
-            return tickets_worth(conn, partner.owner_id, scaled(crossover_value(admissions, partner.standing), crossover_trust_bp(reputation), 10'000), out, e);
+            std::int64_t scale = 1;
+            if (!money_scale(conn, scale, e)) return false;
+            return tickets_worth(conn, partner.owner_id, scaled(crossover_value(admissions, partner.standing, scale), crossover_trust_bp(reputation), 10'000), out, e);
         }
 
         bool active_permit(SqliteConnection& conn, std::int64_t film_id, std::int64_t now, std::int64_t& out, std::string* e)
@@ -736,10 +735,10 @@ namespace greenlight::application::career
 
     std::int64_t teaser_buzz(std::int64_t score, bool cameo) noexcept { return clampv((score - 4'500) / 8 + (cameo ? kCameoBuzz : 0), 0, kMaxBuzz); }
 
-    std::int64_t crossover_value(std::int64_t admissions, const std::optional<std::int64_t>& standing) noexcept
+    std::int64_t crossover_value(std::int64_t admissions, const std::optional<std::int64_t>& standing, std::int64_t money_scale) noexcept
     {
         const std::int64_t liked = 4'000 + standing.value_or(kNeutralStanding) * 12 / 10; // 40% to 160%
-        return std::min(kCrossoverBaseTickets + scaled(scaled(admissions, kCrossoverAdmissionsBp, 10'000), liked, 10'000), kCrossoverMaxTickets);
+        return std::min(kCrossoverBaseTickets * money_scale + scaled(scaled(admissions, kCrossoverAdmissionsBp, 10'000), liked, 10'000), kCrossoverMaxTickets * money_scale);
     }
 
     // =====================================================================
@@ -1785,7 +1784,7 @@ namespace greenlight::application::career
         a.movie_id = hit.first;
         a.title = series_name(ctx.rng(), hit.second);
         if (!free_name(conn, a.title, e)) return false;
-        a.hero = make_person_name(ctx.rng(), static_cast<std::uint32_t>((c.home_market_id - 1) % static_cast<std::int64_t>(kNameStyleCount)));
+        a.hero = make_person_name(ctx.rng(), name_style_of_market(c.home_market_id));
         const OpResult r = apply_studio_action(ctx, company_id, StudioAction::CreateFranchise, a);
         if (!r.ok) return r.code == "failed" ? fail(e, r.message) : true;
         Series fresh;
@@ -1842,7 +1841,7 @@ namespace greenlight::application::career
             }
             std::int64_t cash = 0;
             if (!pc::available_cash(conn, me, s.asker.currency, cash, e)) return false;
-            const std::int64_t purse = scaled(std::max<std::int64_t>(0, cash) * 40 / 100, s.owner_ticket, s.asker_ticket);
+            const std::int64_t purse = s.to_owner(std::max<std::int64_t>(0, cash) * 40 / 100);
             const std::int64_t most = std::min(scaled(fair, talk->mood * 12 / 10, 10'000), purse);
             if (o.fee <= most) return npc_does(ctx, me, StudioAction::AcceptCrossover, a, *talk, e);
             a.amount_minor = round_price(most, unit);
@@ -1996,7 +1995,7 @@ namespace greenlight::application::career
             const Old& first = run.front();
             std::string name = series_name(rng, first.title);
             if (!free_name(conn, name, &e)) return abort(e);
-            const std::string hero = make_person_name(rng, static_cast<std::uint32_t>((first.market - 1) % static_cast<std::int64_t>(kNameStyleCount)));
+            const std::string hero = make_person_name(rng, name_style_of_market(first.market));
             Sql ins(conn, "INSERT INTO franchise(name,theme,owner_id,origin,created_at,standing,rule_version_id) VALUES(?,'',?,'generated_history',?,NULL,?);");
             ins.t(name).i(first.studio).i(first.released).i(kRuleFranchise);
             if (!ins.exec(&e)) return abort(e);

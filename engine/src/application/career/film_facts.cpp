@@ -1,6 +1,7 @@
 #include "film_facts.h"
 
 #include "streaming_rights.h"
+#include "studio_operations.h"
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/math/wide_arithmetic.h"
@@ -112,8 +113,32 @@ namespace greenlight::application::career::rights_detail
             "SELECT m.id,m.name,m.language_code,l.name,s.population FROM market m JOIN language l ON l.code=m.language_code "
             "JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id) "
             "ORDER BY m.id;");
-        while (q.next()) out[q.col_i(0)] = MarketFacts{q.col_t(1), q.col_t(2), q.col_t(3), q.col_i(4)};
-        return q.ok() ? true : q.fail_into(e);
+        while (q.next()) out[q.col_i(0)] = MarketFacts{q.col_t(1), q.col_t(2), q.col_t(3), q.col_i(4), MarketMoney{}};
+        if (!q.ok()) return q.fail_into(e);
+        MoneyByMarket money;
+        if (!load_market_money(conn, money, e)) return false;
+        std::int64_t scale = 1;
+        if (!money_scale(conn, scale, e)) return false;
+        for (auto& [id, facts] : out)
+        {
+            facts.money = money[id];
+            facts.money_scale = scale;
+        }
+        return true;
+    }
+
+    std::int64_t money_scale_of(const std::map<std::int64_t, MarketFacts>& markets) { return markets.empty() ? 1 : markets.begin()->second.money_scale; }
+
+    std::int64_t counted_in(const std::map<std::int64_t, MarketFacts>& markets, std::int64_t tickets, std::int64_t market, std::int64_t base)
+    {
+        const auto a = markets.find(market), b = markets.find(base);
+        return a == markets.end() || b == markets.end() ? 0 : tickets_counted_in(tickets, a->second.money, b->second.money);
+    }
+
+    std::int64_t paid_in(const std::map<std::int64_t, MarketFacts>& markets, std::int64_t tickets, std::int64_t market, std::int64_t paid)
+    {
+        const auto a = markets.find(market), b = markets.find(paid);
+        return a == markets.end() || b == markets.end() ? 0 : tickets_paid_in(tickets, a->second.money, b->second.money);
     }
 
     bool load_film(SqliteConnection& conn, std::int64_t movie_id, std::int64_t now, std::optional<Film>& out, std::string* e)
@@ -122,8 +147,8 @@ namespace greenlight::application::career::rights_detail
         Film f;
         {
             Sql q(conn,
-                "SELECT mv.id,mv.project_id,p.lead_company_id,mv.title,mv.genre_code,mv.language_code,l.name,p.stage,mv.created_at "
-                "FROM movie mv JOIN project p ON p.id=mv.project_id JOIN language l ON l.code=mv.language_code WHERE mv.id=?;");
+                "SELECT mv.id,mv.project_id,p.lead_company_id,mv.title,mv.genre_code,mv.language_code,l.name,p.stage,mv.created_at,co.home_market_id "
+                "FROM movie mv JOIN project p ON p.id=mv.project_id JOIN company co ON co.id=p.lead_company_id JOIN language l ON l.code=mv.language_code WHERE mv.id=?;");
             q.i(movie_id);
             if (!q.next()) return q.ok() ? true : q.fail_into(e);
             f.movie_id = q.col_i(0);
@@ -135,6 +160,7 @@ namespace greenlight::application::career::rights_detail
             f.language_name = q.col_t(6);
             f.stage = q.col_t(7);
             f.created_at = q.col_i(8);
+            f.owner_market = q.col_i(9);
         }
         auto public_from = [&](std::int64_t at)
         {
@@ -222,11 +248,11 @@ namespace greenlight::application::career::rights_detail
         return true;
     }
 
-    std::int64_t known_from_admissions(std::int64_t admissions, std::int64_t population)
+    std::int64_t known_from_admissions(std::int64_t admissions, std::int64_t population, std::int64_t money_scale)
     {
-        // Even a hit sells tickets to well under 1% of a market, so what counts is people per million.
+        // What counts is people per million. Before ADR 0019 even a hit sold tickets to well under 1% of a market.
         const std::int64_t seen_ppm = scaled(admissions, 1'000'000, std::max<std::int64_t>(1, population));
-        return kUnknownFilmBp + 8'000 * seen_ppm / (seen_ppm + 3'000);
+        return kUnknownFilmBp + 8'000 * seen_ppm / (seen_ppm + (money_scale > 1 ? kHalfKnownPpm : 3'000));
     }
 
     std::int64_t known_in(const Film& f, const std::map<std::int64_t, MarketFacts>& markets, std::int64_t market_id)
@@ -236,7 +262,7 @@ namespace greenlight::application::career::rights_detail
         {
             const auto it = markets.find(m);
             if (admissions <= 0 || it == markets.end()) continue;
-            const std::int64_t k = known_from_admissions(admissions, it->second.population);
+            const std::int64_t k = known_from_admissions(admissions, it->second.population, it->second.money_scale);
             if (m == market_id) here = std::max(here, k);
             best = std::max(best, k);
         }

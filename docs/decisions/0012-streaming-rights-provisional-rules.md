@@ -4,6 +4,7 @@
 - **Date:** 2026-12-23
 - **Rule version:** `t6-streaming-1` (id 21), in `engine/src/application/career/streaming_rights.h`. Migration `009_streaming_rights.sql`.
 - **Names:** all platform and executive names are fictional. No trademark check has been done.
+- **Amounts in new careers since ADR 0019 (2026-12-24):** what a view and a subscription are worth, the smallest deal and the platforms' money for films are 15 times as large.
 
 ## Context
 

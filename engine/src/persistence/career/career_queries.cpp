@@ -1,5 +1,6 @@
 #include "career_queries.h"
 
+#include "../../application/career/world_data_pack.h"
 #include "../../core/calendar/civil_calendar.h"
 #include "../sqlite/sqlite_statement.h"
 
@@ -35,7 +36,9 @@ namespace greenlight::persistence::career
                    " IN(k.owner_id,k.asker_id) AND e.payload_json='{\"revision\":'||(SELECT max(o.revision) FROM crossover_offer o WHERE o.talk_id=k.id)||'}') END)"
                    // Old films: only the player's own editions and the proposals made to the player.
                    " AND (e.kind NOT LIKE 'legacy.%' OR CASE e.kind WHEN 'legacy.edition_due' THEN EXISTS(SELECT 1 FROM edition_job j WHERE j.id=e.subject_id AND j.company_id=" + player +
-                   ") WHEN 'legacy.proposal_lapse' THEN EXISTS(SELECT 1 FROM rerelease_proposal p WHERE p.id=e.subject_id AND p.status='open' AND p.owner_id=" + player + ") ELSE 0 END)";
+                   ") WHEN 'legacy.proposal_lapse' THEN EXISTS(SELECT 1 FROM rerelease_proposal p WHERE p.id=e.subject_id AND p.status='open' AND p.owner_id=" + player + ") ELSE 0 END)"
+                   // Every studio invites the public to its showcases; the daily news desk is nothing to wait for.
+                   " AND (e.kind NOT LIKE 'media.%' OR (e.kind='media.showcase' AND EXISTS(SELECT 1 FROM showcase s WHERE s.id=e.subject_id AND s.status='planned')))";
         }
 
         bool fail(std::string* error_message, std::string msg)
@@ -118,6 +121,35 @@ namespace greenlight::persistence::career
                    " ORDER BY mv.created_at DESC,mv.id DESC LIMIT 1)";
         }
 
+        /**
+         * What one unit of a currency costs in another, as people quote it: "$1 = \xE2\x82\xB992.85", starting from the one that is worth more.
+         * `rate` is the units of the home currency for one of the foreign currency; the text is NULL within one currency.
+         */
+        std::string rate_text(const std::string& rate, const std::string& foreign, const std::string& home)
+        {
+            auto line = [](const std::string& r, const std::string& one, const std::string& many)
+            {
+                return "printf('%s1 = %s%,.*f'," + one + ".symbol," + many + ".symbol,CASE WHEN " + r + ">=2 THEN 2 ELSE 4 END," + r + ")";
+            };
+            return "CASE WHEN " + foreign + ".code=" + home + ".code THEN NULL WHEN " + rate + ">=1 THEN " + line(rate, foreign, home) + " ELSE " + line("(1.0/" + rate + ")", home, foreign) + " END";
+        }
+
+        /** Minor units in one unit of a currency, as a real number. */
+        std::string units_of(const std::string& currency)
+        {
+            return "(CASE " + currency + ".minor_scale WHEN 0 THEN 1.0 WHEN 1 THEN 10.0 WHEN 2 THEN 100.0 WHEN 3 THEN 1000.0 WHEN 4 THEN 10000.0 WHEN 5 THEN 100000.0 ELSE 1000000.0 END)";
+        }
+
+        /** What a dollar buys in a market at a time; careers without rates compare the price of a ticket instead (as load_market_money does). */
+        std::string per_dollar(const std::string& market, const std::string& currency, const std::string& until)
+        {
+            return "COALESCE((SELECT x.per_dollar_micro*1.0 FROM exchange_rate x WHERE x.currency_code=" + currency + ".code AND x.at_minute<=" + until + " ORDER BY x.at_minute DESC LIMIT 1),"
+                   "(SELECT y.avg_ticket_price_minor*1000000/" + units_of(currency) + " FROM market_snapshot y WHERE y.market_id=" + market + " AND y.at_minute<=" + until +
+                   " ORDER BY y.at_minute DESC LIMIT 1))";
+        }
+
+        const char* const kHomeMoney = "JOIN company hco ON hco.id=(SELECT player_company_id FROM career WHERE id=1) JOIN currency hc ON hc.code=hco.operating_currency ";
+
         bool player_home_market(SqliteConnection& conn, std::int64_t& out)
         {
             return conn.query_int64(
@@ -129,17 +161,25 @@ namespace greenlight::persistence::career
             const std::string player = "(SELECT player_company_id FROM career WHERE id=1)";
             if (r.kind == "markets")
             {
+                // Where a country lies never changes, so it is not stored; the invented ones of older careers have no continent.
+                std::string continent = "CASE m.code";
+                for (const application::career::MarketTemplate& t : application::career::curated_market_templates())
+                {
+                    continent += std::string(" WHEN '") + t.code + "' THEN '" + t.continent + "'";
+                }
+                continent += " END";
                 q.select =
-                    "m.id,m.code,m.name,m.currency_code,c.symbol AS currency_symbol,c.minor_scale,l.name AS language,"
+                    "m.id,m.code,m.name," + continent + " AS continent,m.currency_code,c.symbol AS currency_symbol,c.name AS currency_name,c.minor_scale,l.name AS language,"
                     "s.population,s.avg_ticket_price_minor,s.demand_index,s.inflation_bp,s.admissions_per_capita_milli,"
-                    "s.at_minute AS snapshot_at,"
+                    "s.at_minute AS snapshot_at," + rate_text("(" + per_dollar("hco.home_market_id", "hc", "s.at_minute") + "/" + per_dollar("m.id", "c", "s.at_minute") + ")", "c", "hc") +
+                    " AS exchange_rate,"
                     "(SELECT count(*) FROM company co WHERE co.home_market_id=m.id) AS companies,"
                     "(SELECT count(*) FROM person p WHERE p.home_market_id=m.id) AS people";
                 q.from =
                     "market m JOIN currency c ON c.code=m.currency_code JOIN language l ON l.code=m.language_code "
-                    "JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(at_minute) FROM market_snapshot x WHERE x.market_id=m.id)";
+                    "JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(at_minute) FROM market_snapshot x WHERE x.market_id=m.id) " + std::string(kHomeMoney);
                 add_text_filter(q, "m.name", r.text);
-                q.sorts = {{"id", "m.id"}, {"name", "m.name COLLATE NOCASE"}, {"population", "s.population"},
+                q.sorts = {{"id", "m.id"}, {"name", "m.name COLLATE NOCASE"}, {"continent", continent}, {"population", "s.population"},
                            {"ticket_price", "s.avg_ticket_price_minor"}, {"demand", "s.demand_index"}};
                 q.default_sort = "id";
                 q.tiebreak = "m.id";
@@ -252,7 +292,8 @@ namespace greenlight::persistence::career
             }
             if (r.kind == "events")
             {
-                q.select = "e.id,e.due_minute,e.kind,e.priority,e.sequence";
+                q.select = "e.id,e.due_minute,e.kind,e.priority,e.sequence,CASE WHEN e.kind='media.showcase' THEN (SELECT co.name||': '||s.name FROM showcase s JOIN company co ON co.id=s.company_id "
+                           "WHERE s.id=e.subject_id) END AS detail";
                 q.from = "scheduled_event e";
                 q.where.push_back("e.state='pending'");
                 q.where.push_back(visible_event(player));
@@ -264,8 +305,9 @@ namespace greenlight::persistence::career
             if (r.kind == "market_history")
             {
                 if (r.entity_id <= 0) return fail(error_message, "market_history requires entity_id (market).");
-                q.select = "s.at_minute AS snapshot_at,s.population,s.avg_ticket_price_minor,s.demand_index,s.inflation_bp,s.admissions_per_capita_milli";
-                q.from = "market_snapshot s";
+                q.select = "s.at_minute AS snapshot_at,s.population,s.avg_ticket_price_minor,s.demand_index,s.inflation_bp,s.admissions_per_capita_milli," +
+                           rate_text("(" + per_dollar("hco.home_market_id", "hc", "s.at_minute") + "/" + per_dollar("s.market_id", "c", "s.at_minute") + ")", "c", "hc") + " AS exchange_rate";
+                q.from = "market_snapshot s JOIN market m ON m.id=s.market_id JOIN currency c ON c.code=m.currency_code " + std::string(kHomeMoney);
                 add_int_filter(q, "s.market_id=?", r.entity_id);
                 q.sorts = {{"at", "s.at_minute"}};
                 q.default_sort = "at";
@@ -652,8 +694,10 @@ namespace greenlight::persistence::career
                     "s.id,s.contract_id,k.run_id,mv.title,k.market_id,mk.code AS market_code,d.name AS distributor_name,s.period_from,"
                     "s.period_to AS period_until,s.currency_code,s.admissions,s.gross_minor,s.tax_minor,s.net_minor,s.exhibitor_minor,s.distributor_minor,"
                     "s.producer_minor,s.producer_currency,s.fx_numerator,s.fx_denominator,s.producer_home_minor,s.settled_at,t.revision AS terms_revision,"
-                    "t.policy_code,t.test_only,t.exhibitor_bp,t.distributor_bp";
-                q.from = "settlement s JOIN distribution_contract k ON k.id=s.contract_id JOIN release_run r ON r.id=k.run_id JOIN movie mv ON mv.id=r.movie_id "
+                    "t.policy_code,t.test_only,t.exhibitor_bp,t.distributor_bp," + rate_text("(s.fx_numerator*1.0/s.fx_denominator*" + units_of("fc") + "/" + units_of("pc") + ")", "fc", "pc") +
+                    " AS exchange_rate";
+                q.from = "settlement s JOIN currency fc ON fc.code=s.currency_code JOIN currency pc ON pc.code=s.producer_currency "
+                         "JOIN distribution_contract k ON k.id=s.contract_id JOIN release_run r ON r.id=k.run_id JOIN movie mv ON mv.id=r.movie_id "
                          "JOIN market mk ON mk.id=k.market_id JOIN company d ON d.id=k.distributor_id JOIN distribution_terms t ON t.id=s.terms_id";
                 q.where.push_back("k.producer_id=" + player);
                 if (r.entity_id > 0) add_int_filter(q, "k.run_id=?", r.entity_id);
@@ -995,6 +1039,148 @@ namespace greenlight::persistence::career
                 q.default_sort = "started";
                 q.default_ascending = false;
                 q.tiebreak = "t.id DESC";
+                return true;
+            }
+            // ---------------------------------------------------------------- T6.6 news, rumours, talk and showcases
+            // All of it is public, except the line-up of another studio's coming showcase. Whether a rumour came from somebody who
+            // knows (rumour.basis) and how strict an outlet is (press_outlet.strictness) never leave the engine.
+            if (r.kind == "news")
+            {
+                q.select = "n.id,n.published_at,n.topic,n.reliability,n.headline,n.body,n.weight,n.company_id AS studio_id,co.name AS studio_name,(n.company_id=" + player + ") AS is_mine,"
+                           "n.project_id,COALESCE(n.movie_id,(SELECT mv.id FROM movie mv WHERE mv.project_id=n.project_id)) AS movie_id,n.person_id,n.source_kind,n.source_id,n.rumour_id,"
+                           "u.status AS rumour_status,u.denied_at,CASE n.source_kind WHEN 'showcase' THEN n.source_id WHEN 'showcase_item' THEN (SELECT i.showcase_id FROM showcase_item i WHERE i.id=n.source_id) END AS showcase_id";
+                q.from = "news_item n LEFT JOIN company co ON co.id=n.company_id LEFT JOIN rumour u ON u.id=n.rumour_id";
+                if (r.role == "front") q.where.push_back("(n.weight>=35 OR n.company_id=" + player + ")");
+                else if (r.role == "mine") q.where.push_back("n.company_id=" + player);
+                else if (r.role == "official" || r.role == "reported" || r.role == "rumour") add_text_param_filter(q, "n.reliability=?", r.role);
+                else if (r.role == "movie") add_int_filter(q, "n.project_id=(SELECT mv.project_id FROM movie mv WHERE mv.id=?)", r.entity_id);
+                else if (r.role == "project") add_int_filter(q, "n.project_id=?", r.entity_id);
+                else if (r.role == "company") add_int_filter(q, "n.company_id=?", r.entity_id);
+                else if (!r.role.empty()) add_text_param_filter(q, "n.topic=?", r.role);
+                add_text_filter(q, "n.headline", r.text);
+                q.sorts = {{"published", "n.published_at"}};
+                q.default_sort = "published";
+                q.default_ascending = false;
+                q.tiebreak = "n.weight DESC,n.id";
+                return true;
+            }
+            if (r.kind == "rumours")
+            {
+                q.select = "u.id,u.claim,upper(substr(u.text,1,1))||substr(u.text,2) AS text,u.company_id AS studio_id,co.name AS studio_name,(u.company_id=" + player + ") AS is_mine,u.movie_id,u.person_id,u.started_at,u.status,u.denied_at,u.closed_at,"
+                           "(u.company_id=" + player + " AND u.status='open' AND u.denied_at IS NULL) AS can_deny";
+                q.from = "rumour u JOIN company co ON co.id=u.company_id";
+                if (r.entity_id > 0) add_int_filter(q, "u.id=?", r.entity_id);
+                if (r.role == "open") q.where.push_back("u.status='open'");
+                else if (r.role == "settled") q.where.push_back("u.status<>'open'");
+                else if (r.role == "mine") q.where.push_back("u.company_id=" + player);
+                add_text_filter(q, "u.text", r.text);
+                q.sorts = {{"started", "u.started_at"}};
+                q.default_sort = "started";
+                q.default_ascending = false;
+                q.tiebreak = "u.id DESC";
+                return true;
+            }
+            if (r.kind == "talk")
+            {
+                std::int64_t market = r.market_id;
+                if (market <= 0 && !player_home_market(conn, market)) return fail(error_message, conn.last_error());
+                const std::string m = std::to_string(market);
+                const std::string before = "(SELECT b.%s FROM social_summary b WHERE b.market_id=t.market_id AND b.week_start=t.week_start-10080 AND b.project_id=t.project_id)";
+                const auto last_week = [&](const std::string& what) { std::string x = before; return x.replace(x.find("%s"), 2, what); };
+                q.select = "t.project_id,mv.id AS movie_id,COALESCE(mv.title,p.working_title) AS title,g.name AS genre_name,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,t.phase,t.mentions,"
+                           "t.sentiment/100 AS mood," + last_week("mentions") + " AS mentions_before," + last_week("sentiment") + "/100 AS mood_before,t.week_start AS week_from,t.week_start+8640 AS week_until,"
+                           "(SELECT CAST(avg(v.score) AS INTEGER) FROM press_review v WHERE v.movie_id=mv.id) AS critics";
+                q.from = "social_summary t JOIN project p ON p.id=t.project_id JOIN company co ON co.id=p.lead_company_id JOIN genre g ON g.code=p.genre_code LEFT JOIN movie mv ON mv.project_id=p.id";
+                add_int_filter(q, "t.market_id=?", market);
+                q.where.push_back("t.week_start=(SELECT max(x.week_start) FROM social_summary x WHERE x.market_id=" + m + ")");
+                if (r.role == "mine") q.where.push_back("co.id=" + player);
+                else if (!r.role.empty()) add_text_param_filter(q, "t.phase=?", r.role);
+                add_text_filter(q, "COALESCE(mv.title,p.working_title)", r.text);
+                q.sorts = {{"mentions", "t.mentions"}, {"mood", "t.sentiment"}, {"title", "title COLLATE NOCASE"}};
+                q.default_sort = "mentions";
+                q.default_ascending = false;
+                q.tiebreak = "t.project_id";
+                return true;
+            }
+            if (r.kind == "talk_history")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "talk_history requires entity_id (project).");
+                std::int64_t market = r.market_id;
+                if (market <= 0 && !player_home_market(conn, market)) return fail(error_message, conn.last_error());
+                q.select = "t.week_start AS week_from,t.phase,t.mentions,t.sentiment/100 AS mood";
+                q.from = "social_summary t";
+                add_int_filter(q, "t.project_id=?", r.entity_id);
+                add_int_filter(q, "t.market_id=?", market);
+                q.sorts = {{"week", "t.week_start"}};
+                q.default_sort = "week";
+                q.tiebreak = "t.project_id";
+                return true;
+            }
+            if (r.kind == "movie_reviews")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "movie_reviews requires entity_id (movie).");
+                q.select = "v.id,o.name AS outlet_name,COALESCE(m.name,'Everywhere') AS market_name,v.score,v.line,v.published_at";
+                q.from = "press_review v JOIN press_outlet o ON o.id=v.outlet_id LEFT JOIN market m ON m.id=o.market_id";
+                add_int_filter(q, "v.movie_id=?", r.entity_id);
+                q.sorts = {{"score", "v.score"}, {"outlet", "o.id"}};
+                q.default_sort = "outlet";
+                q.tiebreak = "v.id";
+                return true;
+            }
+            if (r.kind == "records")
+            {
+                q.select = "x.id,x.kind AS record_kind,x.market_id,m.name AS market_name,x.movie_id,mv.title,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,x.admissions,x.gross_minor,"
+                           "x.currency_code,x.set_at,b.admissions AS admissions_before,(SELECT t.title FROM movie t WHERE t.id=b.movie_id) AS title_before";
+                q.from = "industry_record x JOIN market m ON m.id=x.market_id LEFT JOIN movie mv ON mv.id=x.movie_id LEFT JOIN project p ON p.id=mv.project_id LEFT JOIN company co ON co.id=p.lead_company_id "
+                         "LEFT JOIN industry_record b ON b.id=x.previous_id";
+                if (r.market_id > 0) add_int_filter(q, "x.market_id=?", r.market_id);
+                if (r.role != "history") q.where.push_back("NOT EXISTS(SELECT 1 FROM industry_record n WHERE n.previous_id=x.id)");
+                q.sorts = {{"market", "x.market_id"}, {"set", "x.set_at"}, {"admissions", "x.admissions"}};
+                q.default_sort = r.role == "history" ? "set" : "market";
+                q.default_ascending = r.role != "history";
+                q.tiebreak = "CASE x.kind WHEN 'first_run' THEN 0 WHEN 'opening_weekend' THEN 1 WHEN 'opening_day' THEN 2 ELSE 3 END,x.id";
+                return true;
+            }
+            if (r.kind == "milestones")
+            {
+                q.select = "x.id,x.kind AS milestone_kind,x.value,x.reached_at,x.movie_id,mv.title,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,x.person_id,pe.name AS person_name";
+                q.from = "milestone x JOIN movie mv ON mv.id=x.movie_id JOIN project p ON p.id=mv.project_id JOIN company co ON co.id=p.lead_company_id LEFT JOIN person pe ON pe.id=x.person_id";
+                if (r.role == "mine") q.where.push_back("co.id=" + player);
+                q.sorts = {{"reached", "x.reached_at"}};
+                q.default_sort = "reached";
+                q.default_ascending = false;
+                q.tiebreak = "x.id DESC";
+                return true;
+            }
+            if (r.kind == "showcases")
+            {
+                const std::string mine = "(s.company_id=" + player + ")";
+                q.select = "s.id,s.name,s.company_id AS studio_id,co.name AS studio_name," + mine + " AS is_mine,s.scale,s.booked_at,s.held_at,s.status,s.viewers,s.reception/100 AS reception,"
+                           "CASE WHEN " + mine + " THEN s.cost_minor END AS cost_minor,s.currency_code,CASE WHEN s.status='held' OR " + mine + " THEN (SELECT count(*) FROM showcase_item i WHERE i.showcase_id=s.id AND "
+                           "(s.status='planned' OR i.outcome='shown')) END AS films";
+                q.from = "showcase s JOIN company co ON co.id=s.company_id";
+                if (r.entity_id > 0) add_int_filter(q, "s.id=?", r.entity_id);
+                if (r.role == "mine") q.where.push_back(mine);
+                else if (!r.role.empty()) add_text_param_filter(q, "s.status=?", r.role);
+                q.sorts = {{"held", "s.held_at"}, {"viewers", "s.viewers"}};
+                q.default_sort = "held";
+                q.default_ascending = false;
+                q.tiebreak = "s.id DESC";
+                return true;
+            }
+            if (r.kind == "showcase_items")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "showcase_items requires entity_id (showcase).");
+                q.select = "i.id,i.position,i.kind AS item_kind,i.title,i.project_id,(SELECT mv.id FROM movie mv WHERE mv.project_id=i.project_id) AS movie_id,g.name AS genre_name,i.outcome,i.reaction/100 AS reaction,i.note,"
+                           "f.awareness_gain,f.anticipation_gain,(SELECT count(*) FROM showcase_effect o WHERE o.item_id=i.id) AS markets";
+                q.from = "showcase_item i JOIN showcase s ON s.id=i.showcase_id JOIN company co ON co.id=s.company_id LEFT JOIN project p ON p.id=i.project_id LEFT JOIN franchise_film x ON x.id=i.film_id "
+                         "LEFT JOIN genre g ON g.code=COALESCE(p.genre_code,x.genre_code) LEFT JOIN showcase_effect f ON f.item_id=i.id AND f.market_id=co.home_market_id";
+                add_int_filter(q, "i.showcase_id=?", r.entity_id);
+                q.where.push_back("(s.status='held' OR s.company_id=" + player + ")");
+                q.where.push_back("(i.outcome<>'dropped' OR s.company_id=" + player + ")");
+                q.sorts = {{"position", "i.position"}};
+                q.default_sort = "position";
+                q.tiebreak = "i.id";
                 return true;
             }
             // ---------------------------------------------------------------- T6.2 streaming licences
@@ -1640,7 +1826,8 @@ namespace greenlight::persistence::career
                     "hr.origin,mk.code AS market_code,mk.name AS market_name,hr.released_at,hr.gross_minor,hr.currency_code,"
                     "hr.admissions,hr.audience_score,f.markets AS result_markets,f.total_admissions,f.completed_at," +
                     latest_run + " AS run_id,(SELECT r3.status FROM release_run r3 WHERE r3.id=" + latest_run + ") AS run_status,"
-                    "(SELECT r3.release_at FROM release_run r3 WHERE r3.id=" + latest_run + ") AS release_at";
+                    "(SELECT r3.release_at FROM release_run r3 WHERE r3.id=" + latest_run + ") AS release_at,"
+                    "(SELECT CAST(avg(v.score) AS INTEGER) FROM press_review v WHERE v.movie_id=mv.id) AS critics,(SELECT count(*) FROM press_review v WHERE v.movie_id=mv.id) AS reviews";
                 q.from =
                     "movie mv JOIN project pr ON pr.id=mv.project_id JOIN company co ON co.id=pr.lead_company_id "
                     "JOIN genre g ON g.code=mv.genre_code JOIN language l ON l.code=mv.language_code "

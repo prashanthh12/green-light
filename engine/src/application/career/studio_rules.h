@@ -20,6 +20,7 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kRuleQuality = 11;
     inline constexpr std::int64_t kRuleMarketing = 12;
     inline constexpr std::int64_t kRuleFinance = 13;
+    inline constexpr std::int64_t kRuleRatings = 27; // how far kRuleQuality's scores are spread out
 
     inline constexpr const char* kStudioAiVersion = "t3-ai-1";
     inline constexpr const char* kDevelopmentVersion = "t3-dev-1";
@@ -28,6 +29,7 @@ namespace greenlight::application::career
     inline constexpr const char* kQualityVersion = "t3-quality-1";
     inline constexpr const char* kMarketingVersion = "t3-mkt-1";
     inline constexpr const char* kFinanceVersion = "t3-fin-1";
+    inline constexpr const char* kRatingsVersion = "t6-ratings-1";
 
     // ------------------------------------------------------------ event kinds
     inline constexpr const char* kEventIndustryReview = "industry.monthly_review";
@@ -52,10 +54,11 @@ namespace greenlight::application::career
         Low = 1,
         Mid = 2,
         High = 3,
-        Tentpole = 4
+        Tentpole = 4,
+        Mega = 5 // ADR 0019: the films that can win most of an audience, or lose a fortune
     };
 
-    inline constexpr BudgetTier kAllTiers[] = {BudgetTier::Micro, BudgetTier::Low, BudgetTier::Mid, BudgetTier::High, BudgetTier::Tentpole};
+    inline constexpr BudgetTier kAllTiers[] = {BudgetTier::Micro, BudgetTier::Low, BudgetTier::Mid, BudgetTier::High, BudgetTier::Tentpole, BudgetTier::Mega};
 
     inline const char* budget_tier_name(BudgetTier t) noexcept
     {
@@ -65,6 +68,7 @@ namespace greenlight::application::career
         case BudgetTier::Low: return "low";
         case BudgetTier::High: return "high";
         case BudgetTier::Tentpole: return "tentpole";
+        case BudgetTier::Mega: return "mega";
         case BudgetTier::Mid:
         default: return "mid";
         }
@@ -91,12 +95,51 @@ namespace greenlight::application::career
         case BudgetTier::Low: return 60'000;
         case BudgetTier::High: return 400'000;
         case BudgetTier::Tentpole: return 900'000;
+        case BudgetTier::Mega: return 1'600'000;
         case BudgetTier::Mid:
         default: return 150'000;
         }
     }
 
     inline constexpr std::int64_t tier_index(BudgetTier t) noexcept { return static_cast<std::int64_t>(t); }
+
+    // ------------------------------------------------------------ the size of money (ADR 0019)
+    // Prices in these rules are counted in tickets. In a new career every one of them is this many times
+    // larger, which makes a mid budget about 28 million dollars or 40 crore rupees. Older careers keep 1.
+    inline constexpr const char* kEconomyVersion = "t6-economy-1";
+    inline constexpr std::int64_t kMoneyScale = 15;
+    inline constexpr std::int64_t kOldMoneyScale = 1;
+    inline constexpr bool realistic(std::int64_t money_scale) noexcept { return money_scale > kOldMoneyScale; }
+    // What people ask rises with the cube of their fame: base + most * (popularity/100%)^3, in tickets. Nothing here is multiplied again.
+    inline constexpr std::int64_t kLeadPayBase = 20'000, kLeadPayMost = 2'200'000;
+    inline constexpr std::int64_t kDirectorPayBase = 25'000, kDirectorPayMost = 1'400'000;
+    inline constexpr std::int64_t kWriterPayBase = 8'000, kWriterPayMost = 400'000;
+    inline constexpr std::int64_t kSupportingPayPct = 20;
+    // Rival studios.
+    inline constexpr std::int64_t kNpcStarPayPct = 25, kNpcOtherPayPct = 8; // of the production budget, at most, for one person
+    inline constexpr std::int64_t kNpcCampaignPct = 30;                     // of the production budget, at home
+    inline constexpr std::int64_t kNpcBudgetMarketBp = 250;                 // no budget above this share of a year's tickets at home, except in the largest countries
+
+    /** How much of an event a film of this budget can be (t6-demand-2): what people have to see together, not only one more film. */
+    inline constexpr std::int64_t event_scale_bp(BudgetTier t) noexcept
+    {
+        return t == BudgetTier::Mega ? 10'000 : (t == BudgetTier::Tentpole ? 1'500 : 0);
+    }
+
+    /** What the size of a film adds to its pull: small films open in fewer cinemas, large ones promise something to see (t6-demand-2). */
+    inline constexpr std::int64_t reach_bp(BudgetTier t) noexcept
+    {
+        switch (t)
+        {
+        case BudgetTier::Micro: return 3'500;
+        case BudgetTier::Low: return 5'500;
+        case BudgetTier::Mid: return 7'500;
+        case BudgetTier::High: return 10'000;
+        case BudgetTier::Tentpole: return 13'000;
+        case BudgetTier::Mega: return 16'000;
+        }
+        return 10'000;
+    }
 
     // Production budget split (percent of the production budget, excluding talent).
     inline constexpr std::int64_t kSplitPreproductionPct = 15;
@@ -238,6 +281,43 @@ namespace greenlight::application::career
                                r.technical * kWeightTechnicalPct) / 100 + in.noise - kIncidentQualityPenalty * in.incidents,
                               0, 10000);
         return r;
+    }
+
+    // ------------------------------------------------------------ ratings (t6-ratings-1, ADR 0020)
+    // Four parts made by many people average out, so nearly every film lands between 30 and 70. Ratings use the whole
+    // scale instead: 2.2 times as far from the middle, and slower near the ends, so that nothing but a perfect film gets 100.
+    inline constexpr std::int64_t kRatingMiddle = 5'000;
+    inline constexpr std::int64_t kRatingSpreadPct = 220;
+    inline constexpr std::int64_t kRatingSteepUntil = 2'000; // distance from the middle; the rest of the scale takes what is left
+
+    inline constexpr std::int64_t wide_rating(std::int64_t raw) noexcept
+    {
+        const std::int64_t from = clamp_i64(raw, 0, 10'000) - kRatingMiddle;
+        const std::int64_t d = from < 0 ? -from : from;
+        const std::int64_t steep = kRatingSteepUntil * kRatingSpreadPct / 100;
+        const std::int64_t w = d <= kRatingSteepUntil ? d * kRatingSpreadPct / 100
+                                                      : steep + (d - kRatingSteepUntil) * (kRatingMiddle - steep) / (kRatingMiddle - kRatingSteepUntil);
+        return kRatingMiddle + (from < 0 ? -w : w);
+    }
+
+    /** The film and each of its parts are put on the wide scale by themselves: a weak film can still look expensive. */
+    inline void widen(QualityResult& q) noexcept
+    {
+        for (std::int64_t* score : {&q.overall, &q.screenplay, &q.direction, &q.acting, &q.technical}) *score = wide_rating(*score);
+    }
+
+    /** A film that beats its hopes is liked even more than it is good, but near the top there is little room left for that. */
+    inline constexpr std::int64_t kDelightRoomPct = 40;
+    inline constexpr std::int64_t delight(std::int64_t quality, std::int64_t more_than_hoped, bool wide) noexcept
+    {
+        const std::int64_t plain = more_than_hoped * 20 / 100, room = (10'000 - quality) * kDelightRoomPct / 100;
+        return wide && plain > room ? room : plain;
+    }
+
+    /** What an audience score does to a name. The wider scale must not make studios and stars rise and fall faster. */
+    inline constexpr std::int64_t reputation_points(std::int64_t audience_score, bool wide) noexcept
+    {
+        return wide ? (audience_score - 50) * 100 / kRatingSpreadPct : audience_score - 50;
     }
 }
 

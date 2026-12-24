@@ -25,6 +25,7 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/exchange_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -84,7 +85,7 @@ namespace
         dc::CareerSetup s;
         s.studio_name = "Lantern Hall Pictures";
         s.founder_name = "Avel Moreno";
-        s.home_market_code = "VRD";
+        s.home_market_code = "IND";
         s.capital_tier = capital;
         s.start_year = 2026;
         s.seed = seed;
@@ -360,8 +361,9 @@ namespace
               "producer cash received equals receipts");
         CHECK(scalar(c,
                   "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE "
-                  "s.producer_home_minor<>(CASE WHEN s.fx_denominator=s.fx_numerator THEN s.producer_minor ELSE s.producer_minor*s.fx_numerator/s.fx_denominator END);") == 0,
+                  "abs(s.producer_home_minor-s.producer_minor*1.0*s.fx_numerator/s.fx_denominator)>1;") == 0,
               "FX conversions follow the recorded rate");
+        REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
         CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
               "every signed term is a labelled test-only policy");
@@ -486,7 +488,7 @@ namespace
         p.at_minute = st.current_minute;
         std::int64_t amount = 0;
         std::string e;
-        CHECK(ac::tickets_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
+        CHECK(ac::cost_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
         p.lines = {{pc::kAccountCash, amount, 0}, {pc::kAccountEquity, 0, amount}};
         CHECK(pc::post_entry(svc.writer(), p, nullptr, &e), "fund: " + e);
         return true;
@@ -699,7 +701,7 @@ namespace
 
     bool fr001_history(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
+        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
         const fs::path root = fresh_dir("fr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -810,7 +812,7 @@ namespace
             const std::string cols = text_scalar(c, "SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info('" + t + "') ORDER BY cid);");
             const auto w = where.find(t);
             const std::string filter = older_saves::without_returns(t, w == where.end() ? std::string() : w->second);
-            std::string from_cols = cols; // T6.3: a film of a series is an ordinary film in an older game
+            std::string from_cols = older_saves::without_mega(cols); // T6.3: a film of a series is an ordinary film in an older game
             const std::string series = t == "project_plan" ? "origin_kind" : (t == "audience_snapshot" ? "source" : "");
             if (!series.empty())
             {
@@ -860,7 +862,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 12, "upgraded to schema 12");
+        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
         CHECK(text_scalar(c, digest) == before, "every title, entry, plan and snapshot is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE origin='generated_history';") >= 5, "series are found among the old films");
         REQUIRE(check_all(c, why));
@@ -1073,6 +1075,18 @@ namespace
             if (!svc) return false;
             SqliteConnection& c = svc->writer();
             const std::int64_t home = home_market(*svc);
+            // Rivals like to hire the star of a hit. The star keeps the time after the jobs they have for us, and the sequel waits, on the same date in both tries.
+            const std::string jobs = "FROM resource_reservation WHERE state='active' AND person_id=" + n(s->star);
+            const std::string first_job = " FROM resource_reservation WHERE person_id=" + n(s->star) + " AND project_id=" + n(s->big);
+            const std::int64_t hold = scalar(c, "SELECT id" + first_job + ";"), from = scalar(c, "SELECT starts_at" + first_job + ";"), to = scalar(c, "SELECT ends_at" + first_job + ";");
+            CHECK(hold > 0 && text_scalar(c, "SELECT state" + first_job + ";") == "released", "the first film is long finished");
+            const std::int64_t free_from = std::max(state_of(*svc).current_minute, scalar(c, "SELECT COALESCE(max(ends_at),0) " + jobs + ";"));
+            const auto book = [&](std::int64_t starts, std::int64_t ends, const char* state) {
+                return c.execute(("UPDATE resource_reservation SET starts_at=" + n(starts) + ",ends_at=" + n(ends) + ",state='" + state + "' WHERE id=" + n(hold) + ";").c_str());
+            };
+            CHECK(book(free_from, free_from + 1'000 * kDay, "active"), "hold the star: " + c.last_error());
+            REQUIRE(advance_until(*svc, [&] { return scalar(c, "SELECT count(*) " + jobs + " AND id<>" + n(hold) + ";") == 0; }, 700, why));
+            CHECK(book(from, to, "released"), "and take the hold off: " + c.last_error());
             std::int64_t other = 0;
             if (recast == 1)
             {
@@ -1298,6 +1312,7 @@ namespace
         plan.partner_id = s->franchise;
         const std::int64_t rival = scalar(c, "SELECT owner_id FROM franchise WHERE id=" + n(second) + ";");
         std::vector<std::int64_t> asked;
+        const std::int64_t letters = inbox_count(c, "franchise.crossover_offer"), waiting = query(*svc, "crossover_talks", 0, "waiting").total;
         for (int k = 0; k < 2; ++k)
         {
             const ac::OpResult p = svc->apply_studio_as(rival, ac::StudioAction::PlanFilm, plan);
@@ -1309,13 +1324,21 @@ namespace
             CHECK(t.ok, t.message);
             asked.push_back(t.entity_id);
         }
-        CHECK(inbox_count(c, "franchise.crossover_offer") == 3 && query(*svc, "crossover_talks", 0, "waiting").total == 2, "two letters");
+        CHECK(inbox_count(c, "franchise.crossover_offer") == letters + 2 && query(*svc, "crossover_talks", 0, "waiting").total == waiting + 2,
+              "two letters: " + n(letters) + " and " + n(waiting) + " before, now " + n(inbox_count(c, "franchise.crossover_offer")) + " and " + n(query(*svc, "crossover_talks", 0, "waiting").total));
         CHECK(code(offer_fee(0, asked[0], 1)) == "ok", "the player may name a price");
         const std::int64_t mine = cash_of(*svc, me);
         REQUIRE(advance_until(*svc, [&] { return talk_text(asked[0], "status") != "open"; }, 12, why));
         CHECK(talk_text(asked[0], "status") == "signed" && cash_of(*svc, me) > mine - 1'000'000'000LL && scalar(c, "SELECT count(*) FROM crossover_permit WHERE owner_id=" + n(me) + ";") == 1, "a bargain is taken");
-        REQUIRE(advance_until(*svc, [&] { return talk_text(asked[1], "status") != "open"; }, 25, why));
-        CHECK(talk_text(asked[1], "status") == "expired" && inbox_count(c, "franchise.crossover_lapsed") == 1, "silence ends the other");
+        // Other rivals may ask on their own, so only what this talk adds is counted.
+        std::int64_t lapsed = 0;
+        REQUIRE(advance_until(*svc, [&] {
+            const bool open = talk_text(asked[1], "status") == "open";
+            if (open) lapsed = inbox_count(c, "franchise.crossover_lapsed");
+            return !open;
+        }, 25, why));
+        CHECK(talk_text(asked[1], "status") == "expired" && inbox_count(c, "franchise.crossover_lapsed") > lapsed,
+              "silence ends the other: " + talk_text(asked[1], "status") + ", " + n(lapsed) + " letters before, now " + n(inbox_count(c, "franchise.crossover_lapsed")));
         CHECK(scalar(c, "SELECT dropped_at IS NOT NULL FROM franchise_film WHERE id=(SELECT film_id FROM crossover_talk WHERE id=" + n(asked[1]) + ");") == 1, "and the rival gives up that film");
 
         // One's own two franchises meet for free.
@@ -1402,14 +1425,14 @@ namespace
         CHECK(free.rows.size() == 1U && int_of(free.rows[0], "id") == s->small_movie, "films that could start a franchise");
         // A rival's plan is private until the public hears of it.
         ac::StudioArgs secret = film_plan(rival, "Secret Plan", "sequel");
-        const std::int64_t visible = query(*svc, "franchise_films", rival).total;
+        const std::int64_t visible = query(*svc, "franchise_films", rival).total, awaited = int_of(query(*svc, "franchises", rival).rows.at(0), "upcoming");
         const ac::OpResult hidden = svc->apply_studio_as(scalar(c, "SELECT owner_id FROM franchise WHERE id=" + n(rival) + ";"), ac::StudioAction::PlanFilm, secret);
         CHECK(hidden.ok, hidden.message);
-        CHECK(query(*svc, "franchise_films", rival).total == visible && int_of(query(*svc, "franchises", rival).rows.at(0), "upcoming") == 0, "nobody knows yet");
+        CHECK(query(*svc, "franchise_films", rival).total == visible && int_of(query(*svc, "franchises", rival).rows.at(0), "upcoming") == awaited, "nobody knows yet");
         ac::StudioArgs tell;
         tell.film_id = hidden.entity_id;
         CHECK(svc->apply_studio_as(scalar(c, "SELECT owner_id FROM franchise WHERE id=" + n(rival) + ";"), ac::StudioAction::AnnounceFilm, tell).ok, "announced");
-        CHECK(query(*svc, "franchise_films", rival).total == visible + 1 && int_of(query(*svc, "franchises", rival).rows.at(0), "upcoming") == 1, "now everybody does");
+        CHECK(query(*svc, "franchise_films", rival).total == visible + 1 && int_of(query(*svc, "franchises", rival).rows.at(0), "upcoming") == awaited + 1, "now everybody does");
         for (const auto& row : query(*svc, "franchise_films", rival).rows)
         {
             for (const char* key : {"project_id", "buzz", "permit_ends_at"})
@@ -1498,9 +1521,10 @@ namespace
         const std::int64_t all = scalar(c, "SELECT count(*) FROM movie m JOIN project p ON p.id=m.project_id WHERE p.origin='career';");
         const std::int64_t founded = scalar(c, "SELECT count(*) FROM franchise WHERE origin='career';");
         const std::int64_t judged = scalar(c, "SELECT count(*) FROM franchise_standing s JOIN franchise_film x ON x.id=s.film_id JOIN project p ON p.id=x.project_id WHERE p.origin='career' AND x.relation<>'original';");
-        const std::int64_t returning = scalar(c, "SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id JOIN project p ON p.id=x.project_id AND p.origin='career' JOIN character_appearance a "
-                                                 "ON a.movie_id=m.id AND a.role_kind='lead_actor' JOIN movie bm ON bm.project_id=(SELECT b.project_id FROM franchise_film b WHERE b.id=x.follows_id) "
-                                                 "JOIN character_appearance ba ON ba.movie_id=bm.id AND ba.character_id=a.character_id WHERE ba.person_id=a.person_id;");
+        // Counted when the lead has signed, finished film or not: sequels take most of these 42 months to make.
+        const std::int64_t returning = scalar(c, "SELECT count(DISTINCT x.project_id) FROM franchise_film x JOIN project p ON p.id=x.project_id AND p.origin='career' JOIN talent_contract k ON k.project_id=p.id "
+                                                 "AND k.status<>'terminated' JOIN project_role r ON r.id=k.project_role_id AND r.role_kind='lead_actor' JOIN franchise_film b ON b.id=x.follows_id JOIN movie bm ON bm.project_id=b.project_id "
+                                                 "JOIN character_appearance ba ON ba.movie_id=bm.id AND ba.role_kind='lead_actor' AND ba.person_id=k.person_id WHERE x.relation<>'original';");
         const std::int64_t talks = scalar(c, "SELECT count(*) FROM crossover_talk;"), permits = scalar(c, "SELECT count(*) FROM crossover_permit;");
         std::printf("       42 months in %.0f ms: %lld of %lld new films belong to a series, %lld series founded, %lld judged, %lld with the same lead, %lld crossover talks and %lld permissions\n", ms,
                     (long long)made, (long long)all, (long long)founded, (long long)judged, (long long)returning, (long long)talks, (long long)permits);

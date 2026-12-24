@@ -2,7 +2,7 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-041): drives the real
+# GD-T6-049): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
@@ -13,6 +13,8 @@ const PagedTable = preload("res://components/paged_table.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 const SMOKE_DIR := "user://careers_smoke"
 const EXPORT_PATH := "user://careers_smoke_exports/smoke.glcareer"
+const CORE_ROLES := {"director": "director", "writer": "writer", "lead_actor": "actor"}
+const NEWS_PRIVATE := ["basis", "strictness", "template_key", "focus"]
 const HIDDEN := ["craft", "potential", "professionalism", "ambition", "reliability", "screen_presence", "quality", "share_ppm"]
 
 var app = null
@@ -110,11 +112,19 @@ func _run_all() -> void:
 	var native = client.native
 	var choices: Array = native.get_home_market_choices(2026)
 	var presets_ok := choices.size() == 5
+	var places: PackedStringArray = []
 	for c in choices:
-		presets_ok = presets_ok and (c.get("capital_presets", []) as Array).size() == 3 and String(c.get("currency_code", "")).begins_with("Q")
-	var bad: Dictionary = native.validate_setup({"studio_name": "", "founder_name": "X", "home_market_code": "VRD"})
-	_check("GD-T2-002", "home markets, presets and setup validation exposed",
-		presets_ok and not bool(bad.get("ok", true)), "choices=%d" % choices.size())
+		presets_ok = presets_ok and (c.get("capital_presets", []) as Array).size() == 3
+		places.append("%s, %s: %s %s" % [c.get("name", ""), c.get("continent", ""), c.get("currency_code", ""), native.format_money(500, 2, String(c.get("currency_symbol", "")))])
+	presets_ok = presets_ok and places == PackedStringArray(["India, Asia: INR ₹5.00", "United States, North America: USD $5.00", "Japan, Asia: JPY ¥5.00",
+		"Germany, Europe: EUR €5.00", "Brazil, South America: BRL R$5.00"])
+	var rates: PackedStringArray = []
+	for c in choices:
+		rates.append("%.2f" % (float(c.get("per_dollar_micro", 0)) / 1000000.0))
+	presets_ok = presets_ok and rates == PackedStringArray(["92.85", "1.00", "161.76", "0.94", "5.65"])
+	var bad: Dictionary = native.validate_setup({"studio_name": "", "founder_name": "X", "home_market_code": "IND"})
+	_check("GD-T2-002", "real home countries with their continent, currency and exchange rate, presets and setup validation exposed",
+		presets_ok and not bool(bad.get("ok", true)), "choices=%s rates=%s" % ["; ".join(places), ", ".join(rates)])
 
 	app.show_main_menu()
 	await _shot("01_main_menu")
@@ -124,7 +134,7 @@ func _run_all() -> void:
 	app.current_screen()._studio.text_changed.emit("Lantern Hall Pictures")
 	await _shot("02b_new_career_named")
 
-	var setup := {"studio_name": "Smoke Signal Films", "founder_name": "Ira Quill", "home_market_code": "NVT",
+	var setup := {"studio_name": "Smoke Signal Films", "founder_name": "Ira Quill", "home_market_code": "USA",
 		"start_year": 2026, "capital_tier": "indie", "world_size": "tiny", "seed": 2026}
 	var r := await _wait(client.create_career(setup, _cb))
 	var sm: Dictionary = client.summary()
@@ -172,6 +182,23 @@ func _run_all() -> void:
 	hq.show_page_named("World")
 	await _frames(2)
 	await _shot("20_world_after_month")
+	# A month later the rates have moved a little with inflation; the table and the history show them.
+	var quoted: PackedStringArray = []
+	for row in markets.get("rows", []):
+		quoted.append("%s %s" % [row.get("code", ""), row.get("exchange_rate", "")])
+	var first_rate := ""
+	var last_rate := ""
+	if history_rows.size() == 2:
+		last_rate = String(history_rows[0].get("exchange_rate", ""))
+		first_rate = String(history_rows[1].get("exchange_rate", ""))
+	var titled := false
+	for list in hq.find_children("*", "Tree", true, false):
+		for i in list.columns if list.is_visible_in_tree() else 0:
+			var row = list.get_root().get_first_child() if list.get_root() != null else null
+			titled = titled or (list.get_column_title(i) == "Exchange rate" and row != null and row.get_text(i).begins_with("$1 = ₹9"))
+	_check("GD-T6-048", "the World page quotes real exchange rates, and the history keeps the earlier ones",
+		titled and quoted.size() == 5 and "|".join(quoted).find("IND $1 = ₹9") >= 0 and "|".join(quoted).find("DEU €1 = $1.0") >= 0
+		and [first_rate, last_rate].has("$1 = ₹92.85") and first_rate != last_rate, "rates=%s history=%s, %s" % [", ".join(quoted), first_rate, last_rate])
 	var unread_before := int(sm.get("unread_inbox", 0))
 	r = await _wait(client.advance_to(native.add_months(target, 16), true, _cb))
 	sm = client.summary()
@@ -248,8 +275,8 @@ func _run_t3(uuid: String) -> void:
 		_check("GD-T3-001", "career reopened for T3 checks", false, str(r))
 		return
 	var cat: Dictionary = native.get_studio_catalogue()
-	_check("GD-T3-001", "studio catalogue: 15 genres, 5 provisional budget tiers",
-		(cat.get("genres", []) as Array).size() == 15 and (cat.get("budget_tiers", []) as Array).size() == 5 and bool(cat.get("provisional", false)),
+	_check("GD-T3-001", "studio catalogue: 15 genres, 6 provisional budget classes",
+		(cat.get("genres", []) as Array).size() == 15 and (cat.get("budget_tiers", []) as Array).size() == 6 and bool(cat.get("provisional", false)),
 		str(cat.keys()))
 
 	r = await _wait(client.studio_command("create_project", {"title": "Smoke Over Harbor", "genre": "drama", "budget_tier": "micro",
@@ -265,41 +292,23 @@ func _run_t3(uuid: String) -> void:
 	_check("GD-T3-003", "rules enforced: no greenlight without team and script",
 		not bool(early.get("ok", true)) and String(early.get("error_code", "")) == "invalid_stage", str(early))
 
-	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": project, "limit": 20})
-	var role_ids := {}
-	for role in roles.get("rows", []):
-		if int(role.get("billing_order", 0)) == 1:
-			role_ids[String(role.get("role_kind", ""))] = int(role.get("id", 0))
-	var used := {}
-	var offered := 0
-	var quote_ok := true
-	for spec in [["director", "director"], ["writer", "writer"], ["lead_actor", "actor"]]:
-		var people: Dictionary = client.query({"kind": "people", "role": spec[1], "sort": "popularity", "ascending": true, "limit": 40})
-		for person in people.get("rows", []):
-			var pid := int(person.get("id", 0))
-			if used.has(pid):
-				continue
-			var q: Dictionary = native.get_talent_quote(pid, spec[0])
-			quote_ok = quote_ok and bool(q.get("ok", false)) and int(q.get("fee_minor", 0)) > 0
-			var o := await _wait(client.studio_command("make_offer", {"role_id": int(role_ids.get(spec[0], 0)), "person_id": pid,
-				"amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
-			if bool(o.get("ok", false)):
-				used[pid] = true
-				offered += 1
-				break
-	_check("GD-T3-004", "asking fees quoted and offers made for director, writer and lead", quote_ok and offered == 3,
-		"offered=%d" % offered)
+	var asked := {}
+	var first := await _offer_team(project, asked)
+	_check("GD-T3-004", "asking fees quoted and offers made for director, writer and lead", bool(first["quoted"]) and int(first["offered"]) == 3,
+		"offered=%d quoted=%s" % [int(first["offered"]), first["quoted"]])
 
-	var sm: Dictionary = client.summary()
-	r = await _wait(client.advance_to(native.add_days(int(sm.get("current_minute", 0)), 10), false, _cb))
-	roles = client.query({"kind": "project_roles", "entity_id": project, "limit": 20})
-	var signed := 0
-	for role in roles.get("rows", []):
-		if role.get("contract_id") != null:
-			signed += 1
+	# Everybody answers within days; for whoever declines, somebody else is asked, as a player would.
+	r = await _advance_days(10)
+	var silent := _core_roles(project).filter(func(x: Dictionary) -> bool: return x.get("offer_id") != null).size()
+	for _i in 20:
+		if int(_project_row(project).get("required_open", 0)) == 0:
+			break
+		await _offer_team(project, asked)
+		r = await _advance_days(10) # with every director at work on another film, the studio waits for one
+	var signed := _core_roles(project).filter(func(x: Dictionary) -> bool: return x.get("contract_id") != null).size()
 	var spend: Dictionary = client.query({"kind": "spend", "entity_id": project, "limit": 50})
 	_check("GD-T3-005", "talent answered within days; signing instalments posted to the books",
-		bool(r.get("ok", false)) and signed == 3 and int(spend.get("total", 0)) >= 3, "signed=%d spend=%d" % [signed, int(spend.get("total", 0))])
+		bool(r.get("ok", false)) and silent == 0 and signed == 3 and int(spend.get("total", 0)) >= 3, "silent=%d signed=%d spend=%d asked=%d answers=%s" % [silent, signed, int(spend.get("total", 0)), asked.size(), _answers(project)])
 
 	app.show_hq()
 	await _frames(2)
@@ -318,6 +327,28 @@ func _run_t3(uuid: String) -> void:
 		await _shot("30b_productions_team")
 	_check("GD-T3-006", "Productions page shows the project, team and books", errors.is_empty() and detail_children > 5,
 		"errors=%s children=%d" % [", ".join(errors), detail_children])
+
+	# Budgets are quoted in money, at the size real films cost.
+	var choices: PackedStringArray = []
+	var costs: Array = (cat.get("budget_tiers", []) as Array).map(func(t: Dictionary) -> int: return int(t.get("cost_minor", 0)))
+	if hq._productions != null:
+		hq._productions._new_dialog.popup_centered()
+		await _frames(3)
+		await _shot("30c_new_project")
+		for i in hq._productions._new_tier.item_count:
+			choices.append(hq._productions._new_tier.get_item_text(i))
+		hq._productions._new_dialog.hide()
+	var symbol := String(client.summary().get("currency_symbol", ""))
+	var rate := {"$": 1.0, "₹": 14.4}.get(symbol, 0.0) as float # a mega film costs $300 million or ₹432 crore in 2026, and more every year
+	var mega := float(costs[5]) / 100.0 / 300000000.0 / rate if costs.size() == 6 and rate > 0.0 else 0.0
+	var rising := costs.size() == 6
+	for i in range(1, costs.size()):
+		rising = rising and int(costs[i]) > int(costs[i - 1])
+	var written := "%s, %s, %s, %s" % [native.format_money_short(1240000000 * 100, 2, "$"), native.format_money_short(28125000 * 100, 2, "$"),
+		native.format_money_short(4320000000 * 100, 2, "₹"), native.format_money_short(4520000 * 100, 2, "₹")]
+	_check("GD-T6-049", "budgets are quoted in money, from micro to mega, and large amounts are short",
+		rising and choices.size() == 6 and choices[0].begins_with("Micro (" + symbol) and choices[5].begins_with("Mega (" + symbol) and mega >= 1.0 and mega < 1.2
+		and written == "$1.24bn, $28.1M, ₹432 crore, ₹45.2 lakh", "choices=%s written=%s" % [", ".join(choices), written])
 
 	hq.show_page_named("Industry")
 	await _frames(2)
@@ -382,21 +413,8 @@ func _run_t4(uuid: String) -> void:
 	r = await _wait(client.studio_command("create_project", {"title": "Smoke Reel", "genre": "comedy", "budget_tier": "micro",
 		"logline": "Two projectionists keep a failing cinema open for one last summer."}, _cb))
 	var project := int(r.get("entity_id", 0))
-	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": project, "limit": 20})
-	var role_ids := {}
-	for role in roles.get("rows", []):
-		if int(role.get("billing_order", 0)) == 1:
-			role_ids[String(role.get("role_kind", ""))] = int(role.get("id", 0))
-	for spec in [["director", "director"], ["writer", "writer"], ["lead_actor", "actor"]]:
-		var people: Dictionary = client.query({"kind": "people", "role": spec[1], "sort": "popularity", "ascending": true, "limit": 60})
-		for person in people.get("rows", []):
-			var q: Dictionary = native.get_talent_quote(int(person.get("id", 0)), spec[0])
-			if not bool(q.get("ok", false)) or int(q.get("fee_minor", 0)) <= 0:
-				continue
-			var o := await _wait(client.studio_command("make_offer", {"role_id": int(role_ids.get(spec[0], 0)), "person_id": int(person.get("id", 0)),
-				"amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
-			if bool(o.get("ok", false)):
-				break
+	var asked := {}
+	await _offer_team(project, asked)
 	await _premium_cameras(project)
 	var greenlit := false
 	var stage := ""
@@ -408,6 +426,8 @@ func _run_t4(uuid: String) -> void:
 			break
 		var p := _project_row(project)
 		stage = String(p.get("stage", ""))
+		if stage == "development" and int(p.get("required_open", 0)) > 0:
+			await _offer_team(project, asked)
 		if stage == "development" and not greenlit and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
 			var g := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
 			greenlit = bool(g.get("ok", false))
@@ -451,7 +471,11 @@ func _run_t4(uuid: String) -> void:
 		var q: Dictionary = native.get_distribution_quote(project, int(entry["market_id"]), int(dists.get_item_metadata(dists.selected)))
 		if bool(q.get("accepts", false)):
 			assignments.append({"market_id": int(entry["market_id"]), "distributor_id": int(dists.get_item_metadata(dists.selected))})
+	# A film that opens in December has a few days for its award entries: the checks below need the year after.
 	var release_at := int(prod._release_date.get_item_metadata(0))
+	for i in prod._release_date.item_count:
+		if String(native.describe_minute(release_at).get("date", "")).substr(5, 2) in ["11", "12"]:
+			release_at = int(prod._release_date.get_item_metadata(i))
 	var lines := int(prod._release_lines.size())
 	prod._release_dialog.hide()
 	var rival: Array = client.query({"kind": "industry_projects", "limit": 1}).get("rows", [])
@@ -623,7 +647,7 @@ func _scrolls_sideways(table: PagedTable) -> int:
 	return 0
 
 
-# Figures, dates and codes that their column cuts short in any table under a node. "VRD" cut to "VR" reads as another market.
+# Figures, dates and codes that their column cuts short in any table under a node. "IND" cut to "IN" reads as another market.
 func _cut_values(under: Node) -> Array:
 	var cut: Array = []
 	for table in under.find_children("*", "VBoxContainer", true, false):
@@ -1463,7 +1487,7 @@ func _run_streaming(uuid: String) -> void:
 				grant = g
 		if not grant.is_empty():
 			break
-	await _frames(2)
+	await _cash_moves_from(cash)
 	var got := int(client.summary().get("cash_minor", 0)) - cash
 	var licence := int(grant.get("id", 0))
 	_check("GD-T6-018", "a high offer sent from the dialog brings a counter-offer; signing it fixes that fee and pays the first half at once",
@@ -1680,6 +1704,7 @@ func _run_rights(uuid: String) -> void:
 	var cash := int(client.summary().get("cash_minor", 0))
 	page._sign()
 	var music := await _deal_for(movie, "music", "mine")
+	await _cash_moves_from(cash)
 	var got := int(client.summary().get("cash_minor", 0)) - cash
 	var again: Dictionary = native.get_rights_quote({"rights_kind": "music", "movie_id": movie, "buyer_id": int(talk.get("other_id", 0)), "months": 84, "royalty_bp": 2000,
 		"starts_at": int(music.get("starts_at", 0)) + 30 * 1440})
@@ -1689,10 +1714,16 @@ func _run_rights(uuid: String) -> void:
 	_check("GD-T6-025", "asking a label for more brings a counter-offer; signing it pays half of the advance, and the music cannot be sold twice",
 		int(talk.get("fee_minor", 0)) > 0 and counter_ok and sign_fits and int(music.get("fee_minor", 0)) == int(talk.get("fee_minor", -1)) and got > 0 and got == int(music.get("paid_minor", 0))
 		and absi(got * 2 - int(music.get("fee_minor", 0))) <= 2 and String(again.get("problem", "")).find("holds the music rights") >= 0 and page._offer_btns["music"].disabled,
-		"talk=%s counter=%s sign=%s deal=%s got=%d again=%s" % [str(talk), counter_ok, sign_fits, str(music), got, again.get("problem", "")])
+		"got=%d again=%s counter=%s sign=%s deal=%s talk=%s" % [got, again.get("problem", ""), counter_ok, sign_fits, str(music), str(talk)])
 
 	# Television: a fair price is accepted; the film is shown and people watch. The label reports its sales.
-	await _haggle(hq, "satellite", movie, 0.6)
+	var tv_talk := await _haggle(hq, "satellite", movie, 0.6)
+	if String(tv_talk.get("state", "")) == "mine": # the network bids a little less, which is fair too
+		page = hq.rights()
+		page.ask_to_sign(tv_talk)
+		await _frames(2)
+		page._sign_dialog.hide()
+		page._sign()
 	var tv := await _deal_for(movie, "satellite", "mine")
 	if not tv.is_empty():
 		await _wait(client.advance_to(maxi(int(tv.get("starts_at", 0)), int(music.get("starts_at", 0))) + 75 * 1440, false, _cb))
@@ -1721,7 +1752,10 @@ func _run_rights(uuid: String) -> void:
 	for m in statements:
 		albums += int(m.get("units", 0))
 	var now_music := await _deal_for(movie, "music", "mine")
-	var now_tv := await _deal_for(movie, "satellite", "mine")
+	var now_tv := {} # the same agreement as above, by its number: a film can be on television in several countries
+	for g in client.query({"kind": "rights_deals", "role": "mine", "limit": 50}).get("rows", []):
+		if int(g.get("id", 0)) == int(tv.get("id", -1)):
+			now_tv = g
 	hq.show_movie(movie)
 	await _frames(3)
 	var on_profile := 0
@@ -1733,7 +1767,7 @@ func _run_rights(uuid: String) -> void:
 	_check("GD-T6-026", "the network shows the film and counts its viewers; the label reports monthly sales; the film's profile lists who holds its rights",
 		shown > 0 and viewers > 0 and viewers == int(now_tv.get("units", 0)) and int(now_tv.get("paid_minor", 0)) == int(now_tv.get("fee_minor", -1)) and statements.size() >= 2 and albums > 0
 		and albums == int(now_music.get("units", 0)) and on_profile >= 2 and dated == 2,
-		"tv=%s shown=%d viewers=%d music=%s months=%d albums=%d profile=%d dated=%d" % [str(now_tv), shown, viewers, str(now_music), statements.size(), albums, on_profile, dated])
+		"talk=%s tv=%s shown=%d viewers=%d music=%s months=%d albums=%d profile=%d dated=%d" % [str(tv_talk), str(now_tv), shown, viewers, str(now_music), statements.size(), albums, on_profile, dated])
 
 	# A remake: bid for the cheapest foreign success, sign, and start the new film from the page.
 	var source := {}
@@ -1866,7 +1900,8 @@ func _haggle(hq, kind: String, movie: int, share: float) -> Dictionary:
 				break
 		var id := 0
 		for n in client.query({"kind": "rights_talks", "role": "open", "limit": 20}).get("rows", []):
-			if int(n.get("movie_id", 0)) == movie and String(n.get("kind", "")) == kind:
+			# Several buyers may ask for the same film: follow the talk this test opened.
+			if int(n.get("movie_id", 0)) == movie and String(n.get("kind", "")) == kind and n.get("opened_by") == n.get("my_side"):
 				id = int(n.get("id", 0))
 		for _i in 6:
 			await _advance_days(2)
@@ -1909,7 +1944,7 @@ func _unseen_film(hq) -> void:
 		await get_tree().process_frame
 		if bool(page._d_quote.get("screened", false)):
 			break
-	await _frames(3)
+	await _cash_moves_from(cash)
 	var after: Dictionary = page._d_quote
 	var paid := cash - int(client.summary().get("cash_minor", 0))
 	page._dialog.hide()
@@ -1933,6 +1968,12 @@ func _until(ready: Callable, frames: int = 600) -> bool:
 			await _frames(3)
 			return true
 	return false
+
+
+# Records can be read as soon as they are written; the summary with the cash follows a moment later,
+# and on a phone that moment can take several frames.
+func _cash_moves_from(cash: int) -> void:
+	await _until(func() -> bool: return int(client.summary().get("cash_minor", 0)) != cash)
 
 
 func _press(under: Node, text: String) -> bool:
@@ -1979,22 +2020,42 @@ func _plan_from_dialog(page, franchise: int, relation: String, title: String, fo
 
 
 # Offers one and a half times the asking fee, first to `wanted`, then to the least known who is free.
-func _hire(project: int, role_kind: String, profession: String, wanted: int = 0) -> int:
-	var role_id := 0
-	for role in client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []):
-		if String(role.get("role_kind", "")) == role_kind and int(role.get("billing_order", 0)) == 1:
-			role_id = int(role.get("id", 0))
-	var ids: Array = [wanted] if wanted > 0 else []
-	for person in client.query({"kind": "people", "role": profession, "sort": "popularity", "ascending": true, "limit": 60}).get("rows", []):
-		ids.append(int(person.get("id", 0)))
-	for id in ids:
-		var q: Dictionary = client.native.get_talent_quote(id, role_kind)
-		if not bool(q.get("ok", false)) or int(q.get("fee_minor", 0)) <= 0:
+func _core_roles(project: int) -> Array:
+	return client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []).filter(
+		func(x: Dictionary) -> bool: return CORE_ROLES.has(String(x.get("role_kind", ""))) and int(x.get("billing_order", 0)) == 1)
+
+
+# Offers the director's, the writer's and the lead's part to somebody wherever nobody has signed or is thinking about it.
+# What each person said to an offer, for the log.
+func _answers(project: int) -> String:
+	var said: PackedStringArray = []
+	for o in client.query({"kind": "offers", "entity_id": project, "limit": 50}).get("rows", []):
+		said.append("%s %s %s" % [o.get("role_kind", ""), o.get("status", ""), "" if o.get("response_reason") == null else String(o.get("response_reason", ""))])
+	return "; ".join(said)
+
+
+# Whoever declines is not asked again, except a wished-for lead, who hears a better offer up to three times.
+func _offer_team(project: int, asked: Dictionary, lead: int = 0) -> Dictionary:
+	var offered := 0
+	var quoted := true
+	for role in _core_roles(project):
+		if role.get("contract_id") != null or role.get("offer_id") != null:
 			continue
-		var o := await _wait(client.studio_command("make_offer", {"role_id": role_id, "person_id": id, "amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
-		if bool(o.get("ok", false)):
-			return id
-	return 0
+		var kind := String(role.get("role_kind", ""))
+		var ids: Array = [lead] if kind == "lead_actor" and lead > 0 and int(asked.get(lead, 0)) < 3 else []
+		for person in client.query({"kind": "people", "role": CORE_ROLES[kind], "sort": "popularity", "ascending": true, "limit": 60}).get("rows", []):
+			if not asked.has(int(person.get("id", 0))):
+				ids.append(int(person.get("id", 0)))
+		for id in ids:
+			var q: Dictionary = client.native.get_talent_quote(id, kind)
+			quoted = quoted and bool(q.get("ok", false)) and int(q.get("fee_minor", 0)) > 0
+			var o := await _wait(client.studio_command("make_offer", {"role_id": int(role.get("id", 0)), "person_id": id,
+				"amount_minor": int(q.get("fee_minor", 0)) * (3 + int(asked.get(id, 0))) / 2}, _cb))
+			if bool(o.get("ok", false)):
+				asked[id] = int(asked.get(id, 0)) + 1
+				offered += 1
+				break
+	return {"offered": offered, "quoted": quoted}
 
 
 func _run_franchises(uuid: String) -> void:
@@ -2218,8 +2279,10 @@ func _run_franchises(uuid: String) -> void:
 	await _frames(2)
 	_check("GD-T6-036", "franchise mail and Home's next steps open Franchises, the calendar names every event, and the page and its dialogs fit at 100% and 130% with no figure cut",
 		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") == 1 and _mail_count("franchise.hopes") == 1 and dates > 0 and steps.size() >= 1 and unnamed.is_empty() and crowded.is_empty(),
-		"mail=%d linked=%d dates=%d steps=%d unnamed=%s crowded=%s" % [letters, linked, dates, steps.size(), ", ".join(unnamed), ", ".join(crowded)])
+		"mail=%d linked=%d offers=%d hopes=%d dates=%d steps=%d unnamed=%s crowded=%s" % [letters, linked, _mail_count("franchise.crossover_offer"),
+			_mail_count("franchise.hopes"), dates, steps.size(), ", ".join(unnamed), ", ".join(crowded)])
 	await _run_catalogue(hq)
+	await _run_news(hq)
 	app.show_main_menu()
 	await _frames(2)
 	await _wait(client.close_career(_cb))
@@ -2372,7 +2435,7 @@ func _run_catalogue(hq) -> void:
 		"done=%s first=%s after=%s life=%d before=%d why=%s told=%s" % [str(done), str(first), str(after), life, int(old.get("lifetime_admissions", 0)), str(why), str(told)])
 
 	# Everything fits at 130%, mail leads here, the calendar names every event.
-	page._offer = {"id": 0, "movie_id": id, "title": "Smoke Reel 2", "distributor_name": "Ashglen Releasing", "market_name": "Varunadesh", "release_at_date": "2030-01-04", "detail": "Its 10th anniversary is on 2030-01-02.",
+	page._offer = {"id": 0, "movie_id": id, "title": "Smoke Reel 2", "distributor_name": "Ashglen Releasing", "market_name": "United States", "release_at_date": "2030-01-04", "detail": "Its 10th anniversary is on 2030-01-02.",
 		"advance_minor": 1234567800, "repaid_minor": 0, "currency_code": String(client.summary().get("currency_code", "")), "expires_at_date": "2029-11-20", "status": "open"}
 	page.show_tab("Proposals")
 	page._render_offer()
@@ -2429,7 +2492,7 @@ func _run_catalogue(hq) -> void:
 			d.hide()
 		hq.show_page_named("Box Office")
 		await _frames(3)
-		for tab in ["Weekly Chart", "Release Calendar"]:
+		for tab in ["Weekly Chart", "Your Releases", "Release Calendar", "Cinemas", "Premium Formats"]:
 			hq.box_office().show_tab(tab)
 			await _frames(3)
 			for v in _cut_values(hq.box_office()):
@@ -2456,6 +2519,297 @@ func _run_catalogue(hq) -> void:
 		"mail=%d linked=%d unnamed=%s crowded=%s" % [letters, linked, ", ".join(unnamed), ", ".join(crowded)])
 
 
+# T6.6: every story comes from a record and says how sure it is, a rumour is never shown as a fact, and a showcase plays back what was stored.
+func _run_news(hq) -> void:
+	var tree := get_tree()
+	var film := {}
+	for f in client.query({"kind": "library", "limit": 50}).get("rows", []):
+		if String(f.get("title", "")) == "Smoke Reel 2":
+			film = f
+	var movie := int(film.get("movie_id", 0))
+	hq.show_page_named("Home")
+	await _frames(4)
+	var home := _says(hq, "In the news")
+	await _shot("130_home_news")
+	hq.show_page_named("News")
+	await _frames(4)
+	var page = hq.news()
+	await _shot("131_news_front")
+
+	# Stories: a record behind each one, a certainty the page explains, and nothing private.
+	var stories: Dictionary = client.query({"kind": "news", "limit": 500})
+	var odd: PackedStringArray = []
+	var seen := {}
+	for s in stories.get("rows", []):
+		var sure := String(s.get("reliability", ""))
+		seen[sure] = int(seen.get(sure, 0)) + 1
+		if not page.RELIABILITY_LABELS.has(sure) or String(s.get("headline", "")) == "" or String(s.get("source_kind", "")) == "" or int(s.get("source_id", 0)) <= 0:
+			odd.append(str(s))
+		for k in NEWS_PRIVATE:
+			if s.has(k):
+				odd.append("a story shows %s" % k)
+	var about: Array = client.query({"kind": "news", "role": "movie", "entity_id": movie, "limit": 100}).get("rows", [])
+	var topics := {}
+	for s in about:
+		topics[String(s.get("topic", ""))] = s
+	var explained := topics.has("reviews")
+	if explained:
+		page.select_story(topics["reviews"])
+		await _frames(3)
+		await _shot("132_news_story")
+		explained = _says(page._news_box, String(topics["reviews"].get("headline", "?"))) and _says(page._news_box, page.RELIABILITY_NOTES["reported"]) and _says(page._news_box, "More about this film")
+	_check("GD-T6-042", "the News page and Home carry the press: every story has a record behind it, says how sure it is, and leads to its film",
+		int(stories.get("total", 0)) >= 30 and int(seen.get("official", 0)) > 0 and int(seen.get("reported", 0)) > 0 and odd.is_empty() and home and explained and topics.has("trailer") and topics.has("box_office"),
+		"stories=%d kinds=%s home=%s explained=%s topics=%s odd=%s" % [int(stories.get("total", 0)), str(seen), home, explained, ", ".join(topics.keys()), ", ".join(odd.slice(0, 3))])
+
+	# Rumours: only the studio they are about can answer, and settled ones say how they ended.
+	page.show_tab("Rumours")
+	var rumours: Array = client.query({"kind": "rumours", "limit": 500}).get("rows", [])
+	var wrong: PackedStringArray = []
+	var settled := 0
+	var mine := {}
+	var other := {}
+	for x in rumours:
+		for k in NEWS_PRIVATE:
+			if x.has(k):
+				wrong.append("a rumour shows %s" % k)
+		if int(x.get("can_deny", 0)) == 1:
+			mine = x
+		elif int(x.get("is_mine", 0)) == 0 and String(x.get("status", "")) == "open":
+			other = x
+		if String(x.get("status", "")) != "open":
+			settled += 1
+			if page.RUMOUR_ENDS.get(String(x.get("status", "")), "") == "" or x.get("closed_at") == null:
+				wrong.append("no outcome for %s" % x.get("text", ""))
+	if not other.is_empty():
+		page.select_rumour(int(other.get("id", 0)))
+		await _frames(3)
+		await _shot("133_news_rumour")
+		var refused := await _wait(client.studio_command("deny_rumour", {"rumour_id": int(other.get("id", 0))}, _cb))
+		if not _says(page._rumour_box, page.RELIABILITY_NOTES["rumour"]) or _press(page._rumour_box, "Deny It") or bool(refused.get("ok", false)):
+			wrong.append("another studio's rumour can be denied")
+	if not mine.is_empty():
+		var denied_id := int(mine.get("id", 0))
+		page.select_rumour(denied_id)
+		await _frames(2)
+		if not _press(page._rumour_box, "Deny It"):
+			wrong.append("no way to deny a rumour about the studio")
+		await _frames(3)
+		await _shot("134_news_denial")
+		page._confirmed.call()
+		page._confirm.hide()
+		await _until(func() -> bool: return client.query({"kind": "rumours", "entity_id": denied_id, "limit": 1}).get("rows", [{}])[0].get("denied_at") != null)
+		if not _says(page._rumour_box, "denied it on"):
+			wrong.append("the denial is not on the page")
+	_check("GD-T6-043", "rumours are marked as such, end as true, wrong or forgotten, and only the studio they are about can deny them",
+		rumours.size() >= 3 and settled >= 1 and wrong.is_empty(), "rumours=%d settled=%d mine=%s other=%s wrong=%s" % [rumours.size(), settled, not mine.is_empty(), not other.is_empty(), ", ".join(wrong)])
+
+	# What people say, what critics wrote, and the records.
+	page.show_tab("What People Say")
+	await _frames(3)
+	var talk: Array = client.query({"kind": "talk", "limit": 100}).get("rows", [])
+	var counted := not talk.is_empty()
+	if counted:
+		page._talk = talk[0]
+		page._render_talk()
+		await _frames(3)
+		await _shot("135_news_talk")
+		counted = _says(page._talk_box, PagedTable._group(int(talk[0].get("mentions", 0)))) and _says(page._talk_box, page.mood_word(int(talk[0].get("mood", 0))))
+	var reviews: Array = client.query({"kind": "movie_reviews", "entity_id": movie, "limit": 20}).get("rows", [])
+	var sum := 0
+	for v in reviews:
+		sum += int(v.get("score", 0))
+	hq.show_movie(movie)
+	await _frames(4)
+	var critics := not reviews.is_empty() and _says(hq.profile(), "%d / 100" % (sum / maxi(1, reviews.size()))) and _says(hq.profile(), String(reviews[0].get("line", "?"))) and _says(hq.profile(), "In the news")
+	hq.profile()._body.get_parent().scroll_vertical = 100000
+	await _frames(2)
+	await _shot("136_profile_reviews")
+	hq.profile().hide()
+	page.show_tab("Records")
+	var views := {}
+	for view in ["history", "mine", "all", "stand"]:
+		page._show_records(view)
+		await _frames(2)
+		views[view] = -1 if page._record_table._error.visible else int(page._record_table.total())
+		await _shot("137_news_records_%s" % view)
+	_check("GD-T6-044", "the talk of the week, the reviews and the records on the pages are the stored ones",
+		counted and critics and reviews.size() >= 2 and int(views["stand"]) > 0 and int(views["history"]) >= int(views["stand"]) and int(views["all"]) >= int(views["mine"]) and int(views["mine"]) >= 0,
+		"talk=%d counted=%s reviews=%d critics=%s records=%s" % [talk.size(), counted, reviews.size(), critics, str(views)])
+
+	# A showcase is planned in the dialog: two secret films, the stronger one last.
+	var projects: Array = []
+	for spec in [["Smoke at Midnight", "thriller"], ["Smoke and Mirrors", "comedy"]]:
+		var made := await _wait(client.studio_command("create_project", {"title": spec[0], "genre": spec[1], "budget_tier": "micro", "logline": ""}, _cb))
+		projects.append(int(made.get("entity_id", 0)))
+	hq.open_showcase(0)
+	await _frames(2)
+	page = hq.news()
+	page.show_tab("Showcases")
+	await _frames(3)
+	page.open_plan()
+	await _frames(2)
+	var empty_refused: bool = page._plan_dialog.get_ok_button().disabled and page.plan_problem() != ""
+	for pid in projects:
+		for x in page._p_options.get("items", []):
+			if int(x.get("id", 0)) == pid and String(x.get("kind", "")) == "reveal":
+				page.add_item(x)
+	page.move_item(1, -1)
+	page._p_name.text = "An Evening of Smoke"
+	page._sum_up()
+	await _frames(3)
+	await _shot("138_showcase_plan")
+	var line: Array = page._p_line.map(func(x: Dictionary) -> int: return int(x.get("id", 0)))
+	var price := int(page._chosen(page._p_stage).get("cost_minor", 0))
+	var cash := int(client.summary().get("cash_minor", 0))
+	var ready: bool = page.plan_problem() == "" and page._p_total.text.find(page._money(price, String(client.summary().get("currency_code", "")))) >= 0
+	page._book()
+	page._plan_dialog.hide()
+	await _until(func() -> bool: return int(client.query({"kind": "showcases", "role": "mine", "limit": 1}).get("total", 0)) == 1 and int(client.summary().get("cash_minor", 0)) != cash)
+	var show: Dictionary = client.query({"kind": "showcases", "role": "mine", "limit": 1}).get("rows", [{}])[0]
+	var show_id := int(show.get("id", 0))
+	var paid := cash - int(client.summary().get("cash_minor", 0))
+	await _frames(4)
+	await _shot("139_showcase_booked")
+	var billed: bool = _says(page._show_box, "An Evening of Smoke") and _says(page._show_box, "Smoke at Midnight") and page._plan_btn.disabled
+	var on_calendar := false
+	for e in client.query({"kind": "events", "sort": "due", "ascending": true, "limit": 500}).get("rows", []):
+		on_calendar = on_calendar or (String(e.get("kind", "")) == "media.showcase" and e.get("detail") != null and String(e.get("detail")).find("An Evening of Smoke") >= 0)
+	hq.show_page_named("Calendar")
+	await _frames(3)
+	await _shot("140_calendar_showcase")
+	var step := false
+	for x in hq.next_steps():
+		step = step or (String(x.get("page", "")) == "News" and int(x.get("showcase_id", 0)) == show_id)
+	_check("GD-T6-045", "a showcase is planned in the dialog in the order chosen, costs exactly the price shown, and stands in the calendar and among Home's next steps",
+		empty_refused and ready and line == [projects[1], projects[0]] and price > 0 and paid == price and String(show.get("status", "")) == "planned" and billed and on_calendar and step,
+		"refused=%s ready=%s line=%s price=%d paid=%d show=%s billed=%s calendar=%s step=%s" % [empty_refused, ready, str(line), price, paid, str(show), billed, on_calendar, step])
+
+	# The evening: the engine decides and stores it, the show only tells it.
+	for _i in 12:
+		await _advance_days(3)
+		if int(client.summary().get("current_minute", 0)) > int(show.get("held_at", 0)) + 1440:
+			break
+	show = client.query({"kind": "showcases", "entity_id": show_id, "limit": 1}).get("rows", [{}])[0]
+	var items: Array = client.query({"kind": "showcase_items", "entity_id": show_id, "limit": 20}).get("rows", [])
+	var ids: Array = items.filter(func(x: Dictionary) -> bool: return String(x.get("outcome", "")) == "shown").map(func(x: Dictionary) -> int: return int(x.get("id", 0)))
+	var stage = hq.showcase_show()
+	var started: bool = hq.watch_showcase(show_id, 8.0)
+	await _frames(24)
+	await _shot("141_showcase_film")
+	stage.next_part()
+	await _frames(2)
+	stage._tell_answer(1, false)
+	await _frames(2)
+	await _shot("142_showcase_answer")
+	var t0 := Time.get_ticks_msec()
+	while stage.is_playing() and not stage.is_showing_results() and Time.get_ticks_msec() - t0 < 60000:
+		await get_tree().process_frame
+	await _frames(2)
+	await _shot("143_showcase_results")
+	var first: Array = stage.answered.duplicate()
+	stage.play(show_id, 40.0)
+	await _frames(3)
+	stage.show_results()
+	await _frames(2)
+	var again: Array = stage.answered.duplicate()
+	var told := true
+	for x in items:
+		told = told and _says(stage, String(x.get("title", "?"))) and _says(stage, "%d of 100" % int(x.get("reaction", 0)))
+	stage.close()
+	await _frames(3)
+	var unchanged := str(client.query({"kind": "showcase_items", "entity_id": show_id, "limit": 20}).get("rows", [])) == str(items)
+	var known := true
+	for pid in projects:
+		var p := _project_row(pid)
+		known = known and p.get("announced_at") != null and p.get("awareness") != null and int(p.get("awareness", 0)) > 0
+	var seen_step := true
+	for x in hq.next_steps():
+		seen_step = seen_step and int(x.get("showcase_id", 0)) != show_id
+	var in_news := 0
+	for s in client.query({"kind": "news", "role": "showcase", "limit": 100}).get("rows", []):
+		if s.get("showcase_id") != null and int(s.get("showcase_id", 0)) == show_id:
+			in_news += 1
+	hq.open_showcase(show_id)
+	await _frames(3)
+	await _shot("144_showcase_held")
+	_check("GD-T6-046", "the showcase announces both films by the usual rules; watching, skipping and watching again tell the stored outcome and change nothing",
+		started and String(show.get("status", "")) == "held" and int(show.get("viewers", 0)) > 0 and ids.size() == 2 and first == ids and again == ids and told and unchanged and known and seen_step and in_news >= 2,
+		"started=%s show=%s items=%s first=%s again=%s told=%s unchanged=%s known=%s step=%s news=%d" % [started, str(show), str(items), str(first), str(again), told, unchanged, known, seen_step, in_news])
+
+	# Mail about the press leads there, the calendar names every event, and everything fits.
+	var letters := 0
+	var linked := 0
+	var kinds := {}
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	for m in client.query({"kind": "inbox", "limit": 500}).get("rows", []):
+		var kind := String(m.get("kind", ""))
+		if kind.begins_with("media.") and not kinds.has(kind):
+			kinds[kind] = true
+			letters += 1
+			if await _mail_offers(hq, m, "Watch" if kind == "media.showcase" else ("See the Rumour" if kind == "media.rumour" else "Open News")):
+				linked += 1
+	await _shot("145_mail_from_the_press")
+	var unnamed: PackedStringArray = []
+	for e in client.query({"kind": "events", "sort": "due", "ascending": true, "limit": 500}).get("rows", []):
+		if not hq.EVENT_LABELS.has(String(e.get("kind", ""))):
+			unnamed.append(String(e.get("kind", "")))
+	var crowded: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		var at := "%d%%" % int(scale * 100.0)
+		UiSettings.apply_scale(tree, scale)
+		hq.open_showcase(show_id)
+		await _frames(3)
+		page = hq.news()
+		if not mine.is_empty():
+			page.select_rumour(int(mine.get("id", 0)))
+		if topics.has("reviews"):
+			page.select_story(topics["reviews"])
+		for tab in page.TABS:
+			page.show_tab(tab)
+			await _frames(3)
+			if not hq.layout_fits():
+				crowded.append("%s at %s needs %s" % [tab, at, str(hq.layout_need())])
+			for v in _cut_values(page):
+				crowded.append("%s at %s cuts %s" % [tab, at, v])
+			for t in page.tables():
+				if _scrolls_sideways(t) > 0:
+					crowded.append("%s at %s has a table that is %d too wide" % [tab, at, _scrolls_sideways(t)])
+			if scale > 1.0:
+				await _shot("146_news_%s_130" % tab.to_lower().replace(" ", "_"))
+		var openers := {
+			"Showcase plan": [page._plan_dialog, func() -> void: page.open_plan()],
+			"Call off": [page._confirm, func() -> void: page.ask_to_cancel(show_id)],
+			"Denial": [page._confirm, func() -> void: page.ask_to_deny(int(rumours[0].get("id", 0)) if not rumours.is_empty() else 0)],
+		}
+		for name in openers:
+			var d: Window = openers[name][0]
+			openers[name][1].call()
+			await _frames(3)
+			if not _dialog_fits(d):
+				crowded.append("%s at %s: %s from %s" % [name, at, str(d.size), str(d.position)])
+			await _shot("147_%s_%d" % [String(name).to_lower().replace(" ", "_"), int(scale * 100.0)])
+			d.hide()
+		hq.watch_showcase(show_id, 8.0)
+		await _frames(24)
+		var need: Vector2 = stage.get_combined_minimum_size()
+		var view: Vector2 = tree.root.get_visible_rect().size
+		if need.x > view.x + 0.5 or need.y > view.y + 0.5:
+			crowded.append("the show at %s needs %s of %s" % [at, str(need), str(view)])
+		await _shot("148_showcase_%d" % int(scale * 100.0))
+		stage.close()
+		hq.show_page_named("Home")
+		await _frames(3)
+		if not hq.layout_fits():
+			crowded.append("Home at %s needs %s" % [at, str(hq.layout_need())])
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T6-047", "mail from the press leads to the right place, the calendar names every event, and the page, its dialogs and the show fit at 100% and 130%",
+		letters >= 2 and linked == letters and kinds.has("media.showcase") and kinds.has("media.reviews") and unnamed.is_empty() and crowded.is_empty(),
+		"mail=%s linked=%d unnamed=%s crowded=%s" % [", ".join(kinds.keys()), linked, ", ".join(unnamed), ", ".join(crowded)])
+
+
 func _catalogue_at(hq, movie_id: int):
 	hq.open_catalogue(movie_id)
 	await _frames(4)
@@ -2463,8 +2817,17 @@ func _catalogue_at(hq, movie_id: int):
 
 
 # The sequel is cast, made with a scene after its credits, and shown; audiences then judge the franchise again.
+# How many distributors of a market would take the film today.
+func _willing(project: int, market_id: int) -> int:
+	var n := 0
+	for d in client.query({"kind": "distributors", "market_id": market_id, "limit": 50}).get("rows", []):
+		n += int(bool(client.native.get_distribution_quote(project, market_id, int(d.get("id", 0))).get("accepts", false)))
+	return n
+
+
 func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
-	var cast := [await _hire(project, "director", "director"), await _hire(project, "writer", "writer"), await _hire(project, "lead_actor", "actor", star)]
+	var asked := {}
+	await _offer_team(project, asked, star)
 	var stage := ""
 	var greenlit := false
 	var notes := ""
@@ -2476,6 +2839,8 @@ func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
 			break
 		var p := _project_row(project)
 		stage = String(p.get("stage", ""))
+		if stage == "development" and int(p.get("required_open", 0)) > 0:
+			await _offer_team(project, asked, star)
 		if stage == "development" and not greenlit and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
 			var g := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
 			greenlit = bool(g.get("ok", false))
@@ -2491,14 +2856,22 @@ func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
 	_check("GD-T6-034", "the sequel gets a scene after its credits from the dialog, at the price shown, and people are told what to expect",
 		stage == "release_ready" and bool(tease.get("fits", false)) and int(tease.get("cost", 0)) > 0 and int(tease.get("cost", 0)) == int(tease.get("paid", -1))
 		and String(made.get("teases_title", "")) == "Smoke and Neighbours" and _mail_count("franchise.hopes") == 1,
-		"cast=%s stage=%s greenlit=%s tease=%s made=%s %s" % [str(cast), stage, greenlit, str(tease), str(made), notes])
+		"asked=%s stage=%s greenlit=%s tease=%s made=%s %s" % [str(asked), stage, greenlit, str(tease), str(made), notes])
 	if stage != "release_ready":
 		return
 
 	hq.open_project(project)
 	await _frames(3)
 	var prod = hq._productions
-	prod._open_release(made)
+	# Nobody takes a film that no one has heard of: a trailer comes first, and a campaign if that is not enough.
+	await _wait(client.studio_command("release_trailer", {"project_id": project}, _cb))
+	for _i in 3:
+		if _willing(project, hq._home_market_id()) > 0:
+			break
+		await _wait(client.studio_command("start_campaign", {"project_id": project, "market_id": hq._home_market_id(), "weeks": 4,
+			"amount_minor": int(client.summary().get("cash_minor", 0)) / 8}, _cb))
+		await _advance_days(29)
+	prod._open_release(_project_row(project))
 	await _frames(3)
 	for entry in prod._release_lines:
 		if int(entry["market_id"]) == hq._home_market_id():

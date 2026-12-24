@@ -4,6 +4,8 @@
 #include "../../core/hash/fnv1a.h"
 #include "../../core/math/checked_arithmetic.h"
 #include "../../core/random/random_engine.h"
+#include "exchange_rates.h"
+#include "studio_rules.h"
 #include "world_data_pack.h"
 
 #include <algorithm>
@@ -122,11 +124,12 @@ namespace greenlight::application::career
                 "\"calendar\":\"t2-cal-1\",\"talent_attributes\":\"t2-talent-1\",\"historical_quality\":\"t2-hq-1\"},"
                 "\"note\":\"Provisional T2 rules; economy and talent tuning pending (ROADMAP section 12).\"}"});
             w.rules.push_back({kRuleWorldGeneration, "world_generation", kGeneratorVersion, "provisional",
-                std::string("{\"data_pack\":\"") + kDataPackVersion + "\",\"seed_derivation\":" +
+                std::string("{\"data_pack\":\"") + kDataPackVersion + "\",\"exchange_rates\":{\"version\":\"" + kExchangeVersion + "\",\"published\":\"" + kRatesDate +
+                "\",\"base\":\"USD\",\"monthly\":\"inflation_difference\"},\"seed_derivation\":" +
                 std::to_string(core::hash::kSeedDerivationVersion) + ",\"rng\":\"mt19937-v1\",\"size\":\"" +
                 world_size_name(w.setup.world_size) + "\",\"counts\":" + counts_json + "}"});
             w.rules.push_back({kRuleCareerPresets, "career_presets", "t2-presets-1", "provisional",
-                "{\"capital_unit\":\"tickets_worth\",\"indie\":" + std::to_string(kIndieTicketsWorth) +
+                "{\"capital_unit\":\"tickets_worth\",\"money_scale\":" + std::to_string(kMoneyScale) + ",\"economy\":\"" + kEconomyVersion + "\",\"full_size_home_tickets\":" + std::to_string(kFullSizeHomeTickets) + ",\"giant_studio\":" + std::to_string(kGiantStudioTickets) + ",\"giant_home_tickets\":" + std::to_string(kGiantHomeTickets) + ",\"indie\":" + std::to_string(kIndieTicketsWorth) +
                 ",\"established\":" + std::to_string(kEstablishedTicketsWorth) +
                 ",\"major\":" + std::to_string(kMajorTicketsWorth) +
                 ",\"custom_min\":" + std::to_string(kMinCustomTicketsWorth) +
@@ -141,7 +144,7 @@ namespace greenlight::application::career
                 "{\"scale\":10000,\"hidden\":[\"craft\",\"potential\",\"professionalism\",\"ambition\",\"reliability\","
                 "\"screen_presence\"],\"popularity\":\"market_specific_saturating\"}"});
             w.rules.push_back({kRuleHistoricalQuality, "historical_quality", "t2-hq-1", "provisional",
-                "{\"weights_pct\":{\"director\":35,\"writer\":30,\"leads\":25,\"noise\":10},"
+                "{\"weights_pct\":{\"director\":35,\"writer\":30,\"leads\":25,\"noise\":10},\"ratings\":\"" + std::string(kRatingsVersion) + "\","
                 "\"note\":\"Generated pre-career history only; the T3 production quality model is not approved.\"}"});
         }
     }
@@ -192,9 +195,9 @@ namespace greenlight::application::career
             return fail(error_message, "Start year must be between 1970 and 2060.");
         }
         bool market_ok = false;
-        for (const auto& t : curated_market_templates())
+        for (std::size_t i = 0; i < kHomeMarketCount; ++i)
         {
-            if (setup.home_market_code == t.code) market_ok = true;
+            if (setup.home_market_code == curated_market_templates()[i].code) market_ok = true;
         }
         if (!market_ok) return fail(error_message, "Unknown home market: " + setup.home_market_code);
         if (setup.capital_tier == CapitalTier::Custom &&
@@ -218,16 +221,19 @@ namespace greenlight::application::career
     {
         using namespace domain::career;
         std::vector<HomeMarketChoice> out;
-        for (const auto& t : curated_market_templates())
+        for (std::size_t i = 0; i < kHomeMarketCount; ++i)
         {
+            const MarketTemplate& t = curated_market_templates()[i];
             HomeMarketChoice c;
             c.code = t.code;
             c.name = t.name;
+            c.continent = t.continent;
             c.currency_code = t.currency_code;
             c.currency_name = t.currency_name;
             c.currency_symbol = t.currency_symbol;
             c.minor_scale = t.minor_scale;
             c.avg_ticket_price_minor = ticket_price_at_year(t.avg_ticket_price_minor, t.inflation_bp, start_year);
+            c.per_dollar_micro = rate_at_year(t.per_dollar_micro, t.inflation_bp, start_year);
             for (CapitalTier tier : {CapitalTier::Indie, CapitalTier::Established, CapitalTier::Major})
             {
                 CapitalPreset p;
@@ -259,103 +265,37 @@ namespace greenlight::application::career
         // ---------------------------------------------------------------- markets
         RandomEngine rng_m = stream(setup.seed, "world.markets");
         const auto& templates = curated_market_templates();
-        std::set<std::string> used_currency;
-        std::set<std::string> used_market_codes;
-        std::set<std::string> used_market_names;
-        for (const auto& t : templates)
+        if (counts.markets > templates.size())
         {
-            used_currency.insert(t.currency_code);
-            used_market_codes.insert(t.code);
-            used_market_names.insert(t.name);
+            result.error = "The data pack has too few countries for this world size.";
+            return result;
         }
-
+        std::set<std::string> languages; // several countries can share one
         for (std::uint32_t i = 0; i < counts.markets; ++i)
         {
+            const MarketTemplate& t = templates[i];
             MarketRow m;
             m.id = static_cast<std::int64_t>(i) + 1;
-            if (i < templates.size())
-            {
-                const MarketTemplate& t = templates[i];
-                m.code = t.code;
-                m.name = t.name;
-                m.currency_code = t.currency_code;
-                m.language_code = t.language_code;
-                m.utc_offset_minutes = t.utc_offset_minutes;
-                m.name_style = t.name_style;
-                m.runtime_min = t.runtime_min;
-                m.runtime_max = t.runtime_max;
-                w.currencies.push_back({t.currency_code, t.currency_name, t.currency_symbol, t.minor_scale});
-                w.languages.push_back({t.language_code, t.language_name});
+            m.code = t.code;
+            m.name = t.name;
+            m.currency_code = t.currency_code;
+            m.language_code = t.language_code;
+            m.utc_offset_minutes = t.utc_offset_minutes;
+            m.name_style = t.name_style;
+            m.runtime_min = t.runtime_min;
+            m.runtime_max = t.runtime_max;
+            w.currencies.push_back({t.currency_code, t.currency_name, t.currency_symbol, t.minor_scale});
+            if (languages.insert(t.language_code).second) w.languages.push_back({t.language_code, t.language_name});
 
-                const std::int64_t pop_jitter = uniform_i64(rng_m, -300, 300);
-                const std::int64_t demand_jitter = uniform_i64(rng_m, -400, 400);
-                const std::int64_t infl_jitter = uniform_i64(rng_m, -40, 40);
-                m.population = t.population + (t.population / 10000) * pop_jitter;
-                m.admissions_per_capita_milli = t.admissions_per_capita_milli;
-                m.inflation_bp = t.inflation_bp + infl_jitter;
-                m.demand_index = clamp64(t.demand_index + demand_jitter, 1000, 10000);
-                m.avg_ticket_price_minor = ticket_price_at_year(t.avg_ticket_price_minor, t.inflation_bp, start_year);
-            }
-            else
-            {
-                const std::uint32_t style = i % kNameStyleCount;
-                const MarketTemplate& base = templates[style];
-                m.name_style = style;
-                std::string name;
-                for (int attempt = 0; attempt < 64; ++attempt)
-                {
-                    name = make_place_name(rng_m, style);
-                    if (used_market_names.count(name) == 0U) break;
-                }
-                m.name = unique_name(used_market_names, name, "Republic");
-
-                std::string code;
-                for (std::size_t k = 0; code.empty() || used_market_codes.count(code) != 0U; ++k)
-                {
-                    code.clear();
-                    for (char ch : m.name)
-                    {
-                        if (code.size() == 2U) break;
-                        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-                        if (ch >= 'A' && ch <= 'Z') code += ch;
-                    }
-                    code += static_cast<char>('A' + static_cast<char>(k % 26U));
-                }
-                used_market_codes.insert(code);
-                m.code = code;
-
-                std::string currency;
-                for (std::uint32_t k = 0; currency.empty() || used_currency.count(currency) != 0U; ++k)
-                {
-                    const std::uint32_t idx = (i - static_cast<std::uint32_t>(templates.size())) * 7U + k;
-                    currency = std::string("Q") +
-                               static_cast<char>('M' + static_cast<char>((idx / 26U) % 14U)) +
-                               static_cast<char>('A' + static_cast<char>(idx % 26U));
-                }
-                used_currency.insert(currency);
-                m.currency_code = currency;
-                std::string lang = "x" + code;
-                for (char& ch : lang) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-                m.language_code = lang;
-                w.currencies.push_back({currency, m.name + " Mark", currency.substr(1), base.minor_scale});
-                w.languages.push_back({lang, m.name + "an"});
-
-                const std::int64_t offset_hours = uniform_i64(rng_m, -10, 12);
-                const std::int64_t pop = uniform_i64(rng_m, 5'000'000, 150'000'000);
-                const std::int64_t adm = uniform_i64(rng_m, 800, 3000);
-                const std::int64_t price_pct = uniform_i64(rng_m, 70, 140);
-                const std::int64_t infl = uniform_i64(rng_m, 100, 800);
-                const std::int64_t demand = uniform_i64(rng_m, 3500, 7500);
-                m.utc_offset_minutes = static_cast<std::int32_t>(offset_hours * 60);
-                m.population = pop;
-                m.admissions_per_capita_milli = adm;
-                m.inflation_bp = infl;
-                m.demand_index = demand;
-                m.avg_ticket_price_minor =
-                    ticket_price_at_year(base.avg_ticket_price_minor * price_pct / 100, infl, start_year);
-                m.runtime_min = base.runtime_min;
-                m.runtime_max = base.runtime_max;
-            }
+            const std::int64_t pop_jitter = uniform_i64(rng_m, -300, 300);
+            const std::int64_t demand_jitter = uniform_i64(rng_m, -400, 400);
+            const std::int64_t infl_jitter = uniform_i64(rng_m, -40, 40);
+            m.population = t.population + (t.population / 10000) * pop_jitter;
+            m.admissions_per_capita_milli = t.admissions_per_capita_milli;
+            m.inflation_bp = t.inflation_bp + infl_jitter;
+            m.demand_index = clamp64(t.demand_index + demand_jitter, 1000, 10000);
+            m.avg_ticket_price_minor = ticket_price_at_year(t.avg_ticket_price_minor, t.inflation_bp, start_year);
+            m.per_dollar_micro = rate_at_year(t.per_dollar_micro, t.inflation_bp, start_year);
             const std::int32_t off = m.utc_offset_minutes;
             const std::int32_t abs_off = off < 0 ? -off : off;
             char tz[24] = {};
@@ -464,7 +404,11 @@ namespace greenlight::application::career
                     const std::int64_t vertical = uniform_i64(rng_c, 0, 4);
                     if (vertical == 0) c.roles = static_cast<std::uint8_t>(c.roles | kRoleDistributor);
                 }
-                const std::int64_t tickets = spec.base_tickets + c.reputation * spec.tickets_per_rep;
+                const std::int64_t home_tickets = m.population / 1'000 * m.admissions_per_capita_milli / 10'000 * m.demand_index;
+                const std::int64_t size_bp = std::min<std::int64_t>(10'000, isqrt(home_tickets * 100 / (kFullSizeHomeTickets / 1'000'000)));
+                std::int64_t tickets = (spec.base_tickets + c.reputation * spec.tickets_per_rep) * kMoneyScale / 10'000 * size_bp;
+                // The oldest studio of a very large market is one of the few that can pay for event films (ADR 0019).
+                if (established && home_tickets >= kGiantHomeTickets) tickets = std::max(tickets, kGiantStudioTickets);
                 if (!checked_mul(tickets, m.avg_ticket_price_minor, c.opening_cash_minor))
                 {
                     result.error = "Company opening cash overflows.";
@@ -701,7 +645,8 @@ namespace greenlight::application::career
                 return result;
             }
             const std::int64_t score_noise = uniform_i64(rng_h, 0, 30);
-            mv.audience_score = clamp64(mv.quality * 70 / 10000 + score_noise, 1, 100);
+            mv.quality = wide_rating(mv.quality); // after the gross: how old films are rated does not change what they earned
+            mv.audience_score = clamp64(mv.quality * 80 / 10000 + score_noise * 2 / 3, 1, 100);
             const std::int64_t dev_days = uniform_i64(rng_h, 240, 900);
             const std::int64_t post_days = uniform_i64(rng_h, 20, 120);
             mv.project_created_at = std::max(studio.founded_at, mv.released_at - dev_days * cal::kCalMinutesPerDay);

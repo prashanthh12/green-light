@@ -45,7 +45,7 @@ namespace greenlight::application::career
     /** Distributors advertise a return half as much as a premiere. */
     inline constexpr std::int64_t return_push_awareness(std::int64_t reputation) noexcept { return release_push_awareness(reputation) / 2; }
     /** Distributors expect little of a return: a fifth of what they ask of a new film. */
-    inline constexpr std::int64_t return_min_share_bp(std::int64_t reputation) noexcept { return distributor_min_share_bp(reputation) / 5; }
+    inline constexpr std::int64_t return_min_share_bp(std::int64_t reputation, bool realistic = false) noexcept { return distributor_min_share_bp(reputation, realistic) / 5; }
     inline constexpr std::int64_t kHistoryRunDays = 56;        // assumed length of runs from before the career
 
     // ------------------------------------------------------------ interest (bp of the interest in a new film)

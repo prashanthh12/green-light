@@ -2,6 +2,7 @@
 
 - **Status:** Accepted as **provisional** (T3). Every number below is a placeholder for balancing, not a design constant (GDD §24). The mechanisms are what this ADR fixes.
 - **Date:** 2026-12-16
+- **Ratings in new careers since ADR 0020 (2026-12-24):** the score of §6 and its parts are moved away from the middle when a film is finished. Reputation and fame move as fast as before.
 
 ## Context
 
@@ -31,7 +32,7 @@ ROADMAP T3 asks for autonomous studios that develop, cast, produce and market fi
 ### 2. Money (t3-fin-1)
 
 - **Currency:** each studio spends in its operating currency. Projects, fees, budgets and campaigns are all in that currency.
-- **No foreign exchange in T3:** campaigns are limited to markets that use the studio's currency. Asking fees for foreign talent are quoted with ticket-price parity: a fee is a number of cinema tickets in the studio's home market. No money changes currency, so no FX entries exist yet.
+- **No foreign exchange in T3:** campaigns are limited to markets that use the studio's currency. Asking fees for foreign talent are quoted with ticket-price parity: a fee is a number of cinema tickets in the studio's home market. (Replaced by ADR 0018: people from abroad now also look at what they would earn at home.) No money changes currency, so no FX entries exist yet.
 - **Ledger accounts:**
   - Existing: Cash `1000`, Owner equity `3000`.
   - Added: expense accounts Talent fees `5100`, Production costs `5200`, Marketing `5300`, Development `5400`. They are created on first use.
@@ -55,6 +56,8 @@ ROADMAP T3 asks for autonomous studios that develop, cast, produce and market fi
   | mid | 150,000 |
   | high | 400,000 |
   | tentpole | 900,000 |
+
+  **Since ADR 0019 (2026-12-24)** new careers multiply these amounts by 15, and prices of auditions, trailers and campaigns with them. A sixth class, mega (24,000,000 tickets), is new. Asking fees rise with the cube of popularity, and rival studios spend 30% of the budget on advertising. Careers from before keep the amounts here.
 
 - **Roles:** a project is created with roles for 1 director, 1 writer, 2 lead actors and 2 supporting actors. Greenlight needs a signed director, writer and first lead, plus a delivered script.
 - **Script drafts:**

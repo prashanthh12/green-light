@@ -2,6 +2,7 @@
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
+#include "exchange_rates.h"
 #include "world_data_pack.h"
 
 #include <chrono>
@@ -344,6 +345,7 @@ namespace greenlight::application::career
             n.demand_index = clamp64(s.demand_index + d_demand + (6000 - s.demand_index) / 120, 1000, 10000);
             if (!persistence::career::insert_market_snapshot(ctx.conn(), n, error_message)) return false;
         }
+        if (!review_exchange_rates(ctx.conn(), at, error_message)) return false;
         return ctx.schedule(cal::start_of_next_month(at), kPriorityMarketReview, "market.monthly_review", std::nullopt, "{}", error_message);
     }
 

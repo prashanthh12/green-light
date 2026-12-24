@@ -155,6 +155,39 @@ namespace greenlight::application::career
         return ok;
     }
 
+    bool CareerRuntime::budgets_for_player(std::vector<std::pair<std::string, std::int64_t>>& out, std::string& error)
+    {
+        out.clear();
+        std::int64_t player = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (player <= 0)
+        {
+            error = "No player studio.";
+            return false;
+        }
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        std::int64_t scale = kOldMoneyScale;
+        bool ok = money_scale(reader_, scale, &error);
+        for (BudgetTier t : kAllTiers)
+        {
+            std::int64_t cost = 0;
+            if (t == BudgetTier::Mega && !realistic(scale)) continue;
+            ok = ok && cost_worth(reader_, player, tier_tickets(t), cost, &error);
+            if (ok) out.emplace_back(budget_tier_name(t), cost);
+        }
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
     bool CareerRuntime::award_entry_options_for_player(std::int64_t award_event_id, AwardEntryOptions& out, std::string& error)
     {
         std::int64_t player = 0, now = 0;
@@ -298,6 +331,26 @@ namespace greenlight::application::career
             return false;
         }
         const bool ok = player > 0 && edition_options(reader_, player, movie_id, now, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
+    bool CareerRuntime::showcase_options_for_player(ShowcaseOptions& out, std::string& error)
+    {
+        std::int64_t player = 0, now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = player > 0 && showcase_options(reader_, player, now, out, &error);
         reader_.execute("COMMIT;");
         return ok;
     }

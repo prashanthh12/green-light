@@ -17,7 +17,7 @@ const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-produ
 	"cancelled": "Cancelled", "released": "Released", "catalogue": "Catalogue"}
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
 const ROLE_PROFESSION := {"director": "director", "writer": "writer", "lead_actor": "actor", "supporting_actor": "actor"}
-const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole"}
+const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole", "mega": "Mega"}
 const TASK_LABELS := {"preproduction": "Pre-production", "shooting": "Shooting", "postproduction": "Post-production"}
 const SLATE_FILTERS := [["Active slate", "active"], ["Finished films", "finished"], ["Cancelled", "cancelled"], ["Everything", ""]]
 
@@ -716,7 +716,7 @@ func _build_dialogs() -> void:
 	form.add_child(_label("Budget"))
 	_new_tier = OptionButton.new()
 	for t in _catalogue.get("budget_tiers", []):
-		_new_tier.add_item("%s (~%s tickets' worth)" % [TIER_LABELS.get(String(t.get("key", "")), ""), _group(int(t.get("tickets_worth", 0)))])
+		_new_tier.add_item("%s (%s)" % [TIER_LABELS.get(String(t.get("key", "")), ""), hq.home_money_short(int(t.get("cost_minor", 0)))])
 		_new_tier.set_item_metadata(_new_tier.item_count - 1, String(t.get("key", "")))
 	_new_tier.select(1)
 	form.add_child(_new_tier)
@@ -1131,7 +1131,7 @@ func _update_fatigue() -> void:
 	var tired: PackedStringArray = []
 	for m in o.get("markets", []):
 		if chosen.has(int(m.get("market_id", 0))) and int(m.get("fatigue", 0)) > 0:
-			tired.append("%s points in %s, %d days after %s" % [FranchisesPage.points(int(m.get("fatigue", 0))), m.get("name", ""), int(m.get("days_since", 0)), m.get("recent", "")])
+			tired.append("%s points in %s, %d days after %s" % [FranchisesPage.points(int(m.get("fatigue", 0))), CareerTheme.place(m.get("name")), int(m.get("days_since", 0)), m.get("recent", "")])
 	_release_fatigue.text = "Audiences are ready for another film of %s." % o.get("franchise", "") if tired.is_empty() else "On this date audiences are still tired of %s, which costs anticipation: %s. A later date costs less. Distributors do not count this in their forecast." % [
 		o.get("franchise", ""), "; ".join(tired)]
 	_release_fatigue.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED if tired.is_empty() else CareerTheme.AMBER_WARN)

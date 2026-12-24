@@ -24,6 +24,7 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/exchange_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -83,7 +84,7 @@ namespace
         dc::CareerSetup s;
         s.studio_name = "Lantern Hall Pictures";
         s.founder_name = "Avel Moreno";
-        s.home_market_code = "VRD";
+        s.home_market_code = "IND";
         s.capital_tier = capital;
         s.start_year = 2026;
         s.seed = seed;
@@ -359,8 +360,9 @@ namespace
               "producer cash received equals receipts");
         CHECK(scalar(c,
                   "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE "
-                  "s.producer_home_minor<>(CASE WHEN s.fx_denominator=s.fx_numerator THEN s.producer_minor ELSE s.producer_minor*s.fx_numerator/s.fx_denominator END);") == 0,
+                  "abs(s.producer_home_minor-s.producer_minor*1.0*s.fx_numerator/s.fx_denominator)>1;") == 0,
               "FX conversions follow the recorded rate");
+        REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
         CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
               "every signed term is a labelled test-only policy");
@@ -573,7 +575,7 @@ namespace
         p.at_minute = st.current_minute;
         std::int64_t amount = 0;
         std::string e;
-        CHECK(ac::tickets_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
+        CHECK(ac::cost_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
         p.lines = {{pc::kAccountCash, amount, 0}, {pc::kAccountEquity, 0, amount}};
         CHECK(pc::post_entry(svc.writer(), p, nullptr, &e), "fund: " + e);
         return true;
@@ -786,7 +788,7 @@ namespace
 
     bool ar001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
+        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
         const fs::path root = fresh_dir("ar001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(company_id||kind||executive||genre1||genre2||COALESCE(market_id,'')||strength_bp) FROM ancillary_buyer)||'/'||"
@@ -897,7 +899,7 @@ namespace
             const std::string cols = text_scalar(c, "SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info('" + t + "') ORDER BY cid);");
             const auto w = where.find(t);
             const std::string filter = older_saves::without_returns(t, w == where.end() ? std::string() : w->second);
-            std::string from_cols = cols; // T6.3: a film of a series is an ordinary film in an older game
+            std::string from_cols = older_saves::without_mega(cols); // T6.3: a film of a series is an ordinary film in an older game
             const std::string series = t == "project_plan" ? "origin_kind" : (t == "audience_snapshot" ? "source" : "");
             if (!series.empty())
             {
@@ -925,6 +927,7 @@ namespace
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
             CHECK(c.execute("UPDATE company SET status='inactive' WHERE id IN(SELECT company_id FROM ancillary_buyer);"), "nobody trades other rights, as in an older game");
+            CHECK(c.execute("UPDATE historical_release SET audience_score=min(audience_score,30);"), "and nobody asks for old films in cinemas");
             project = create_project(svc, "Paper Lanterns", "action", "low", why);
             CHECK(project != 0, why);
             REQUIRE(staff_core(svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
@@ -953,7 +956,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 12, "upgraded to schema 12");
+        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_buyer;") > 0, "networks, labels and goods companies arrive");
         REQUIRE(check_all(c, why));
@@ -964,7 +967,9 @@ namespace
         {
             const std::int64_t open = scalar(c, "SELECT COALESCE(max(id),0) FROM ancillary_talk WHERE status='open' AND kind='music' AND movie_id=" + n(movie) + ";");
             if (open > 0) CHECK(c.execute(("UPDATE ancillary_talk SET status='withdrawn',awaiting=NULL,closed_at=opened_at WHERE id=" + n(open) + ";").c_str()), c.last_error());
-            CHECK(sign(svc, terms(svc, "music", movie, buyer_of(c, "music")), why) > 0, why);
+            const std::int64_t label = scalar(c, "SELECT b.company_id FROM ancillary_buyer b WHERE b.kind='music' AND NOT EXISTS(SELECT 1 FROM ancillary_talk t WHERE t.buyer_id=b.company_id AND t.opened_at<=(SELECT current_minute FROM career) AND t.movie_id=" + n(movie) + ") ORDER BY b.company_id LIMIT 1;");
+            CHECK(label > 0, "a label that has not asked yet");
+            CHECK(sign(svc, terms(svc, "music", movie, label), why) > 0, why);
         }
         REQUIRE(advance_days(svc, 70, why));
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_statement;") > 0, "and the soundtrack sells");
@@ -1127,10 +1132,15 @@ namespace
         rival.amount_minor = 1'000'000;
         CHECK(code(offer_rights(*svc, rival)) == "invalid_command", "refused by the engine");
         CHECK(quote_of(*svc, terms(*svc, "satellite", s->big_movie, buyer_of(c, "satellite", abroad), 60)).problem.find("holds") == std::string::npos, "another market is free");
-        // Two goods companies can share the world.
-        ac::StudioArgs toys = terms(*svc, "merchandise", s->small_movie, buyer_of(c, "merchandise"));
+        // Two goods companies can share the world. For one in a richer country a small film at home is too small a deal (ADR 0018).
+        auto toy_maker_from = [&](std::int64_t market)
+        {
+            return scalar(c, "SELECT b.company_id FROM ancillary_buyer b JOIN company co ON co.id=b.company_id WHERE b.kind='merchandise' AND co.home_market_id=" + n(market) + " ORDER BY b.company_id LIMIT 1;");
+        };
+        ac::StudioArgs toys = terms(*svc, "merchandise", s->small_movie, toy_maker_from(home));
+        CHECK(quote_of(*svc, toys).low_minor > 0, "a company at home is interested: " + quote_of(*svc, toys).problem);
         CHECK(sign(*svc, toys, why) > 0, why);
-        ac::StudioArgs more = terms(*svc, "merchandise", s->small_movie, buyer_of(c, "merchandise", 0, 1));
+        ac::StudioArgs more = terms(*svc, "merchandise", s->small_movie, toy_maker_from(abroad));
         more.markets = {home, abroad};
         CHECK(!quote_of(*svc, more).problem.empty(), "home is taken");
         more.markets = {abroad};
@@ -1253,10 +1263,12 @@ namespace
         const std::string sales = "SELECT units FROM ancillary_performance WHERE grant_id=";
         const std::int64_t with = scalar(c, sales + n(deal) + ";"), without = scalar(c2, sales + n(rich) + ";");
         CHECK(without > 0 && with > without * 12 / 10, "a film in cinemas sells its songs: " + n(without) + " albums without it, " + n(with) + " with it");
-        CHECK(scalar(c2, "SELECT paid_minor FROM ancillary_performance WHERE grant_id=" + n(rich) + ";") == 0 &&
-                  scalar(c2, "SELECT sum(amount_minor) FROM ancillary_payment WHERE grant_id=" + n(rich) + " AND state='paid';") == deal_int(c2, rich, "fee_minor"),
-              "the advance is kept, nothing on top");
-        CHECK(inbox_count(c2, "rights.royalty") == 0, "and no letters about nothing");
+        const std::int64_t advance = deal_int(c2, rich, "fee_minor"), share = scalar(c2, "SELECT royalty_minor FROM ancillary_performance WHERE grant_id=" + n(rich) + ";"),
+                           extra = scalar(c2, "SELECT paid_minor FROM ancillary_performance WHERE grant_id=" + n(rich) + ";");
+        CHECK(scalar(c2, "SELECT sum(amount_minor) FROM ancillary_payment WHERE grant_id=" + n(rich) + " AND kind='fee' AND state='paid';") == advance && extra == std::max<std::int64_t>(0, share - advance),
+              "the advance is kept, and only what the songs earn beyond it is added: " + n(advance) + ", " + n(share) + ", " + n(extra));
+        CHECK(extra < advance && extra < paid / 4, "so little comes on top: " + n(extra) + " of an advance of " + n(advance) + ", " + n(paid) + " with the small advance");
+        CHECK((inbox_count(c2, "rights.royalty") > 0) == (extra > 0), "and no letters about nothing");
         REQUIRE(check_all(c, why));
         REQUIRE(check_all(c2, why));
         return true;

@@ -54,7 +54,7 @@ func setup(p_app) -> void:
 
 	var title := CareerTheme.heading("THE GREENLIGHT", 72)
 	box.add_child(title)
-	var sub := CareerTheme.muted("Run a film studio across a living, fictional world.", 17)
+	var sub := CareerTheme.muted("Run a film studio in a living world of cinema.", 17)
 	sub.autowrap_mode = TextServer.AUTOWRAP_OFF
 	box.add_child(sub)
 	box.add_child(_gap(18))
@@ -88,7 +88,7 @@ func setup(p_app) -> void:
 
 	var foot := HBoxContainer.new()
 	root.add_child(foot)
-	var note := CareerTheme.muted("Technical prototype. Rules and settlement terms are provisional.", 12)
+	var note := CareerTheme.muted("All people and companies are invented. Technical prototype: rules and settlement terms are provisional.", 12)
 	note.autowrap_mode = TextServer.AUTOWRAP_OFF
 	note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	note.size_flags_vertical = Control.SIZE_SHRINK_CENTER

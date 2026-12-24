@@ -84,6 +84,21 @@ static func mark_ceremony_seen(career_uuid: String, award_event_id: int) -> bool
 	return cfg.save(PATH) == OK
 
 
+## Showcases share the ceremonies' list of what has been watched; their keys carry an "s".
+static func showcase_seen(career_uuid: String, showcase_id: int) -> bool:
+	var cfg := ConfigFile.new()
+	if cfg.load(PATH) != OK:
+		return false
+	return bool(cfg.get_value("ceremonies_seen", "%s_s%d" % [career_uuid, showcase_id], false))
+
+
+static func mark_showcase_seen(career_uuid: String, showcase_id: int) -> bool:
+	var cfg := ConfigFile.new()
+	cfg.load(PATH)
+	cfg.set_value("ceremonies_seen", "%s_s%d" % [career_uuid, showcase_id], true)
+	return cfg.save(PATH) == OK
+
+
 ## Drops the watched-ceremony marks of one career (used when a test career is deleted).
 static func forget_career(career_uuid: String) -> void:
 	var cfg := ConfigFile.new()

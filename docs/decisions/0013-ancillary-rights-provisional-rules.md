@@ -4,6 +4,7 @@
 - **Date:** 2026-12-23
 - **Rule version:** `t6-ancillary-1` (id 22), in `engine/src/application/career/ancillary_rights.h`. Migration `010_ancillary_rights.sql`.
 - **Names:** all networks, record labels, goods companies and executives are fictional. No trademark check has been done.
+- **Amounts in new careers since ADR 0019 (2026-12-24):** fees, advances, the smallest deal and the income of networks, labels and goods companies are 15 times as large. A remake costs 15 times the base price and at most 15 times the old maximum.
 
 ## Context
 

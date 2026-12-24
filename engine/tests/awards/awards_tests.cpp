@@ -12,6 +12,7 @@
 // Pass a test directory as argv[1] and optionally an id filter as argv[2].
 
 #include "../../src/application/career/awards.h"
+#include "../../src/application/career/exchange_rates.h"
 #include "../../src/application/career/career_service.h"
 #include "../../src/application/career/career_world_builder.h"
 #include "../../src/application/career/release_operations.h"
@@ -24,6 +25,8 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/exchange_checks.h"
+#include "../support/older_saves.h"
 
 #include <algorithm>
 #include <chrono>
@@ -79,7 +82,7 @@ namespace
         dc::CareerSetup s;
         s.studio_name = "Lantern Hall Pictures";
         s.founder_name = "Avel Moreno";
-        s.home_market_code = "VRD";
+        s.home_market_code = "IND";
         s.capital_tier = dc::CapitalTier::Established;
         s.start_year = 2026;
         s.seed = seed;
@@ -300,7 +303,7 @@ namespace
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
             const std::int64_t markets = scalar(c, "SELECT count(*) FROM market;");
-            CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
+            CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
             CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=19;") == "t6-awards-1/provisional",
                   "awards rule version registered as provisional");
             CHECK(scalar(c, "SELECT count(*) FROM award_body WHERE scope='national';") == markets, "one national body per market");
@@ -365,9 +368,9 @@ namespace
             persistence::sqlite::apply_sqlite_configuration(c, persistence::sqlite::SqliteDatabaseConfig::delete_full(), nullptr, &e);
             std::vector<pc::Migration> t5(pc::career_migrations().begin(), pc::career_migrations().begin() + 6);
             CHECK(pc::migrate_career_database(c, t5, std::string(), nullptr, &e), "migrate to 6: " + e);
-            CHECK(pc::write_new_world(c, built.world, uuid5, "2026-12-17T00:00:00Z", &e), "write world: " + e);
+            CHECK(older_saves::write_world_without_rates(c, built.world, uuid5, "2026-12-17T00:00:00Z", &e), "write world: " + e);
             CHECK(ac::ensure_studio_operations(c, &e), "T3 bootstrap: " + e);
-            CHECK(ac::ensure_release_operations(c, &e), "T4 bootstrap: " + e);
+            CHECK(older_saves::with_old_economy(c, [&] { return ac::ensure_release_operations(c, &e); }), "T4 bootstrap: " + e);
             CHECK(scalar(c, "SELECT count(*) FROM sqlite_master WHERE name='award_body';") == 0, "T5 save has no award tables");
             const std::string lang = "(SELECT m.language_code FROM market m JOIN company co ON co.home_market_id=m.id WHERE co.id=" + kPlayer + ")";
             const std::string genre = "(SELECT code FROM genre ORDER BY code LIMIT 1)";
@@ -390,7 +393,7 @@ namespace
         std::string e;
         CHECK(svc5.open_career(uuid5, &e), "open T5 save: " + e);
         SqliteConnection& c5 = svc5.writer();
-        CHECK(scalar(c5, "PRAGMA user_version;") == 12, "upgraded to schema 12");
+        CHECK(scalar(c5, "PRAGMA user_version;") == 15, "upgraded to schema 15");
         CHECK(text_scalar(c5, "SELECT reason||'/'||run_id||'/'||after_rating FROM reputation_history;") == "release_verdict/77/5240",
               "reputation history kept through the table rebuild");
         CHECK(text_scalar(c5, "SELECT awareness||'/'||anticipation||'/'||source FROM audience_snapshot WHERE project_id=9001;") == "1234/2345/announcement",
@@ -682,7 +685,8 @@ namespace
               "fixture: ten times the budget in B");
         std::int64_t half = 0;
         std::string e;
-        CHECK(ac::tickets_worth(cb, state_of(b).player_company_id, ac::kAwardCampaignHalfTickets, half, &e), "half-saturation: " + e);
+        const std::int64_t held_in = scalar(cb, "SELECT COALESCE(b.market_id,0) FROM award_event e JOIN award_body b ON b.id=e.body_id WHERE e.id=" + n(ev) + ";");
+        CHECK(ac::cost_worth_in(cb, state_of(b).player_company_id, held_in, ac::kAwardCampaignHalfTickets, half, &e), "half-saturation: " + e);
         const std::int64_t campaigned = films.front();
         for (std::int64_t movie : films)
         {
@@ -791,7 +795,7 @@ namespace
         CHECK(intl.ok && intl.total >= 2 && field(intl.rows[0], "market_code") != nullptr && field(intl.rows[0], "market_code")->s == "ALL",
               "the international awards span all markets");
         r.role.clear();
-        r.market_id = scalar(c, "SELECT id FROM market WHERE code='VRD';");
+        r.market_id = scalar(c, "SELECT id FROM market WHERE code='IND';");
         const pc::QueryPage home = svc->page(r);
         CHECK(home.ok && home.total == scalar(c, "SELECT count(*) FROM award_event e JOIN award_body b ON b.id=e.body_id WHERE b.market_id=" + n(r.market_id) + ";"),
               "market filter");
@@ -1001,13 +1005,17 @@ namespace
                         "WHERE ca.award_event_id=" + n(intl) + " AND n.person_id IS NOT NULL AND (SELECT count(*) FROM person_popularity pp WHERE "
                         "pp.person_id=n.person_id AND pp.at_minute=r.finalized_at)<2;") == 0,
               "international winners gain popularity in several markets");
-        const std::string price = "(SELECT s.avg_ticket_price_minor FROM market_snapshot s JOIN company co ON co.home_market_id=s.market_id WHERE co.id=n.company_id "
+        // A prize is worth so many tickets of the country that gives it, in the producer's money at the exchange rate of the day.
+        const std::string price = "(SELECT s.avg_ticket_price_minor FROM market_snapshot s WHERE s.market_id=COALESCE(b.market_id,co.home_market_id) "
                                   "AND s.at_minute<=r.finalized_at ORDER BY s.at_minute DESC LIMIT 1)";
-        CHECK(scalar(c, "SELECT count(*) FROM award_result r JOIN award_nomination n ON n.id=r.nomination_id JOIN award_category ca ON ca.id=r.category_id "
-                        "JOIN award_event e ON e.id=ca.award_event_id JOIN award_body b ON b.id=e.body_id WHERE r.prize_minor<>" + price + "*"
+        const std::string prizes = " FROM award_result r JOIN award_nomination n ON n.id=r.nomination_id JOIN award_category ca ON ca.id=r.category_id JOIN company co ON co.id=n.company_id "
+                                   "JOIN award_event e ON e.id=ca.award_event_id JOIN award_body b ON b.id=e.body_id JOIN market mk ON mk.id=COALESCE(b.market_id,co.home_market_id) ";
+        CHECK(scalar(c, "SELECT count(*)" + prizes + "WHERE abs(r.prize_minor-" + price + "*"
                         "CASE ca.code WHEN 'grand_prize' THEN 15000 WHEN 'jury_prize' THEN 6000 WHEN 'best_film' THEN 20000 ELSE 5000 END*"
-                        "CASE b.scope WHEN 'international' THEN 2 ELSE 1 END;") == 0,
-              "prizes match their category and scope");
+                        "CASE b.scope WHEN 'international' THEN 2 ELSE 1 END*" + exchange_checks::rate("mk.currency_code", "co.operating_currency", "r.finalized_at", "<=") + ")>1.5;") == 0,
+              "prizes match their category, scope and country");
+        std::printf("       %lld of %lld prizes came from abroad\n", (long long)scalar(c, "SELECT count(*)" + prizes + "WHERE mk.id<>co.home_market_id;"),
+                    (long long)scalar(c, "SELECT count(*)" + prizes + ";"));
         CHECK(scalar(c, "SELECT count(*) FROM award_result r JOIN award_nomination n ON n.id=r.nomination_id WHERE r.prize_currency_code<>"
                         "(SELECT operating_currency FROM company WHERE id=n.company_id);") == 0,
               "prizes are paid in the producer's currency");

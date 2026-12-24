@@ -46,6 +46,7 @@ namespace greenlight::application::career
         std::int64_t admissions_per_capita_milli = 0;
         std::int64_t avg_ticket_price_minor = 0;
         std::int64_t inflation_bp = 0;
+        std::int64_t per_dollar_micro = 0;
         std::int64_t demand_index = 0;
         std::uint32_t name_style = 0U;
         std::uint32_t runtime_min = 90U;
@@ -152,6 +153,7 @@ namespace greenlight::application::career
         domain::career::CareerSetup setup;
         domain::career::WorldCounts counts;
         std::int64_t start_minute = 0;
+        std::int64_t money_scale = 15; // kMoneyScale in studio_rules.h (ADR 0019)
         std::int64_t player_company_id = 0;
         std::int64_t player_market_id = 0;
         std::vector<RuleRow> rules;

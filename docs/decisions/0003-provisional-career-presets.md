@@ -2,6 +2,7 @@
 
 - **Status:** Accepted as **provisional** (T2.2). Economy tuning will replace these values; the mechanism stays.
 - **Date:** 2026-12-14
+- **Points 1 and 2 are replaced by ADR 0017 (2026-12-24):** countries, continents and currencies are real now. The rest of this decision stands.
 
 ## Context
 
@@ -16,6 +17,7 @@ ROADMAP T2.2 needs initial career presets (country, currency, language/market, s
    - Established: 600,000 tickets (default)
    - Major: 2,500,000 tickets
    - Custom: 20,000 – 50,000,000 tickets
+   - **Replaced by ADR 0019 (2026-12-24):** 15 times as much in new careers. Indie 2,250,000, Established 9,000,000 (default), Major 37,500,000, Custom 300,000 – 750,000,000.
 
    Past or future start years scale the 2026 price by the market's inflation, using integer compounding.
 4. **Start years 1970–2060**, default 2026. A career starts on 1 January at 00:00.

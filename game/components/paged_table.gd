@@ -3,13 +3,15 @@ extends VBoxContainer
 # Paged, sortable table over a GreenlightCareer read model (query_page).
 # Columns: [{key, title, sort?, fmt?, width?, align?}]
 #   fmt: "text" (default), "int", "date" (uses <key>_date), "datetime",
-#        "money" (whole units, uses money_lookup by currency), "pct_bp",
+#        "money" (short, as "$12.5M" or "₹45 crore", uses money_lookup by currency), "pct_bp",
 #        "rating" (0..10000 shown as 0..100.0), "bool"
 #   fallback: another key shown when the column's value is null
 #   art: a picture before the text - "poster" (the row's film), "crest" (the
-#        company named in the column), "event" or "mail" (an icon by kind)
+#        company named in the column), "event" or "mail" (an icon by kind),
+#        "news" (an icon by topic, amber for a rumour)
 #   bar: true draws the figure's size behind it, as a share of the page's
 #        largest (ratings: of 100); the figure itself stays readable
+#   blank: true leaves the cell empty, not "-", where most rows have no value
 #   tones: value -> colour for a status column
 #   whole: true never cuts the text short, as with figures and codes
 #   spare: 1 or more leaves the column out where the table is too narrow for
@@ -301,6 +303,9 @@ func _set_art(item: TreeItem, i: int, row: Dictionary, c: Dictionary) -> void:
 		"event":
 			item.set_icon(i, Icons.tex(Icons.event_icon(String(row.get("kind", ""))), 20))
 			item.set_icon_modulate(i, CareerTheme.BORDER_SOFT)
+		"news":
+			item.set_icon(i, Icons.tex(Icons.news_icon(String(row.get("topic", ""))), 20))
+			item.set_icon_modulate(i, CareerTheme.AMBER_WARN if String(row.get("reliability", "")) == "rumour" else CareerTheme.BORDER_SOFT)
 		"mail":
 			item.set_icon(i, Icons.tex(Icons.mail_icon(String(row.get("kind", ""))), 20))
 			item.set_icon_modulate(i, CareerTheme.BORDER_SOFT if row.get("read_at") != null else CareerTheme.AMBER_WARN)
@@ -378,7 +383,7 @@ func _format(row: Dictionary, c: Dictionary) -> String:
 	if v == null and c.has("fallback"):
 		v = row.get(String(c.get("fallback")))
 	if v == null:
-		return "-"
+		return "" if bool(c.get("blank", false)) else "-"
 	if c.has("list_labels"):
 		var names: Dictionary = c.get("list_labels")
 		var parts: PackedStringArray = []
@@ -398,11 +403,7 @@ func _format(row: Dictionary, c: Dictionary) -> String:
 		"money":
 			var code := String(row.get(String(c.get("currency_key", "currency_code")), ""))
 			var info: Dictionary = money_lookup.get(code, {"symbol": code, "scale": 2})
-			var scale: int = int(info.get("scale", 2))
-			var whole: int = int(v)
-			for _i in scale:
-				whole /= 10
-			return client.native.format_money(whole, 0, String(info.get("symbol", code)))
+			return client.native.format_money_short(int(v), int(info.get("scale", 2)), String(info.get("symbol", code)))
 		"money_exact":
 			var code2 := String(row.get(String(c.get("currency_key", "currency_code")), ""))
 			var info2: Dictionary = money_lookup.get(code2, {"symbol": code2, "scale": 2})

@@ -4,6 +4,7 @@
 - **Date:** 2026-12-22
 - **Rule version:** `t6-formats-1` (id 20), in `engine/src/application/career/premium_formats.h`. Migration `008_premium_formats.sql`.
 - **Names:** all format and company names are fictional. No trademark check has been done.
+- **Amounts in new careers since ADR 0019 (2026-12-24):** licences and masters cost 15 times the tickets named here. Cameras are still a share of the budget, which has grown itself. Mega films get three masters from rival studios, like tentpoles.
 
 ## Context
 
@@ -73,7 +74,7 @@ The roadmap's T6.1 gate asks for technical preparation, partnerships, format com
 ### Money
 
 - Everything a studio pays goes to account `5600 Premium formats` under the project, so it counts in the film's profit.
-- The partner books `4500 Technology licensing` in its own currency, converted at ticket-price parity like theatrical settlements.
+- The partner books `4500 Technology licensing` in its own currency, converted at the exchange rate like theatrical settlements (ADR 0018).
 - The licence is a **fixed fee** (`fee_policy='fixed_licence'`). The partner takes no share of ticket receipts, because the theatrical settlement policy is not approved.
 
 ### NPC studios

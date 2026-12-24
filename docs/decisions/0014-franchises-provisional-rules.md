@@ -4,6 +4,7 @@
 - **Date:** 2026-12-23
 - **Rule version:** `t6-franchise-1` (id 23), in `engine/src/application/career/franchises.h`. Migration `011_franchises.sql`.
 - **Names:** all franchises, characters and films are fictional. No trademark check has been done.
+- **Amounts in new careers since ADR 0019 (2026-12-24):** the base price of a crossover and its maximum are 15 times as large. Rival studios pay a returning lead up to 37.5% of the budget; what that means for sequels is measured there.
 
 ## Context
 

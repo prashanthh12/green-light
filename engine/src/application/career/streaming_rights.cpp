@@ -50,16 +50,18 @@ namespace greenlight::application::career
             std::int64_t id = 0;
             std::string name;
             std::string currency;
+            std::int64_t home = 0; // the market its books are kept in; its budget counts tickets there
             bool active = false;
             std::string executive;
             std::string genre1;
             std::string genre2;
             std::int64_t launched_at = 0;
             std::map<std::int64_t, std::int64_t> subscribers; // by market
-            std::int64_t total_subscribers() const
+            /** Its members, each counted by what a ticket is worth where they live. */
+            std::int64_t members_worth(const std::map<std::int64_t, MarketFacts>& markets) const
             {
                 std::int64_t n = 0;
-                for (const auto& s : subscribers) n += s.second;
+                for (const auto& s : subscribers) n += counted_in(markets, s.second, s.first, home);
                 return n;
             }
         };
@@ -69,7 +71,7 @@ namespace greenlight::application::career
             out.reset();
             {
                 Sql q(conn,
-                    "SELECT c.id,c.name,c.operating_currency,c.status='active',f.executive,f.genre1,f.genre2,f.launched_at "
+                    "SELECT c.id,c.name,c.operating_currency,c.status='active',f.executive,f.genre1,f.genre2,f.launched_at,c.home_market_id "
                     "FROM platform_profile f JOIN company c ON c.id=f.company_id WHERE c.id=?;");
                 q.i(id);
                 if (q.next())
@@ -83,6 +85,7 @@ namespace greenlight::application::career
                     p.genre1 = q.col_t(5);
                     p.genre2 = q.col_t(6);
                     p.launched_at = q.col_i(7);
+                    p.home = q.col_i(8);
                     out = std::move(p);
                 }
                 if (!q.ok()) return q.fail_into(e);
@@ -166,6 +169,7 @@ namespace greenlight::application::career
                 }
             }
             const std::int64_t fresh = freshness_at(f, t.starts_at);
+            std::int64_t worth = 0; // the views, each counted by what a ticket is worth where it is watched
             for (std::int64_t m : t.markets)
             {
                 const auto mit = markets.find(m);
@@ -179,9 +183,10 @@ namespace greenlight::application::career
                 views = scaled(views, language_bp(f, mit->second.language, t.languages), 10'000);
                 views = scaled(views, fresh, 10'000);
                 out.views_year += views;
+                worth += counted_in(markets, views, m, p.home);
             }
             out.views_12_weeks = out.views_year * kViews12WeeksPct / 100;
-            std::int64_t fair = scaled(out.views_year, kViewValueBp, 10'000);
+            std::int64_t fair = scaled(worth, kViewValueBp * money_scale_of(markets), 10'000);
             fair = scaled(fair, license_term_bp(t.months), 10'000);
             if (!t.exclusive) fair = scaled(fair, kNonExclusiveBp, 10'000);
             std::int64_t others = 0;
@@ -190,7 +195,8 @@ namespace greenlight::application::career
             if (out.premiere) fair = scaled(fair, kPremiereBp, 10'000);
             if (out.unseen && !screened) fair = scaled(fair, kUnseenBp, 10'000);
             out.fair_tickets = fair;
-            return tickets_worth(conn, f.owner_id, fair, out.fair_minor, e);
+            out.fair_minor = paid_in(markets, fair, p.home, f.owner_market);
+            return true;
         }
 
         std::int64_t bonus_target_for(const LicenseAppraisal& a, std::int64_t bonus_bp)
@@ -208,20 +214,24 @@ namespace greenlight::application::career
             return scaled(v, 10'000, 10'000 + t.bonus_bp * 3 / 10);
         }
 
-        std::int64_t film_budget_tickets(const Platform& p) // a month
+        /** Nobody signs anything smaller. */
+        std::int64_t least(const std::map<std::int64_t, MarketFacts>& markets) { return kMinDealTickets * money_scale_of(markets); }
+
+        std::int64_t film_budget_tickets(const Platform& p, const std::map<std::int64_t, MarketFacts>& markets) // a month
         {
-            return scaled(scaled(p.total_subscribers(), kSubscriptionTicketsBp, 10'000), kFilmBudgetBp, 10'000);
+            return scaled(scaled(p.members_worth(markets), kSubscriptionTicketsBp, 10'000), kFilmBudgetBp * money_scale_of(markets), 10'000);
         }
 
         /** What is left (tickets) of twelve months' film budget after the licences signed in the past year. */
-        bool budget_left(SqliteConnection& conn, const Platform& p, std::int64_t now, std::int64_t& out, std::string* e)
+        bool budget_left(SqliteConnection& conn, const Platform& p, const std::map<std::int64_t, MarketFacts>& markets, std::int64_t now, std::int64_t& out,
+                         std::string* e)
         {
             std::int64_t price = 0, spent = 0;
             if (!tickets_worth(conn, p.id, 1, price, e)) return false;
             Sql q(conn, "SELECT COALESCE(sum(platform_fee_minor),0) FROM rights_grant WHERE grantee_id=? AND state<>'draft' AND signed_at>?;");
             q.i(p.id).i(now - 365 * kDay);
             if (!q.one(spent, e)) return false;
-            out = std::max<std::int64_t>(0, film_budget_tickets(p) * 12 - spent / std::max<std::int64_t>(1, price));
+            out = std::max<std::int64_t>(0, film_budget_tickets(p, markets) * 12 - spent / std::max<std::int64_t>(1, price));
             return true;
         }
 
@@ -275,7 +285,7 @@ namespace greenlight::application::career
             for (std::int64_t m : t.markets)
             {
                 if (markets.count(m) == 0U) return refuse("Unknown market.");
-                if (platform->subscribers.count(m) == 0U) return refuse(platform->name + " has no service in " + markets.at(m).name + ".");
+                if (platform->subscribers.count(m) == 0U) return refuse(platform->name + " has no service in " + in_sentence(markets.at(m).name) + ".");
             }
             if (t.languages.empty()) return refuse("Choose at least one language.");
             if (std::set<std::string>(t.languages.begin(), t.languages.end()).size() != t.languages.size()) return refuse("Each language can be listed once.");
@@ -307,7 +317,7 @@ namespace greenlight::application::career
                 const std::int64_t earliest = it->second + kMinTheatricalWindowDays * kDay;
                 if (t.starts_at < earliest)
                 {
-                    return refuse("Cinemas in " + markets.at(m).name + " keep the film for " + num(kMinTheatricalWindowDays) +
+                    return refuse("Cinemas in " + in_sentence(markets.at(m).name) + " keep the film for " + num(kMinTheatricalWindowDays) +
                                   " days first: streaming there can start on " + date_text(earliest) + ".");
                 }
             }
@@ -320,7 +330,7 @@ namespace greenlight::application::career
             for (std::int64_t m : t.markets)
             {
                 const auto it = markets.find(m);
-                if (it != markets.end()) where.push_back(it->second.name);
+                if (it != markets.end()) where.push_back(in_sentence(it->second.name));
             }
             for (const std::string& l : t.languages)
             {
@@ -621,12 +631,12 @@ namespace greenlight::application::career
             LicenseAppraisal a;
             if (!appraise(conn, *film, *platform, markets, t, a, e)) return false;
 
-            // The platform's side is converted once, at ticket-price parity, and never repriced.
-            std::int64_t from_price = 0, to_price = 0;
-            if (!tickets_worth(conn, n.producer_id, 1, from_price, e) || !tickets_worth(conn, n.platform_id, 1, to_price, e)) return false;
+            // The platform's side is converted once, at the exchange rate of the day, and never repriced.
+            ExchangeQuote rate;
+            if (!exchange_quote(conn, o.currency, platform->currency, rate, e)) return false;
             const std::int64_t bonus = scaled(t.fee_minor, t.bonus_bp, 10'000);
-            const std::int64_t platform_fee = std::max<std::int64_t>(1, scaled(t.fee_minor, to_price, std::max<std::int64_t>(1, from_price)));
-            const std::int64_t platform_bonus = bonus > 0 ? std::max<std::int64_t>(1, scaled(bonus, to_price, std::max<std::int64_t>(1, from_price))) : 0;
+            const std::int64_t platform_fee = std::max<std::int64_t>(1, rate(t.fee_minor));
+            const std::int64_t platform_bonus = bonus > 0 ? std::max<std::int64_t>(1, rate(bonus)) : 0;
             std::int64_t available = 0;
             if (!pc::available_cash(conn, n.platform_id, platform->currency, available, e)) return false;
             if (available < platform_fee + platform_bonus)
@@ -823,12 +833,9 @@ namespace greenlight::application::career
             if (!why.empty()) return close_negotiation(conn, n.id, "withdrawn", why, ctx.now(), e);
             LicenseAppraisal a;
             std::int64_t left = 0, left_minor = 0;
-            if (!appraise(conn, *film, *platform, markets, t, a, e) || !budget_left(conn, *platform, ctx.now(), left, e) ||
-                !tickets_worth(conn, n.producer_id, left, left_minor, e))
-            {
-                return false;
-            }
-            if (std::min(a.fair_tickets, left) < kMinDealTickets) return close_negotiation(conn, n.id, "withdrawn", "", ctx.now(), e);
+            if (!appraise(conn, *film, *platform, markets, t, a, e) || !budget_left(conn, *platform, markets, ctx.now(), left, e)) return false;
+            left_minor = paid_in(markets, left, platform->home, film->owner_market);
+            if (std::min(a.fair_tickets, left) < least(markets)) return close_negotiation(conn, n.id, "withdrawn", "", ctx.now(), e);
             studio_detail::CompanyInfo producer;
             if (!studio_detail::load_company(conn, n.producer_id, producer, e)) return false;
             t.fee_minor = round_price(std::min(fee_limit(a, t, n.mood), left_minor) * 78 / 100, unit_of(conn, producer.currency));
@@ -863,13 +870,14 @@ namespace greenlight::application::career
             if (!why.empty()) return decline(why);
             LicenseAppraisal a;
             std::int64_t left = 0, left_minor = 0, rounds = 0;
-            if (!appraise(conn, *film, *platform, markets, asked.terms, a, e) || !budget_left(conn, *platform, ctx.now(), left, e) ||
-                !tickets_worth(conn, n.producer_id, left, left_minor, e) || !producer_rounds(conn, n.id, rounds, e))
+            if (!appraise(conn, *film, *platform, markets, asked.terms, a, e) || !budget_left(conn, *platform, markets, ctx.now(), left, e) ||
+                !producer_rounds(conn, n.id, rounds, e))
             {
                 return false;
             }
-            if (a.fair_tickets < kMinDealTickets) return decline("Too few of our members would watch it.");
-            if (left < kMinDealTickets) return decline("Our film budget is spent for now.");
+            left_minor = paid_in(markets, left, platform->home, film->owner_market);
+            if (a.fair_tickets < least(markets)) return decline("Too few of our members would watch it.");
+            if (left < least(markets)) return decline("Our film budget is spent for now.");
             const std::int64_t limit = std::min(fee_limit(a, asked.terms, n.mood), left_minor);
             if (asked.terms.fee_minor <= limit)
             {
@@ -1066,12 +1074,12 @@ namespace greenlight::application::career
         }
 
         /** A month of subscriptions. What is not needed for film licences runs the service and pays for everything else on it. */
-        bool book_subscriptions(StudioContext& ctx, const Platform& p, std::string* e)
+        bool book_subscriptions(StudioContext& ctx, const Platform& p, const std::map<std::int64_t, MarketFacts>& markets, std::string* e)
         {
             SqliteConnection& conn = ctx.conn();
-            const std::int64_t tickets = scaled(p.total_subscribers(), kSubscriptionTicketsBp, 10'000);
+            const std::int64_t tickets = scaled(p.members_worth(markets), kSubscriptionTicketsBp, 10'000);
             std::int64_t revenue = 0, budget = 0, available = 0;
-            if (!tickets_worth(conn, p.id, tickets, revenue, e) || !tickets_worth(conn, p.id, film_budget_tickets(p), budget, e) ||
+            if (!tickets_worth(conn, p.id, tickets, revenue, e) || !tickets_worth(conn, p.id, film_budget_tickets(p, markets), budget, e) ||
                 !pc::available_cash(conn, p.id, p.currency, available, e))
             {
                 return false;
@@ -1097,7 +1105,7 @@ namespace greenlight::application::career
             SqliteConnection& conn = ctx.conn();
             const std::int64_t now = ctx.now();
             std::int64_t left = 0;
-            if (!budget_left(conn, p, now, left, e)) return false;
+            if (!budget_left(conn, p, markets, now, left, e)) return false;
             {
                 std::vector<std::pair<std::int64_t, std::int64_t>> ending; // movie, producer
                 Sql q(conn,
@@ -1120,7 +1128,7 @@ namespace greenlight::application::career
                     if (!open_negotiation(ctx, movie, p.id, producer, "platform", n, e) || !schedule_turn(ctx, n.id, 0, 1, 12, e)) return false;
                 }
             }
-            if (left < kMinDealTickets) return true;
+            if (left < least(markets)) return true;
 
             std::vector<std::pair<std::int64_t, std::int64_t>> films;
             {
@@ -1154,7 +1162,7 @@ namespace greenlight::application::career
                 t.languages.assign(languages.begin(), languages.end());
                 LicenseAppraisal a;
                 if (!appraise(conn, *f, p, markets, t, a, e)) return false;
-                if (a.fair_tickets >= 2 * kMinDealTickets && a.fair_tickets <= left) found.push_back(Candidate{a.fair_tickets, movie, producer});
+                if (a.fair_tickets >= 2 * least(markets) && a.fair_tickets <= left) found.push_back(Candidate{a.fair_tickets, movie, producer});
             }
             std::sort(found.begin(), found.end(), [](const Candidate& x, const Candidate& y)
             {
@@ -1244,13 +1252,34 @@ namespace greenlight::application::career
             if (returning && starts <= release_at) continue; // who has it at home may still come to see it on a big screen
             if (q.col_i(4) != 0 && starts < release_at + kMinTheatricalWindowDays * kDay)
             {
-                reason = q.col_t(0) + " streams the film in " + q.col_t(3) + " from " + date_text(starts) + ". Cinemas there need to open it at least " +
+                reason = q.col_t(0) + " streams the film in " + in_sentence(q.col_t(3)) + " from " + date_text(starts) + ". Cinemas there need to open it at least " +
                          num(kMinTheatricalWindowDays) + " days earlier.";
                 return true;
             }
         }
         return q.ok() ? true : q.fail_into(e);
     }
+
+    namespace
+    {
+        /** Why this platform does not talk about this film yet, after talks that failed; empty when it does. */
+        bool talks_pause(SqliteConnection& conn, std::int64_t movie_id, std::int64_t platform_id, const std::string& platform, std::int64_t now,
+                         std::string& why, std::string* e)
+        {
+            std::optional<std::int64_t> closed;
+            Sql q(conn,
+                "SELECT max(k.closed_at) FROM license_negotiation k WHERE k.movie_id=? AND k.platform_id=? AND k.status IN('declined','withdrawn','expired') "
+                "AND EXISTS(SELECT 1 FROM license_offer o WHERE o.negotiation_id=k.id);");
+            q.i(movie_id).i(platform_id);
+            if (q.next()) closed = q.col_opt(0);
+            if (!q.ok()) return q.fail_into(e);
+            if (closed.has_value() && now < *closed + kReopenDays * kDay)
+            {
+                why = "Talks with " + platform + " about this film just ended. Ask again after " + date_text(*closed + kReopenDays * kDay) + ".";
+            }
+            return true;
+        }
+    } // namespace
 
     bool license_quote(SqliteConnection& conn, std::int64_t company_id, std::int64_t movie_id, std::int64_t platform_id, const LicenseTerms& terms,
                        std::int64_t now, LicenseQuote& out, std::string* e)
@@ -1309,7 +1338,9 @@ namespace greenlight::application::career
         Sql q(conn, "SELECT id FROM license_negotiation WHERE movie_id=? AND platform_id=? AND status='open';");
         q.i(movie_id).i(platform_id);
         if (q.next()) out.open_negotiation_id = q.col_i(0);
-        return q.ok() ? true : q.fail_into(e);
+        if (!q.ok()) return q.fail_into(e);
+        // The dialog says so before an offer is written, not after it is sent.
+        return out.open_negotiation_id > 0 || !out.problem.empty() || talks_pause(conn, movie_id, platform_id, platform->name, now, out.problem, e);
     }
 
     // =====================================================================
@@ -1353,18 +1384,9 @@ namespace greenlight::application::career
         }
         else
         {
-            std::optional<std::int64_t> closed;
-            Sql q(conn,
-                "SELECT max(k.closed_at) FROM license_negotiation k WHERE k.movie_id=? AND k.platform_id=? AND k.status IN('declined','withdrawn','expired') "
-                "AND EXISTS(SELECT 1 FROM license_offer o WHERE o.negotiation_id=k.id);");
-            q.i(movie_id).i(platform_id);
-            if (q.next()) closed = q.col_opt(0);
-            if (!q.ok()) return from_error(q.error());
-            if (closed.has_value() && ctx.now() < *closed + kReopenDays * kDay)
-            {
-                return OpResult::error("invalid_stage", "Talks with " + platform->name + " about this film just ended. Ask again after " +
-                                                            date_text(*closed + kReopenDays * kDay) + ".");
-            }
+            std::string pause;
+            if (!talks_pause(conn, movie_id, platform_id, platform->name, ctx.now(), pause, &e)) return from_error(e);
+            if (!pause.empty()) return OpResult::error("invalid_stage", pause);
             Negotiation fresh;
             if (!open_negotiation(ctx, movie_id, platform_id, actor, "producer", fresh, &e)) return from_error(e);
             n = fresh;
@@ -1497,7 +1519,7 @@ namespace greenlight::application::career
             t.languages.assign(languages.begin(), languages.end());
             LicenseAppraisal a;
             if (!appraise(conn, *film, *p, markets, t, a, e)) return false;
-            if (a.fair_tickets >= kMinDealTickets && a.fair_minor > best)
+            if (a.fair_tickets >= least(markets) && a.fair_minor > best)
             {
                 best = a.fair_minor;
                 best_platform = id;
@@ -1620,7 +1642,7 @@ namespace greenlight::application::career
                 "INSERT INTO streaming_title(grant_id,market_id,awareness,interest_ppm,satisfaction,completion_bp,reported_until) VALUES(?,?,?,?,?,?,?);");
             ins.i(g->id).i(m).i(awareness).i(interest).i(satisfaction).i(clampv(completion_for(satisfaction) + uniform_i64(ctx.rng(), -200, 200), 500, 9'800)).i(now);
             if (!ins.exec(e)) return false;
-            names.push_back(markets.at(m).name);
+            names.push_back(in_sentence(markets.at(m).name));
         }
         if (!film->run_planned)
         {
@@ -1740,7 +1762,7 @@ namespace greenlight::application::career
         for (std::int64_t id : platforms)
         {
             std::optional<Platform> p;
-            if (!load_platform(conn, id, p, e) || !book_subscriptions(ctx, *p, e) || !look_for_films(ctx, *p, markets, e)) return false;
+            if (!load_platform(conn, id, p, e) || !book_subscriptions(ctx, *p, markets, e) || !look_for_films(ctx, *p, markets, e)) return false;
             names.push_back(p->name);
         }
         if (counted == 0 && !names.empty() &&
@@ -1828,7 +1850,7 @@ namespace greenlight::application::career
             const auto& genres = genre_catalogue();
             const std::uint32_t first = uniform_index(rng, genres.size());
             const std::uint32_t second = (first + 1U + uniform_index(rng, genres.size() - 1U)) % static_cast<std::uint32_t>(genres.size());
-            const std::uint32_t style = static_cast<std::uint32_t>((c.home - 1) % static_cast<std::int64_t>(kNameStyleCount));
+            const std::uint32_t style = name_style_of_market(c.home);
             Sql ins(conn, "INSERT INTO platform_profile(company_id,executive,genre1,genre2,launched_at,rule_version_id) VALUES(?,?,?,?,?,?);");
             ins.i(c.id).t(make_person_name(rng, style)).t(genres[first].code).t(genres[second].code).i(std::max(launch, cal::start_of_day(c.founded_at))).i(kRuleStreaming);
             if (!ins.exec(&e)) return abort(e);

@@ -7,6 +7,7 @@
 #include "ancillary_rights.h"
 #include "franchises.h"
 #include "rereleases.h"
+#include "media.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -101,6 +102,8 @@ namespace greenlight::application::career
         /** Asking fee the player would be quoted for `person_id` in `role_kind` (read connection, never blocks the writer). */
         bool talent_quote_for_player(std::int64_t person_id, const std::string& role_kind, std::int64_t& out_fee_minor,
                                      std::string& error);
+        /** What a film of each budget class costs the player to make (read connection). Classes this career does not have are left out. */
+        bool budgets_for_player(std::vector<std::pair<std::string, std::int64_t>>& out, std::string& error);
         /** Whether a distributor would take the player's film in a market, from public forecasts (read connection). */
         bool distribution_quote_for_player(std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,
                                            DistributionQuote& out, std::string& error);
@@ -119,6 +122,8 @@ namespace greenlight::application::career
         /** T6.5: what the player may expect of a film's return to cinemas, and which new editions can be made. */
         bool rerelease_outlook_for_player(const ReturnRequest& request, RereleaseOutlook& out, std::string& error);
         bool edition_options_for_player(std::int64_t movie_id, EditionOptions& out, std::string& error);
+        /** What the player could show at a showcase, and what the stages cost. */
+        bool showcase_options_for_player(ShowcaseOptions& out, std::string& error);
         const std::filesystem::path& careers_root() const noexcept { return root_; }
 
         /** Test seam: runs `fn` on the worker with exclusive access to the service. */

@@ -266,7 +266,7 @@ func _film_status() -> String:
 
 
 func _terms_text(r: Dictionary) -> String:
-	return "%s rights in %s, %d months from %s, in %s" % [EXCLUSIVE_LABELS.get(str(int(r.get("exclusive", 0))), ""), String(r.get("markets", "")).replace(",", ", ").replace(",  ", ", "),
+	return "%s rights in %s, %d months from %s, in %s" % [EXCLUSIVE_LABELS.get(str(int(r.get("exclusive", 0))), ""), CareerTheme.place(r.get("markets")),
 		int(r.get("months", 0)), r.get("starts_at_date", ""), String(r.get("languages", "")).replace(",", ", ").replace(",  ", ", ")]
 
 
@@ -334,7 +334,7 @@ func _grant_card(g: Dictionary) -> void:
 	card.add_child(box)
 	box.add_child(CareerTheme.heading("%s: %s" % [g.get("platform_name", ""), {"signed": "starts %s" % g.get("starts_at_date", ""), "streaming": "streaming until %s" % g.get("ends_at_date", ""),
 		"expired": "ended %s" % g.get("ends_at_date", "")}.get(state, state)], 18))
-	box.add_child(CareerTheme.muted("%s rights in %s, in %s, from %s to %s." % [EXCLUSIVE_LABELS.get(str(int(g.get("exclusive", 0))), ""), g.get("markets", ""), g.get("languages", ""),
+	box.add_child(CareerTheme.muted("%s rights in %s, in %s, from %s to %s." % [EXCLUSIVE_LABELS.get(str(int(g.get("exclusive", 0))), ""), CareerTheme.place(g.get("markets")), g.get("languages", ""),
 		g.get("starts_at_date", ""), g.get("ends_at_date", "")], 13))
 	var grid := GridContainer.new()
 	grid.columns = 3
@@ -380,7 +380,7 @@ func _render_platform() -> void:
 		return
 	var id := int(_platform.get("id", 0))
 	_platform_detail.add_child(CareerTheme.heading(String(_platform.get("name", "")), 24))
-	_platform_detail.add_child(CareerTheme.muted("Based in %s. %s chooses its films and likes %s and %s." % [_platform.get("market_name", ""), _platform.get("executive", ""),
+	_platform_detail.add_child(CareerTheme.muted("Based in %s. %s chooses its films and likes %s and %s." % [CareerTheme.place(_platform.get("market_name")), _platform.get("executive", ""),
 		String(_platform.get("genre1_name", "")).to_lower(), String(_platform.get("genre2_name", "")).to_lower()], 14))
 	_platform_detail.add_child(CareerTheme.heading("Subscribers", 18))
 	_detail_table(_platform_detail, {"kind": "platform_markets", "entity_id": id}, [

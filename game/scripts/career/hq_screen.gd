@@ -15,14 +15,16 @@ const StreamingPage = preload("res://scripts/career/streaming_page.gd")
 const RightsPage = preload("res://scripts/career/rights_page.gd")
 const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
+const NewsPage = preload("res://scripts/career/news_page.gd")
 const Ceremony = preload("res://scripts/career/ceremony.gd")
+const ShowcaseShow = preload("res://scripts/career/showcase_show.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const Icons = preload("res://components/icons.gd")
 const CrestArt = preload("res://components/crest_art.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "Productions", "Franchises", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const EVENT_LABELS := {
@@ -62,6 +64,8 @@ const EVENT_LABELS := {
 	"legacy.edition_due": "A new edition is finished",
 	"legacy.proposal_lapse": "A distributor's proposal lapses",
 	"legacy.monthly": "News about old films",
+	"media.showcase": "Showcase",
+	"media.daily": "The newspapers come out",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
 const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology", "television": "Television", "music": "Music", "merchandise": "Merchandise"}
@@ -110,6 +114,10 @@ var selected_catalogue_movie_id: int = 0
 var _awards = null
 var selected_award_event_id: int = 0
 var _ceremony = null
+var _news = null
+var selected_showcase_id: int = 0
+var selected_rumour_id: int = 0
+var _showcase_show = null
 
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
@@ -161,6 +169,10 @@ func _build_layout() -> void:
 	_ceremony.finished.connect(func() -> void:
 		if _awards != null and is_instance_valid(_awards):
 			_awards.refresh())
+	_showcase_show = ShowcaseShow.new()
+	add_child(_showcase_show)
+	_showcase_show.setup(self)
+	_showcase_show.finished.connect(_refresh_page)
 
 
 # The studio's own strip: crest and name, the pages, and the way out.
@@ -420,6 +432,7 @@ func show_page(idx: int) -> void:
 	_franchises = null
 	_catalogue = null
 	_awards = null
+	_news = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
@@ -427,19 +440,20 @@ func show_page(idx: int) -> void:
 		0: _page_home(_scrolled(page))
 		1: _page_inbox(page)
 		2: _page_calendar(page)
-		3: _page_productions(page)
-		4: _page_franchises(page)
-		5: _page_box_office(page)
-		6: _page_catalogue(page)
-		7: _page_streaming(page)
-		8: _page_rights(page)
-		9: _page_awards(page)
-		10: _page_industry(page)
-		11: _page_world(page)
-		12: _page_companies(page)
-		13: _page_talent(page)
-		14: _page_films(page)
-		15: _page_finances(page)
+		3: _page_news(page)
+		4: _page_productions(page)
+		5: _page_franchises(page)
+		6: _page_box_office(page)
+		7: _page_catalogue(page)
+		8: _page_streaming(page)
+		9: _page_rights(page)
+		10: _page_awards(page)
+		11: _page_industry(page)
+		12: _page_world(page)
+		13: _page_companies(page)
+		14: _page_talent(page)
+		15: _page_films(page)
+		16: _page_finances(page)
 
 
 # Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
@@ -501,6 +515,8 @@ func _refresh_page() -> void:
 		_catalogue.refresh()
 	if _awards != null and is_instance_valid(_awards):
 		_awards.refresh()
+	if _news != null and is_instance_valid(_news):
+		_news.refresh()
 
 
 func _table(parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, page_size: int = 50):
@@ -578,10 +594,20 @@ func _page_home(page: VBoxContainer) -> void:
 		todo.add_child(CareerTheme.muted("Nothing needs you right now. Advance time to see what happens next.", 14))
 
 	var decisions := int(sm.get("pending_decisions", 0))
-	var mail_box := _home_panel(cols, "Latest mail" if decisions == 0 else "Latest mail: %d to decide" % decisions, 1.0)
+	var side := VBoxContainer.new()
+	side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	side.add_theme_constant_override("separation", 14)
+	cols.add_child(side)
+	var mail_box := _home_panel(side, "Latest mail" if decisions == 0 else "Latest mail: %d to decide" % decisions, 1.0)
 	mail_box.add_theme_constant_override("separation", 0)
 	for r in client.query({"kind": "inbox", "limit": 5}).get("rows", []):
 		_home_mail(mail_box, r)
+	var stories: Array = client.query({"kind": "news", "role": "front", "limit": 5}).get("rows", [])
+	if not stories.is_empty():
+		var press := _home_panel(side, "In the news", 1.0)
+		press.add_theme_constant_override("separation", 0)
+		for r in stories:
+			_home_story(press, r)
 
 	var rep_note := "Rises and falls with every release (provisional rules)"
 	var rep_hist: Array = client.query({"kind": "reputation_history", "limit": 1}).get("rows", [])
@@ -708,7 +734,7 @@ func _home_step(parent: Control, st: Dictionary, ruled: bool) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	parent.add_child(row)
-	var icon: String = {"Productions": "productions", "Box Office": "box_office", "Streaming": "streaming", "Other Rights": "other_rights", "Franchises": "franchises", "Awards": "awards"}.get(String(st.get("page", "")), "money")
+	var icon: String = {"Productions": "productions", "Box Office": "box_office", "Streaming": "streaming", "Other Rights": "other_rights", "Franchises": "franchises", "Awards": "awards", "News": "megaphone"}.get(String(st.get("page", "")), "money")
 	row.add_child(Icons.rect("warning" if warn else icon, 20, CareerTheme.AMBER_WARN if warn else CareerTheme.BORDER_SOFT))
 	var l := Label.new()
 	l.text = String(st.get("text", ""))
@@ -743,6 +769,24 @@ func _home_mail(parent: Control, r: Dictionary) -> void:
 	b.pressed.connect(func() -> void:
 		show_page_named("Inbox")
 		_show_mail(r))
+	parent.add_child(b)
+
+
+# A headline; a rumour says so and is amber.
+func _home_story(parent: Control, r: Dictionary) -> void:
+	var rumour := String(r.get("reliability", "")) == "rumour"
+	var b := CareerTheme.style_button(Button.new(), "ghost", Icons.news_icon(String(r.get("topic", ""))), 18)
+	b.text = "%s%s" % ["Rumour: " if rumour else "", r.get("headline", "")]
+	b.tooltip_text = "%s, %s" % [b.text, String(r.get("published_at_date", ""))]
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.clip_text = true
+	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	b.custom_minimum_size = Vector2(0, 34)
+	if rumour:
+		b.add_theme_color_override("icon_normal_color", CareerTheme.AMBER_WARN)
+	b.pressed.connect(func() -> void:
+		show_page_named("News")
+		_news.select_story(r))
 	parent.add_child(b)
 
 
@@ -820,6 +864,7 @@ func next_steps() -> Array:
 	_catalogue_steps(steps)
 	_franchise_steps(steps)
 	var uuid := String(_summary().get("uuid", ""))
+	_showcase_steps(steps, uuid)
 	var now := int(_summary().get("current_minute", 0))
 	# Entries closing within 45 days for which the player has a qualifying film not yet entered.
 	for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 12}).get("rows", []):
@@ -889,10 +934,22 @@ func _franchise_steps(steps: Array) -> void:
 			steps.append({"text": "Audiences liked %s: it could begin a franchise." % m.get("title", ""), "page": "Franchises", "button": "See How"})
 
 
+# The studio's own showcase: the day it is on, then the evening itself.
+func _showcase_steps(steps: Array, uuid: String) -> void:
+	for x in client.query({"kind": "showcases", "role": "mine", "limit": 2}).get("rows", []):
+		var id := int(x.get("id", 0))
+		match String(x.get("status", "")):
+			"planned":
+				steps.append({"text": "%s is on %s. Films you announce before that day drop out of it." % [x.get("name", ""), x.get("held_at_date", "")], "page": "News", "button": "Line-up", "showcase_id": id})
+			"held":
+				if not UiSettings.showcase_seen(uuid, id):
+					steps.append({"text": "%s is over: %s people watched." % [x.get("name", ""), PagedTable._group(int(x.get("viewers", 0)))], "page": "News", "button": "Watch", "showcase_id": id})
+
+
 # Distributors who ask for an old film, then one idea: a film people already talk about or one with a birthday soon.
 func _catalogue_steps(steps: Array) -> void:
 	for p in client.query({"kind": "rerelease_proposals", "role": "open", "sort": "expires", "ascending": true, "limit": 5}).get("rows", []):
-		steps.append({"text": "%s wants to show %s again in %s; it waits for your answer until %s." % [p.get("distributor_name", ""), p.get("title", ""), p.get("market_name", ""), p.get("expires_at_date", "")],
+		steps.append({"text": "%s wants to show %s again in %s; it waits for your answer until %s." % [p.get("distributor_name", ""), p.get("title", ""), CareerTheme.place(p.get("market_name")), p.get("expires_at_date", "")],
 			"page": "Back Catalogue", "button": "See Proposal", "tab": CataloguePage.TABS[1]})
 	for f in client.query({"kind": "library", "role": "resting", "sort": "score", "ascending": false, "limit": 50}).get("rows", []):
 		if int(f.get("open_proposals", 0)) > 0:
@@ -932,6 +989,8 @@ func _follow_step(st: Dictionary) -> void:
 		selected_franchise_id = int(st.get("franchise_id", 0))
 	if int(st.get("award_event_id", 0)) > 0:
 		selected_award_event_id = int(st.get("award_event_id", 0))
+	if int(st.get("showcase_id", 0)) > 0:
+		selected_showcase_id = int(st.get("showcase_id", 0))
 	show_page_named(String(st.get("page", "Home")))
 	if st.has("tab") and _franchises != null:
 		_franchises.show_tab(String(st.get("tab", "")))
@@ -940,17 +999,18 @@ func _follow_step(st: Dictionary) -> void:
 
 
 func _cheapest_budget_minor() -> int:
-	var tiers: Array = client.native.get_studio_catalogue().get("budget_tiers", [])
-	var price := 0
-	for m in _markets:
-		if int(m.get("id", 0)) == _home_market_id():
-			price = int(m.get("avg_ticket_price_minor", 0))
 	var cheapest := 0
-	for t in tiers:
-		var v := int(t.get("tickets_worth", 0)) * price
+	for t in client.native.get_studio_catalogue().get("budget_tiers", []):
+		var v := int(t.get("cost_minor", 0))
 		if v > 0 and (cheapest == 0 or v < cheapest):
 			cheapest = v
 	return cheapest
+
+
+## "$28.1M" or "₹40.5 crore", in the money of the player's studio.
+func home_money_short(minor: int) -> String:
+	var sm := _summary()
+	return client.native.format_money_short(minor, int(sm.get("minor_scale", 2)), String(sm.get("currency_symbol", "")))
 
 
 func _home_money(minor: int) -> String:
@@ -1046,6 +1106,27 @@ func _show_mail(r: Dictionary) -> void:
 		visit.text = "See Offer" if offer else "Open Franchises"
 		visit.pressed.connect(func() -> void: open_franchise(world_id, FranchisesPage.TABS[2] if offer else ""))
 		_inbox_actions.add_child(visit)
+	elif kind.begins_with("media."):
+		var press = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var film := int(press.get("movie_id", 0)) if press is Dictionary else 0
+		var rumour := int(press.get("rumour_id", 0)) if press is Dictionary else 0
+		var show_id := int(press.get("showcase_id", 0)) if press is Dictionary else 0
+		var read := Button.new()
+		read.text = "Watch" if show_id > 0 else ("See the Rumour" if rumour > 0 else "Open News")
+		read.pressed.connect(func() -> void:
+			if show_id > 0:
+				open_showcase(show_id)
+				watch_showcase(show_id)
+			elif rumour > 0:
+				open_rumour(rumour)
+			else:
+				show_page_named("News"))
+		_inbox_actions.add_child(read)
+		if film > 0:
+			var profile_btn := Button.new()
+			profile_btn.text = "Film Profile"
+			profile_btn.pressed.connect(func() -> void: show_movie(film))
+			_inbox_actions.add_child(profile_btn)
 	elif kind.begins_with("legacy."):
 		var old = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var old_id := int(old.get("movie_id", 0)) if old is Dictionary else 0
@@ -1086,6 +1167,7 @@ func _page_calendar(page: VBoxContainer) -> void:
 	_table(page, {"kind": "events"}, [
 		{"key": "due_minute", "title": "When", "fmt": "datetime", "sort": "due", "width": 150, "expand": false},
 		{"key": "kind", "title": "Event", "labels": EVENT_LABELS, "width": 300, "art": "event"},
+		{"key": "detail", "title": "About", "width": 220, "blank": true},
 	], "due", true)
 
 
@@ -1230,6 +1312,44 @@ func watch_ceremony(award_event_id: int, speed: float = 1.0) -> bool:
 	return _ceremony.play(award_event_id, speed)
 
 
+func _page_news(page: VBoxContainer) -> void:
+	_news = NewsPage.new()
+	page.add_child(_news)
+	_news.setup(self)
+	# One of them was asked for: it opens there, once.
+	if selected_showcase_id > 0:
+		_news.select_showcase(selected_showcase_id)
+	elif selected_rumour_id > 0:
+		_news.select_rumour(selected_rumour_id)
+	selected_showcase_id = 0
+	selected_rumour_id = 0
+
+
+func news():
+	return _news
+
+
+func open_showcase(showcase_id: int) -> void:
+	selected_showcase_id = showcase_id
+	show_page_named("News")
+
+
+func open_rumour(rumour_id: int) -> void:
+	selected_rumour_id = rumour_id
+	show_page_named("News")
+
+
+func showcase_show():
+	return _showcase_show
+
+
+## Plays a held showcase from its stored outcome (never changes it).
+func watch_showcase(showcase_id: int, speed: float = 1.0) -> bool:
+	if _showcase_show == null or _showcase_show.is_playing():
+		return false
+	return _showcase_show.play(showcase_id, speed)
+
+
 func _page_industry(page: VBoxContainer) -> void:
 	page.add_child(CareerTheme.heading("Industry Slate", 24))
 	page.add_child(CareerTheme.muted("What the trade press knows: films rival studios have announced or put into production. Budgets and quality stay private.", 13))
@@ -1251,15 +1371,16 @@ func _page_industry(page: VBoxContainer) -> void:
 func _page_world(page: VBoxContainer) -> void:
 	page.add_child(CareerTheme.heading("World Markets", 24))
 	var markets = _table(page, {"kind": "markets"}, [
-		{"key": "code", "title": "Code", "width": 60, "expand": false},
-		{"key": "name", "title": "Market", "sort": "name", "width": 140},
-		{"key": "currency_code", "title": "Currency", "width": 80, "expand": false},
+		{"key": "name", "title": "Country", "sort": "name", "width": 116},
+		{"key": "continent", "title": "Continent", "sort": "continent", "width": 120},
+		{"key": "currency_name", "title": "Currency", "width": 115},
 		{"key": "population", "title": "Population", "fmt": "int", "sort": "population", "width": 130},
-		{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "sort": "ticket_price", "width": 120},
-		{"key": "demand_index", "title": "Demand", "fmt": "rating", "sort": "demand", "width": 80, "bar": true},
-		{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 90},
-		{"key": "companies", "title": "Companies", "fmt": "int", "width": 90, "spare": 1},
-		{"key": "people", "title": "People", "fmt": "int", "width": 80, "spare": 1},
+		{"key": "exchange_rate", "title": "Exchange rate", "width": 126},
+		{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "sort": "ticket_price", "width": 100},
+		{"key": "demand_index", "title": "Demand", "fmt": "rating", "sort": "demand", "width": 80, "bar": true, "spare": 1},
+		{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 76, "spare": 2},
+		{"key": "companies", "title": "Companies", "fmt": "int", "width": 90, "spare": 3},
+		{"key": "people", "title": "People", "fmt": "int", "width": 80, "spare": 3},
 	], "id", true, 25)
 	markets.custom_minimum_size = Vector2(0, 220)
 	page.add_child(CareerTheme.muted("Select a market to see its monthly history.", 12))
@@ -1268,6 +1389,7 @@ func _page_world(page: VBoxContainer) -> void:
 			_history_table = _table(page, {"kind": "market_history", "entity_id": int(r.get("id", 0))}, [
 				{"key": "snapshot_at", "title": "Month", "fmt": "date", "sort": "at", "width": 110, "expand": false},
 				{"key": "population", "title": "Population", "fmt": "int", "width": 130},
+				{"key": "exchange_rate", "title": "Exchange rate", "width": 126},
 				{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "currency_key": "_currency", "width": 120},
 				{"key": "demand_index", "title": "Demand", "fmt": "rating", "width": 80},
 				{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 90},

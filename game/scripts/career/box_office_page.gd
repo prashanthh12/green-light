@@ -104,8 +104,8 @@ func _build() -> void:
 	_runs_table = _table(left, {"kind": "releases", "role": "mine"}, [
 		{"key": "title", "title": "Film", "sort": "title", "width": 146, "art": "poster"},
 		{"key": "status", "title": "Status", "width": 122, "labels": RUN_LABELS, "tones": RUN_TONES},
-		{"key": "release_at", "title": "Opens", "fmt": "date", "sort": "release", "width": 100, "expand": false},
-		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100},
+		{"key": "release_at", "title": "Opens", "fmt": "date", "sort": "release", "width": 100, "expand": false, "spare": 1},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100, "spare": 2},
 	], "release", false, 25)
 	_runs_table.row_selected.connect(func(r: Dictionary) -> void:
 		_selected_run = int(r.get("id", 0))
@@ -142,7 +142,7 @@ func _build() -> void:
 	cinemas.add_child(CareerTheme.muted("Cinema circuits programme films week by week (Friday to Thursday) from bookings and forecasts. Screens are aggregated per circuit.", 13))
 	_circuits_table = _table(cinemas, {"kind": "circuits", "market_id": _market_id}, [
 		{"key": "name", "title": "Circuit", "sort": "name", "width": 210, "art": "crest"},
-		{"key": "exhibitor_name", "title": "Exhibitor", "width": 180},
+		{"key": "exhibitor_name", "title": "Exhibitor", "width": 180, "spare": 1},
 		{"key": "venues", "title": "Venues", "fmt": "int", "width": 70},
 		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 80, "bar": true},
 		{"key": "premium_screens", "title": "Premium", "fmt": "int", "width": 80},
@@ -159,23 +159,23 @@ func _build() -> void:
 	premium.add_child(nets)
 	nets.add_child(CareerTheme.muted("Screens and ticket prices by format", 12))
 	_networks_table = _table(nets, {"kind": "format_networks", "market_id": _market_id}, [
-		{"key": "name", "title": "Format", "sort": "position", "width": 120},
-		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 80},
-		{"key": "ticket_price_minor", "title": "Ticket", "fmt": "money_exact", "width": 100},
-		{"key": "films_booked", "title": "Films", "fmt": "int", "width": 60},
+		{"key": "name", "title": "Format", "sort": "position", "width": 106},
+		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 70},
+		{"key": "ticket_price_minor", "title": "Ticket", "fmt": "money_exact", "width": 84},
+		{"key": "films_booked", "title": "Films", "fmt": "int", "width": 60, "spare": 1},
 	], "position", true, 10)
 	var films := VBoxContainer.new()
 	films.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	films.size_flags_stretch_ratio = 1.7
+	films.size_flags_stretch_ratio = 1.45
 	premium.add_child(films)
 	var filters: HBoxContainer = hq._filters(films)
 	_premium_table = _table(films, {"kind": "box_office_formats", "role": "premium", "market_id": _market_id}, [
-		{"key": "title", "title": "Film", "sort": "title", "width": 180, "art": "poster"},
-		{"key": "name", "title": "Format", "width": 110},
-		{"key": "rating", "title": "Rated", "fmt": "int", "width": 60},
-		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100},
+		{"key": "title", "title": "Film", "sort": "title", "width": 140, "art": "poster"},
+		{"key": "name", "title": "Format", "width": 115},
+		{"key": "rating", "title": "Rated", "fmt": "int", "width": 56, "spare": 3},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 90, "spare": 1},
 		{"key": "gross_minor", "title": "Gross", "fmt": "money", "sort": "gross", "width": 110, "bar": true},
-		{"key": "share_pct", "title": "% of film", "fmt": "int", "width": 80},
+		{"key": "share_pct", "title": "% of film", "fmt": "int", "width": 74, "spare": 2},
 	], "gross", false, 25)
 	var choices: Array = [["All premium formats", "premium"]]
 	for f in client.query({"kind": "formats", "limit": 20}).get("rows", []):
@@ -399,7 +399,8 @@ func _render_run() -> void:
 		{"key": "exhibitor_minor", "title": "Cinemas", "fmt": "money_exact", "width": 110},
 		{"key": "distributor_minor", "title": "Distributor", "fmt": "money_exact", "width": 110},
 		{"key": "producer_home_minor", "title": "You", "fmt": "money_exact", "currency_key": "producer_currency", "width": 120},
-		{"key": "policy_code", "title": "Terms", "width": 130},
+		{"key": "exchange_rate", "title": "Rate", "width": 118, "spare": 2},
+		{"key": "policy_code", "title": "Terms", "width": 130, "spare": 1},
 	], "period", false, 25, true)
 
 

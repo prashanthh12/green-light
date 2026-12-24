@@ -198,6 +198,15 @@ namespace greenlight::persistence::career
                 return abort("market_snapshot", e);
             }
         }
+        if (!prepare(conn, st, "INSERT INTO exchange_rate(currency_code,at_minute,per_dollar_micro) VALUES(?,?,?);", &e))
+        {
+            return abort("exchange_rate", e);
+        }
+        for (const auto& m : w.markets)
+        {
+            if (!Bind(st).text(m.currency_code).i64(w.start_minute).i64(m.per_dollar_micro).run(&e)) return abort("exchange_rate", e);
+        }
+        if (!prepare(conn, st, "INSERT INTO economy(id,money_scale) VALUES(1,?);", &e) || !Bind(st).i64(w.money_scale).run(&e)) return abort("economy", e);
 
         SqliteStatement role_st;
         if (!prepare(conn, st,
