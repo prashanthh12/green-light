@@ -233,7 +233,7 @@ Use a documented, versioned PRNG algorithm with explicitly defined integer sampl
 
 Generate configuration and reference data first, then markets/companies, people, historical events, credits/franchises, present-day projects and scheduled events. Generate plausible history chronologically, either through simplified historical simulation or constrained generation. Validate dates, ownership, filmographies, available capital, age and schedules before publishing the career. A failed generation must not leave a partially valid save.
 
-Use fictional names from curated language-aware pools with unique IDs (duplicate display names may exist). Seed input, generator version and data-pack hashes are saved. Start with GDD MVP sizes: 5 markets, 25 studios, 200 actors, 50 directors, 75 writers, 15 distributors, 20 exhibitors, 5 OTT platforms and 500 historical movies. These are proposed test fixtures, not hard caps.
+Countries, continents, languages and currencies are real and come from the data pack with their ISO codes (`world_data_pack.cpp`, ADR 0017). For people and companies, use fictional names from curated language-aware pools with unique IDs (duplicate display names may exist). Seed input, generator version and data-pack hashes are saved. Start with GDD MVP sizes: 5 markets, 25 studios, 200 actors, 50 directors, 75 writers, 15 distributors, 20 exhibitors, 5 OTT platforms and 500 historical movies. These are proposed test fixtures, not hard caps.
 
 ## 10. Autonomous industry decisions
 
@@ -299,7 +299,7 @@ Gross = sum valid ticket receipts for screenings (defined fee scope). Net = gros
 
 ## 15. Financial engine and currency
 
-Use signed 64-bit integer minor units per currency with checked arithmetic and wider intermediates for multiplication; reject overflow. Store currency code and currency-specific scale. Store FX as explicit rational or fixed-point quote with date, source market and direction. Never add different currencies without conversion. Preserve original amounts and historical conversion rates; reporting currency changes do not alter ledger history.
+Use signed 64-bit integer minor units per currency with checked arithmetic and wider intermediates for multiplication; reject overflow. Store currency code and currency-specific scale. Store FX as explicit rational or fixed-point quote with date, source market and direction. Never add different currencies without conversion. Preserve original amounts and historical conversion rates; reporting currency changes do not alter ledger history. All conversions go through `exchange_rates.cpp` with the stored monthly rate (ADR 0018).
 
 Use balanced journal entries per currency; cross-currency transfers use explicit FX clearing legs and rounding/realized FX entries as needed. Track cash, receivables, payables, committed budgets, expenses and revenue separately. Reservations are not cash expenses. Each recognition/settlement has a unique business key. Ensure distributions reconcile to the eligible receipt base including taxes/fees/rounding and each entity's applicable accounts. Reversals reference original entries. Financial entries are immutable after commit.
 
@@ -314,6 +314,8 @@ OTT: model offers, counteroffers, rights grants, content budgets, start/end date
 Franchises: separate characters from performers; store film chronology and release chronology separately. Planned phases do not create spending until authorized. Crossovers require appropriate IP permissions. Track public announcements independently of internal plans. Implemented in T6.3 (`franchises.{h,cpp}`, ADR 0014): a franchise changes awareness and anticipation through audience snapshots of their own source, and never a film's quality. Fatigue is computed per market when bookings open.
 
 Awards: schedule eligibility, submission, nomination and voting events. Persist results before ceremony playback; skip/replay cannot reroll winners. News: generate templates from domain events, deduplicate, classify source reliability and visibility. Rumours reference plausible but unverified information and never mutate factual records. Re-releases: new ReleaseRun linked to the same Movie and compatible version, rights and scheduling validation required. Implemented in T6.5 (`rereleases.{h,cpp}`, ADR 0015): returns share `book_run`, the daily market and settlement with first runs. Interest in an old film is computed in one place and stored with its reasons. Lifetime totals are read from the view `movie_market_run` and never stored.
+
+News was implemented in T6.6 (`media.{h,cpp}`, ADR 0016). One daily event (`media.daily`, priority 900, after everything else) reads what the other modules recorded that day and writes it up. `news_item` is unique for each template and source row, so the same story cannot appear twice. Rumours keep whether they came from a leak or a guess in a private column, are settled against public facts only, and never change other tables. Showcases announce films through the ordinary studio commands, and their outcome is stored when they are held. The desk moves awareness and anticipation only through audience snapshots of its own sources (`reviews`, `talk`, `rumour`, `showcase`).
 
 ## 17. SQLite persistence and save model
 
@@ -419,7 +421,7 @@ This is a technical dependency order, not a time estimate. Final distribution po
 | Same rules for autonomous and player studios | Confirmed; shared command path |
 | No fixed rivals or outright/state-wise theatrical sales | Confirmed; schema and validation constraints |
 | Exact revenue sharing and sleeper protection | Deferred; policy interface only |
-| Demand/quality formulas, economy parameters | Open; versioned configuration and simulation tests |
+| Demand/quality formulas, economy parameters | Open; versioned configuration and simulation tests. Implemented provisionally as `t6-demand-2` and `t6-economy-1` (ADR 0019) and `t6-ratings-1` (ADR 0020); older careers keep `t4-demand-1` and `t3-quality-1` |
 | Native compilation and ABI compatibility | Risk; early Android integration test |
 | Large world memory/database growth | Risk; aggregates, profiling and archival policy |
 | Deterministic multithreading | Risk; stable merge and replay tests |

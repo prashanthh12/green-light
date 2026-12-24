@@ -2,7 +2,7 @@ extends VBoxContainer
 
 # What the pages with lists, detail panes and dialogs share: tables, choice
 # lists, amounts and engine commands (Streaming, Other Rights,
-# Franchises, Back Catalogue).
+# Franchises, Back Catalogue, News).
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
@@ -16,6 +16,10 @@ var app = null
 var _tabs: TabContainer
 var _tables: Array = []
 var _detail_tables: Array = []  # rebuilt with a detail pane
+
+var _confirm: ConfirmationDialog
+var _confirm_text: Label
+var _confirmed: Callable = Callable()
 
 
 func _start(p_hq) -> void:
@@ -188,6 +192,29 @@ func _to_minor(units: int, scale: int = -1) -> int:
 
 
 # ------------------------------------------------------------------ commands
+
+# One question before anything that cannot be undone.
+func _build_confirm() -> void:
+	_confirm = ConfirmationDialog.new()
+	_confirm.min_size = Vector2i(520, 200)
+	_confirm_text = Label.new()
+	_confirm_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var box := VBoxContainer.new()
+	box.add_child(_confirm_text)
+	_confirm.add_child(box)
+	_confirm.confirmed.connect(func() -> void:
+		if _confirmed.is_valid():
+			_confirmed.call())
+	add_child(_confirm)
+
+
+func _ask_first(title: String, text: String, ok: String, then: Callable) -> void:
+	_confirm.title = title
+	_confirm.ok_button_text = ok
+	_confirm_text.text = text
+	_confirmed = then
+	_confirm.popup_centered()
+
 
 func _submit(action: String, args: Dictionary, label: String, then: Callable = Callable()) -> void:
 	var done := func(r: Dictionary) -> void:

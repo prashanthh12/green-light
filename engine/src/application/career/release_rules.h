@@ -20,9 +20,11 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kRuleDemand = 15;
     inline constexpr std::int64_t kRuleSettlement = 16;
     inline constexpr std::int64_t kRuleRelease = 17;
+    inline constexpr std::int64_t kRuleEvents = 26; // replaces the way kRuleDemand shares out an audience
 
     inline constexpr const char* kExhibitionVersion = "t4-exh-1";
     inline constexpr const char* kDemandVersion = "t4-demand-1";
+    inline constexpr const char* kEventsVersion = "t6-demand-2";
     inline constexpr const char* kSettlementPolicyCode = "test_fixed_45_5_50";
     inline constexpr const char* kReleaseVersion = "t4-release-1";
 
@@ -65,10 +67,11 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kMinOccupancyToBookBp = 500;  // below 5% forecast occupancy a circuit drops the film
 
     // ------------------------------------------------------------ distributors
+    inline constexpr std::int64_t kRealisticMinShare = 4; // times as much since ADR 0019, where every film has a larger share
     /** A distributor declines films whose forecast opening share (bp of the market pool) is below this. */
-    inline constexpr std::int64_t distributor_min_share_bp(std::int64_t reputation) noexcept
+    inline constexpr std::int64_t distributor_min_share_bp(std::int64_t reputation, bool realistic = false) noexcept
     {
-        return reputation <= 3000 ? 0 : (reputation - 3000) / 40;
+        return reputation <= 3000 ? 0 : (reputation - 3000) / 40 * (realistic ? kRealisticMinShare : 1);
     }
     /** Release push: in-cinema trailers and posters raise awareness to at least this at booking open. */
     inline constexpr std::int64_t release_push_awareness(std::int64_t reputation) noexcept
@@ -80,6 +83,22 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kBackgroundAttractionBase = 500'000'000; // unsimulated films and outings
     inline constexpr std::int64_t kBackgroundReferenceAdmissions = 1'470'000'000; // scales B by sqrt(market size)
     inline constexpr std::int64_t kTrackedCompetitionX = 3;     // tracked films compete harder with each other
+    // Since ADR 0019 (t6-demand-2) the films of this world are a realistic part of what people go to see, so everything else
+    // pulls less, and films next to each other share an audience by what they pull. Event films pull in people who would have
+    // stayed at home: the better known and liked they are, the more.
+    inline constexpr std::int64_t kBackgroundShare = 20;       // the pull of everything else is divided by this
+    inline constexpr std::int64_t kRivalWeight = 1;            // how much of another film's pull counts against this one
+    inline constexpr std::int64_t kEventDraw = 4;              // times its own attraction, for a perfect film of full scale
+    inline constexpr std::int64_t kEventCrowdingPct = 50;      // how much of that extra pull is felt by the other films
+    inline constexpr std::int64_t kMostPeoplePct = 40;         // of a country can be won for one film, and never more than
+    inline constexpr std::int64_t kMostPeopleOfYear = 5;       // a fifth of the tickets sold there in a year
+    inline constexpr std::int64_t kEventMinScaleBp = 5'000;     // from here on a film opens worldwide as an event
+    inline constexpr std::int64_t kForeignSizeBp = 12'500;      // abroad a film counts as the class its budget comes near to there
+    inline constexpr std::int64_t kSmallCountryTickets = 300'000'000; // a year; at home in smaller countries a film counts as one class larger, up to High
+    inline constexpr std::int64_t kForeignEventBp = 7'500;      // dubbed everywhere from the first day
+    inline constexpr const char* kWorldLanguage = "eng";        // people everywhere are used to films in it
+    inline constexpr std::int64_t kNotEnglishBp = 5'000;     // films in any other language win this much of a foreign audience
+    inline constexpr std::int64_t kEventPushAwareness = 2'500;  // what a distributor adds to its usual push
     inline constexpr std::int64_t kDefaultAnticipation = 2500;  // unannounced films
     inline constexpr std::int64_t kForeignLanguageBp = 4500;    // subtitled audiences
     inline constexpr std::int64_t kWeightAnticipationPct = 40, kWeightStarPct = 35, kWeightGenrePct = 25;

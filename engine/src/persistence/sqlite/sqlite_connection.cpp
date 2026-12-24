@@ -73,14 +73,13 @@ namespace greenlight::persistence::sqlite
         auto it = cache_.find(sql);
         if (it == cache_.end())
         {
-            auto entry = std::make_unique<CachedStatement>();
-            entry->statement = prepare(sql);
-            if (!entry->statement.is_valid()) return nullptr;
+            auto entry = std::make_unique<CachedStatement>(prepare(sql));
+            if (!entry->is_valid()) return nullptr;
             it = cache_.emplace(sql, std::move(entry)).first;
         }
         if (it->second->busy) return nullptr;
         it->second->busy = true;
-        return &it->second->statement;
+        return it->second.get();
     }
 
     void SqliteConnection::release_cached(SqliteStatement* statement) noexcept
@@ -88,14 +87,7 @@ namespace greenlight::persistence::sqlite
         if (statement == nullptr) return;
         statement->reset();
         statement->clear_bindings();
-        for (auto& kv : cache_)
-        {
-            if (&kv.second->statement == statement)
-            {
-                kv.second->busy = false;
-                return;
-            }
-        }
+        static_cast<CachedStatement*>(statement)->busy = false;
     }
 
     bool SqliteConnection::is_open() const noexcept

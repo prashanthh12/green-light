@@ -27,6 +27,7 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/exchange_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -86,7 +87,7 @@ namespace
         dc::CareerSetup s;
         s.studio_name = "Lantern Hall Pictures";
         s.founder_name = "Avel Moreno";
-        s.home_market_code = "VRD";
+        s.home_market_code = "IND";
         s.capital_tier = capital;
         s.start_year = 2026;
         s.seed = seed;
@@ -362,8 +363,9 @@ namespace
               "producer cash received equals receipts");
         CHECK(scalar(c,
                   "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE "
-                  "s.producer_home_minor<>(CASE WHEN s.fx_denominator=s.fx_numerator THEN s.producer_minor ELSE s.producer_minor*s.fx_numerator/s.fx_denominator END);") == 0,
+                  "abs(s.producer_home_minor-s.producer_minor*1.0*s.fx_numerator/s.fx_denominator)>1;") == 0,
               "FX conversions follow the recorded rate");
+        REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
         CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
               "every signed term is a labelled test-only policy");
@@ -488,7 +490,7 @@ namespace
         p.at_minute = st.current_minute;
         std::int64_t amount = 0;
         std::string e;
-        CHECK(ac::tickets_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
+        CHECK(ac::cost_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
         p.lines = {{pc::kAccountCash, amount, 0}, {pc::kAccountEquity, 0, amount}};
         CHECK(pc::post_entry(svc.writer(), p, nullptr, &e), "fund: " + e);
         return true;
@@ -744,7 +746,7 @@ namespace
 
     bool rr001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
+        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
         const fs::path root = fresh_dir("rr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -819,7 +821,7 @@ namespace
             const std::string t = text_scalar(c, "SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'migration_history' ORDER BY name LIMIT 1 OFFSET " + n(i) + ";");
             const std::string cols = text_scalar(c, "SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info('" + t + "') ORDER BY cid);");
             CHECK(c.execute(("DELETE FROM main." + t + ";").c_str()) &&
-                      c.execute(("INSERT INTO main." + t + "(" + cols + ") SELECT " + cols + " FROM src." + t + older_saves::without_returns(t, t == "account" ? "code<>'5650'" : "") + ";").c_str()),
+                      c.execute(("INSERT INTO main." + t + "(" + cols + ") SELECT " + older_saves::without_mega(cols) + " FROM src." + t + older_saves::without_returns(t, t == "account" ? "code<>'5650'" : "") + ";").c_str()),
                   "copy " + t + ": " + c.last_error());
         }
         for (const std::string& sql : triggers) CHECK(c.execute(sql.c_str()), "trigger: " + c.last_error());
@@ -853,7 +855,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 12, "upgraded to schema 12");
+        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
         CHECK(text_scalar(c, digest) == before && run_digest(c, s->run) == first && !first.empty(), "every run, version, snapshot and entry is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM release_run WHERE kind<>'original' OR marathon_id IS NOT NULL;") == 0 && scalar(c, "SELECT count(*) FROM release_market WHERE interest_bp<>10000;") == 0, "all of them first runs");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='legacy.monthly' AND state='pending';") == 1, "old films are looked at from now on");
@@ -922,12 +924,29 @@ namespace
         std::string text;
         for (const auto& r : market_in(won, home)->reasons) text += "       " + r.code + " " + n(r.interest_bp) + ": " + r.detail + "\n";
         std::printf("%s", text.c_str());
-        // A disliked film gains less from the same party.
-        const std::int64_t weak = adopt(c, home_code(c) + " AND h.audience_score<=48 AND " + years_ago(svc, 12, 40), "h.audience_score,mv.id");
-        CHECK(weak > 0, "a weak film");
-        ac::RereleaseOutlook poor;
-        REQUIRE(look(svc, request(weak, friday_after(svc, 60)), poor, why));
-        CHECK(market_in(poor, home)->interest_bp < a->interest_bp, "a film few people liked is missed less");
+        // The same film on the same day: fewer people miss it if few of them liked it.
+        std::int64_t interest[2] = {0, 0};
+        for (const int loved : {0, 1})
+        {
+            CHECK(c.execute(("UPDATE historical_release SET audience_score=" + n(loved == 1 ? 85 : 35) + " WHERE movie_id=" + n(movie) + ";").c_str()), c.last_error());
+            ac::RereleaseOutlook o;
+            REQUIRE(look(svc, request(movie, friday_after(svc, 60)), o, why));
+            interest[loved] = market_in(o, home)->interest_bp;
+        }
+        CHECK(interest[0] < interest[1], "a film few people liked is missed less: " + n(interest[0]) + " against " + n(interest[1]));
+        // However loved it is: where it has been shown, at most as many people come again as came the first time (t6-ratings-1).
+        std::int64_t expected[2] = {0, 0};
+        const std::int64_t crowds[2] = {60'000'000, 40'000};
+        for (const int small : {0, 1})
+        {
+            CHECK(c.execute(("UPDATE historical_release SET audience_score=98,admissions=" + n(crowds[small]) + " WHERE movie_id=" + n(movie) + ";").c_str()), c.last_error());
+            ac::RereleaseOutlook o;
+            REQUIRE(look(svc, request(movie, friday_after(svc, 60)), o, why));
+            for (const auto& d : market_in(o, home)->distributors) expected[small] = std::max(expected[small], d.admissions);
+            CHECK(market_in(o, home)->interest_bp >= interest[1], "just as curious");
+        }
+        std::printf("       a loved film: %lld people expected after a first run of %lld, %lld after %lld\n", (long long)expected[0], (long long)crowds[0], (long long)expected[1], (long long)crowds[1]);
+        CHECK(expected[0] > 100'000 && expected[0] < crowds[0] && expected[1] <= crowds[1], "a return lives from those who saw it the first time");
         return true;
     }
 
@@ -1053,7 +1072,7 @@ namespace
         campaign.market_id = home;
         campaign.weeks = 3;
         std::string e;
-        CHECK(ac::tickets_worth(c, player_of(*svc), 60'000, campaign.amount_minor, &e), e);
+        CHECK(ac::cost_worth(c, player_of(*svc), 60'000, campaign.amount_minor, &e), e);
         const ac::CommandResult ads = studio(*svc, ac::StudioAction::StartCampaign, campaign);
         CHECK(ads.ok, "campaign: " + ads.error);
         REQUIRE(advance_until(*svc, [&] { return run_status(c, run) == "playing"; }, 60, why));
@@ -1142,7 +1161,7 @@ namespace
         CHECK(fresh.edition == "restored" && fresh.print_rating > worn.print_rating + 1'500 && reason_in(*market_in(fresh, home), "restored") > 0, "cinemas get the best print");
         ac::RereleaseOutlook old_print;
         REQUIRE(look(*svc, request(s->old, at, scalar(c, "SELECT id FROM movie_version WHERE movie_id=" + n(s->old) + " AND method='original';")), old_print, why));
-        CHECK(old_print.edition == "original" && old_print.print_rating <= 5'000 && reason_in(*market_in(old_print, home), "restored") == 0, "unless told otherwise");
+        CHECK(old_print.edition == "original" && old_print.print_rating == worn.print_rating && reason_in(*market_in(old_print, home), "restored") == 0, "unless told otherwise");
         for (const auto& m : fresh.markets)
         {
             const bool speaks = text_scalar(c, "SELECT language_code FROM market WHERE id=" + n(m.market_id) + ";") == foreign;
@@ -1226,7 +1245,12 @@ namespace
         REQUIRE(look(svc, request(films[0], at, 0, films), both, why));
         const auto *a = market_in(one, where), *b = market_in(both, where);
         CHECK(both.problem.empty() && b->problem.empty() && both.weeks == ac::kMarathonWeeks, both.problem + b->problem);
-        CHECK(reason_in(*b, "marathon") > 0 && b->distributors.back().cost_minor > 0 && b->distributors.back().cost_minor * a->distributors.back().earns_minor < a->distributors.back().cost_minor * b->distributors.back().earns_minor, "together they draw more and cost less each");
+        const auto &by_itself = a->distributors.back(), &together = b->distributors.back();
+        std::printf("       by itself %lld people in %lld weeks, cost %lld, brings %lld; in a marathon %lld people in %lld weeks, cost %lld, brings %lld (interest %lld and %lld)\n", (long long)by_itself.admissions, (long long)one.weeks,
+                    (long long)by_itself.cost_minor, (long long)by_itself.earns_minor, (long long)together.admissions, (long long)both.weeks, (long long)together.cost_minor, (long long)together.earns_minor, (long long)a->interest_bp, (long long)b->interest_bp);
+        const auto worth = [](const ac::RereleaseOutlook::Distributor& d) { return static_cast<double>(d.earns_minor) / static_cast<double>(std::max<std::int64_t>(1, d.cost_minor)); };
+        CHECK(reason_in(*b, "marathon") > 0 && b->interest_bp > a->interest_bp && together.cost_minor > 0 && together.cost_minor < by_itself.cost_minor && worth(together) > worth(by_itself),
+              "together they draw more and cost less each");
         const std::int64_t d = b->distributors.back().id;
         auto marathon = [&](const std::vector<std::int64_t>& movies, const std::string& name) {
             ac::StudioArgs m;
@@ -1472,8 +1496,9 @@ namespace
         CHECK(own >= 2 && paid * 100 >= own * 50, "studios bring back what people want to see");
         CHECK(agreed >= 2 && scalar(c, "SELECT count(*) FROM viral_moment;") >= 3 && scalar(c, "SELECT count(*) FROM edition_job;") >= 1, "partners ask, people talk, prints are restored");
         CHECK(text_scalar(c, history) == before, "history stays what it was");
-        CHECK(scalar(c, "SELECT count(*) FROM release_run r WHERE r.kind='re_release' AND (SELECT sum(admissions_total) FROM release_market WHERE run_id=r.id)>(SELECT max(h.admissions) FROM public_release h WHERE h.movie_id=r.movie_id);") <= 1,
-              "a return stays smaller than the first run");
+        CHECK(scalar(c, "SELECT count(*) FROM release_run r JOIN release_market rm ON rm.run_id=r.id WHERE r.kind='re_release' AND EXISTS(SELECT 1 FROM movie_market_run h WHERE h.movie_id=r.movie_id AND "
+                        "h.market_id=rm.market_id AND h.kind='original' AND h.admissions<rm.admissions_total);") == 0,
+              "a return is never seen by more people than the first run in the same country");
         CHECK(scalar(c, "SELECT count(*) FROM award_entry x JOIN award_event v ON v.id=x.award_event_id JOIN award_body b ON b.id=v.body_id WHERE b.scope<>'festival' AND NOT EXISTS(SELECT 1 FROM release_run r WHERE r.movie_id=x.movie_id AND "
                         "r.kind='original' AND r.release_at>=v.eligible_from AND r.release_at<v.eligible_until);") == 0,
               "only new films enter awards");

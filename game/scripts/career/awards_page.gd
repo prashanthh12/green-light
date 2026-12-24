@@ -214,9 +214,9 @@ func _render_detail() -> void:
 		"international":
 			what = "films shown in two or more markets from %s to %s" % [from_d, until_d]
 		"festival":
-			what = "held in %s from %s, world premieres of films finished from %s to %s" % [e.get("market_name", ""), String(e.get("opens_at_date", "")), from_d, until_d]
+			what = "held in %s from %s, world premieres of films finished from %s to %s" % [CareerTheme.place(e.get("market_name")), String(e.get("opens_at_date", "")), from_d, until_d]
 		_:
-			what = "films released in %s from %s to %s" % [e.get("market_name", ""), from_d, until_d]
+			what = "films released in %s from %s to %s" % [CareerTheme.place(e.get("market_name")), from_d, until_d]
 	_detail.add_child(CareerTheme.muted("%s: %s" % [texts.get(status, status), what], 13))
 
 	var grid := GridContainer.new()
@@ -357,7 +357,8 @@ func _render_entries(e: Dictionary) -> void:
 			spin = SpinBox.new()
 			spin.min_value = 0
 			spin.max_value = maxi(1, int(opts.get("campaign_max_minor", 0)) / scale)
-			spin.step = maxi(1, int(opts.get("campaign_half_minor", 0)) / scale / 10)
+			spin.step = 1 # any amount can be typed; the arrows move in larger steps
+			spin.custom_arrow_step = maxi(1, int(opts.get("campaign_half_minor", 0)) / scale / 10)
 			spin.prefix = "Campaign"
 			spin.custom_minimum_size = Vector2(190, 40)
 			spin.size_flags_vertical = Control.SIZE_SHRINK_CENTER

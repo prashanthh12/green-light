@@ -21,7 +21,7 @@ const STATE_LABELS := {"signed": "Signed", "active": "Running", "used": "Being r
 const STATE_TONES := {"active": CareerTheme.ICE_PASS, "used": CareerTheme.ICE_PASS, "ended": CareerTheme.TEXT_MUTED}
 const MONTHS := {"satellite": [12, 18, 24, 36, 48, 60], "music": [60, 84, 120], "merchandise": [12, 18, 24, 36], "remake": [24, 36, 48]}
 const ROYALTIES := {"music": [1000, 1500, 2000, 2500, 3000], "merchandise": [500, 800, 1000, 1200, 1500]}
-const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole"}
+const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole", "mega": "Mega"}
 
 var _limits: Dictionary = {}
 
@@ -230,8 +230,8 @@ func _terms_text(r: Dictionary) -> String:
 		"music":
 			return "The music worldwide for %s from %s" % [_months_text(months), r.get("starts_at_date", "")]
 		"merchandise":
-			return "Merchandise in %s for %s from %s" % [_list(r.get("markets")), _months_text(months), r.get("starts_at_date", "")]
-	return "Television in %s for %s from %s" % [_list(r.get("markets")), _months_text(months), r.get("starts_at_date", "")]
+			return "Merchandise in %s for %s from %s" % [CareerTheme.place(r.get("markets")), _months_text(months), r.get("starts_at_date", "")]
+	return "Television in %s for %s from %s" % [CareerTheme.place(r.get("markets")), _months_text(months), r.get("starts_at_date", "")]
 
 
 func _price_text(r: Dictionary) -> String:
@@ -317,7 +317,7 @@ func _right_card(grid: GridContainer, kind: String, movie_id: int) -> void:
 	match kind:
 		"satellite":
 			if _film.get("tv_markets") != null:
-				holder = "Sold in %s." % _film.get("tv_markets")
+				holder = "Sold in %s." % CareerTheme.place(_film.get("tv_markets"))
 		"music":
 			if _film.get("music_holder") != null:
 				holder = "With %s." % _film.get("music_holder")
@@ -415,7 +415,7 @@ func _deal_card(g: Dictionary) -> void:
 		box.add_child(grid)
 		grid.add_child(CareerTheme.stat("Fee", _money(fee, currency), paid_note))
 		return
-	box.add_child(CareerTheme.muted("%s, from %s to %s." % ["Worldwide" if kind == "music" else "In %s" % _list(g.get("markets")), g.get("starts_at_date", ""), g.get("ends_at_date", "")], 13))
+	box.add_child(CareerTheme.muted("%s, from %s to %s." % ["Worldwide" if kind == "music" else "In %s" % CareerTheme.place(g.get("markets")), g.get("starts_at_date", ""), g.get("ends_at_date", "")], 13))
 	box.add_child(grid)
 	if kind == "satellite":
 		var shown := int(g.get("airings", 0))
@@ -667,7 +667,7 @@ func _build_dialogs() -> void:
 	_r_title = _line(r_form, "Working title", 80)
 	_r_tier = _choice(r_form, "Budget")
 	for t in client.native.get_studio_catalogue().get("budget_tiers", []):
-		_add_choice(_r_tier, "%s (~%s tickets' worth)" % [TIER_LABELS.get(String(t.get("key", "")), ""), PagedTable._group(int(t.get("tickets_worth", 0)))], String(t.get("key", "")))
+		_add_choice(_r_tier, "%s (%s)" % [TIER_LABELS.get(String(t.get("key", "")), ""), hq.home_money_short(int(t.get("cost_minor", 0)))], String(t.get("key", "")))
 	_r_tier.select(1)
 	_r_logline = _line(r_form, "Logline", 200)
 	_r_logline.placeholder_text = "Optional, one sentence"

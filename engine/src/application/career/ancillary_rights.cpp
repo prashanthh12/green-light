@@ -164,27 +164,37 @@ namespace greenlight::application::career
             return v;
         }
 
+        /** Sales in pieces, and the same sales with each piece counted by what a ticket is worth where it is sold (in tickets of the buyer's home). */
+        struct Sales
+        {
+            std::int64_t units = 0;
+            std::int64_t worth = 0;
+
+            Sales times(std::int64_t a, std::int64_t b) const { return Sales{scaled(units, a, b), scaled(worth, a, b)}; }
+        };
+
         /** Albums or products a film sells in its first year, given how good they are. */
-        std::int64_t year_units(RightsKind kind, const Film& f, const Buyer& b, const std::vector<std::int64_t>& territory,
+        Sales year_units(RightsKind kind, const Film& f, const Buyer& b, const std::vector<std::int64_t>& territory,
                                 const std::map<std::int64_t, MarketFacts>& markets, std::int64_t appeal)
         {
             const bool music = kind == RightsKind::Music;
-            std::int64_t rate = (music ? kAlbumBuyersPpm : kProductBuyersPpm) * 1'000; // per thousand million
+            std::int64_t rate = (music ? kAlbumBuyersPpm : kProductBuyersPpm) * 1'000 * money_scale_of(markets); // per thousand million
             rate = scaled(rate, interest_of(appeal), 10'000);
             rate = scaled(rate, music ? music_genre_bp(f.genre) : goods_genre_bp(f.genre), 10'000);
             rate = scaled(rate, b.strength, 10'000);
             rate = scaled(rate, taste_bp(b, f.genre), 10'000);
             if (!music) rate = scaled(rate, franchise_goods_bp(f.franchise_standing, f.franchise_films), 10'000);
-            std::int64_t units = 0;
+            Sales sales;
             for (std::int64_t m : territory)
             {
                 const auto it = markets.find(m);
                 if (it == markets.end()) continue;
                 std::int64_t u = scaled(scaled(it->second.population, known_in(f, markets, m), 10'000), rate, 1'000'000'000);
                 if (music && it->second.language != f.language) u = scaled(u, kForeignSongsBp, 10'000);
-                units += u;
+                sales.units += u;
+                sales.worth += counted_in(markets, u, m, b.market_id);
             }
-            return units;
+            return sales;
         }
 
         std::int64_t unit_tickets_bp(RightsKind kind) { return kind == RightsKind::Music ? kAlbumTicketsBp : kProductTicketsBp; }
@@ -205,7 +215,9 @@ namespace greenlight::application::career
             Sql q(conn, "SELECT pl.budget_tier,co.home_market_id FROM project_plan pl JOIN project p ON p.id=pl.project_id JOIN company co ON co.id=p.lead_company_id WHERE pl.project_id=?;");
             q.i(f.project_id);
             BudgetTier tier = BudgetTier::Low;
-            if (q.next() && parse_budget_tier(q.col_t(0), tier)) f.admissions[q.col_i(1)] = tier_tickets(tier);
+            std::int64_t scale = 1;
+            if (!money_scale(conn, scale, e)) return false;
+            if (q.next() && parse_budget_tier(q.col_t(0), tier)) f.admissions[q.col_i(1)] = tier_tickets(tier) * scale;
             return q.ok() ? true : q.fail_into(e);
         }
 
@@ -228,36 +240,51 @@ namespace greenlight::application::career
                 for (std::int64_t i = 0; i < airings_in(t.months); ++i) sum += repeat_bp(i);
                 if (out.unseen) viewers = scaled(viewers, kUnseenRightsBp, 10'000);
                 out.expected_units = scaled(viewers, sum, 10'000);
-                out.value_tickets = scaled(out.expected_units, kTvViewValuePpm, 1'000'000);
+                out.value_tickets = scaled(out.expected_units, kTvViewValuePpm * money_scale_of(markets), 1'000'000);
             }
             else if (kind == RightsKind::Remake)
             {
-                std::int64_t admissions = 0;
-                for (const auto& a : f.admissions) admissions += a.second;
-                std::int64_t v = kRemakeBaseTickets + scaled(scaled(admissions, kRemakeAdmissionsBp, 10'000), 4'000 + f.audience * 12 / 10, 10'000);
+                std::int64_t admissions = 0; // what the film brought in, not how many people it was
+                for (const auto& a : f.admissions) admissions += counted_in(markets, a.second, a.first, b.market_id);
+                std::int64_t v = kRemakeBaseTickets * money_scale_of(markets) + scaled(scaled(admissions, kRemakeAdmissionsBp, 10'000), 4'000 + f.audience * 12 / 10, 10'000);
                 v = scaled(v, taste_bp(b, f.genre), 10'000);
                 v = scaled(v, remake_term_bp(t.months), 10'000);
                 if (f.first_public.has_value() && t.starts_at > *f.first_public)
                 {
                     v = scaled(v, std::max<std::int64_t>(4'000, 10'000 - (t.starts_at - *f.first_public) / (365 * kDay) * 600), 10'000);
                 }
-                out.value_tickets = std::min(v, kRemakeMaxTickets);
+                out.value_tickets = std::min(v, kRemakeMaxTickets * money_scale_of(markets));
             }
             else
             {
-                std::int64_t units = year_units(kind, f, b, t.markets, markets, sales_appeal(f.audience, 5'000));
-                units = scaled(scaled(units, freshness_at(f, t.starts_at), 10'000), sales_term_bp(kind, t.months), 10'000);
-                if (out.unseen) units = scaled(units, kUnseenRightsBp, 10'000);
-                out.expected_units = units;
-                out.receipts_tickets = scaled(units, unit_tickets_bp(kind), 10'000);
+                Sales sales = year_units(kind, f, b, t.markets, markets, sales_appeal(f.audience, 5'000));
+                sales = sales.times(freshness_at(f, t.starts_at), 10'000).times(sales_term_bp(kind, t.months), 10'000);
+                if (out.unseen) sales = sales.times(kUnseenRightsBp, 10'000);
+                out.expected_units = sales.units;
+                out.receipts_tickets = scaled(sales.worth, unit_tickets_bp(kind), 10'000);
                 out.value_tickets = scaled(out.receipts_tickets, kind == RightsKind::Music ? kMusicMarginBp : kGoodsMarginBp, 10'000);
             }
             out.fair_tickets = limit_tickets(kind, out, t.royalty_bp, 10'000);
-            std::int64_t receipts = 0;
-            if (!tickets_worth(conn, f.owner_id, out.fair_tickets, out.fair_minor, e) || !tickets_worth(conn, f.owner_id, out.receipts_tickets, receipts, e)) return false;
+            const std::int64_t receipts = paid_in(markets, out.receipts_tickets, b.market_id, f.owner_market);
+            out.fair_minor = paid_in(markets, out.fair_tickets, b.market_id, f.owner_market);
             out.expected_receipts_minor = receipts;
             out.expected_royalty_minor = scaled(receipts, t.royalty_bp, 10'000);
             return true;
+        }
+
+        /** Nobody signs anything smaller. */
+        std::int64_t least(const std::map<std::int64_t, MarketFacts>& markets) { return kMinRightsTickets * money_scale_of(markets); }
+
+        /** What a network or company takes in a month, in tickets of its home; customers abroad count by what a ticket is worth there. */
+        std::int64_t monthly_income_tickets(const Buyer& b, const std::map<std::int64_t, MarketFacts>& markets)
+        {
+            std::int64_t people = 0;
+            for (const auto& [m, facts] : markets)
+            {
+                if (b.kind != "satellite") people += counted_in(markets, facts.population, m, b.market_id);
+                else if (m == b.market_id) people = scaled(facts.population, b.strength, 10'000);
+            }
+            return scaled(people, (b.kind == "satellite" ? kNetworkIncomePpm : kCompanyIncomePpm) * money_scale_of(markets), 1'000'000);
         }
 
         /** Tickets a buyer may still spend on rights: a year's budget less what it signed, or part of a studio's free cash. */
@@ -275,13 +302,7 @@ namespace greenlight::application::career
                 out = std::max<std::int64_t>(0, cash) / price * (b.is_player ? 100 : kNpcRemakeCashPct) / 100;
                 return true;
             }
-            std::int64_t people = 0;
-            for (const auto& [m, facts] : markets)
-            {
-                if (b.kind != "satellite") people += facts.population;
-                else if (m == b.market_id) people = scaled(facts.population, b.strength, 10'000);
-            }
-            const std::int64_t year = scaled(scaled(people, b.kind == "satellite" ? kNetworkIncomePpm : kCompanyIncomePpm, 1'000'000) * 12, kRightsBudgetPct, 100);
+            const std::int64_t year = scaled(monthly_income_tickets(b, markets) * 12, kRightsBudgetPct, 100);
             std::int64_t spent = 0;
             Sql q(conn, "SELECT COALESCE(sum(buyer_fee_minor),0) FROM ancillary_grant WHERE grantee_id=? AND state<>'draft' AND signed_at>?;");
             q.i(b.id).i(now - 365 * kDay);
@@ -314,7 +335,7 @@ namespace greenlight::application::career
                 m.i(q.col_i(0));
                 while (m.next())
                 {
-                    if (std::find(t.markets.begin(), t.markets.end(), m.col_i(0)) != t.markets.end()) where.push_back(m.col_t(1));
+                    if (std::find(t.markets.begin(), t.markets.end(), m.col_i(0)) != t.markets.end()) where.push_back(in_sentence(m.col_t(1)));
                 }
                 if (!m.ok()) return m.fail_into(e);
                 if (where.empty()) continue;
@@ -403,7 +424,7 @@ namespace greenlight::application::career
             if (t.markets.empty()) return refuse("Choose at least one market.");
             if (kind == RightsKind::Satellite && (t.markets.size() != 1U || t.markets[0] != buyer->market_id))
             {
-                return refuse(buyer->name + " broadcasts in " + markets.at(buyer->market_id).name + " only.");
+                return refuse(buyer->name + " broadcasts in " + in_sentence(markets.at(buyer->market_id).name) + " only.");
             }
             if (kind == RightsKind::Music && t.markets.size() != markets.size()) return refuse("Music rights are sold for the whole world.");
             if (t.starts_at != cal::start_of_day(t.starts_at)) return refuse("The rights must start at the beginning of a day.");
@@ -437,7 +458,7 @@ namespace greenlight::application::career
                 for (std::int64_t m : t.markets)
                 {
                     const auto it = markets.find(m);
-                    if (it != markets.end()) where.push_back(it->second.name);
+                    if (it != markets.end()) where.push_back(in_sentence(it->second.name));
                 }
                 s += " in " + joined(where);
             }
@@ -835,12 +856,14 @@ namespace greenlight::application::career
             RightsAppraisal a;
             if (!appraise(conn, talk.kind, *at.film, *at.buyer, at.markets, t, a, e)) return false;
 
-            // The buyer's side is converted once, at ticket-price parity, and never repriced.
-            std::int64_t ticket = 0, buyer_ticket = 0;
-            if (!tickets_worth(conn, talk.seller_id, 1, ticket, e) || !tickets_worth(conn, talk.buyer_id, 1, buyer_ticket, e)) return false;
-            ticket = std::max<std::int64_t>(1, ticket);
+            // The buyer's side is converted once, at the exchange rate of the day, and never repriced. Statements
+            // count tickets of the buyer's home: what one costs there, and the same money in the seller's currency.
+            ExchangeQuote rate;
+            std::int64_t buyer_ticket = 0;
+            if (!exchange_quote(conn, o.currency, at.buyer->currency, rate, e) || !tickets_worth(conn, talk.buyer_id, 1, buyer_ticket, e)) return false;
             buyer_ticket = std::max<std::int64_t>(1, buyer_ticket);
-            const std::int64_t buyer_fee = std::max<std::int64_t>(1, scaled(t.fee_minor, buyer_ticket, ticket));
+            const std::int64_t ticket = std::max<std::int64_t>(1, paid_in(at.markets, 1, at.buyer->market_id, at.seller.home_market_id));
+            const std::int64_t buyer_fee = std::max<std::int64_t>(1, rate(t.fee_minor));
             std::int64_t available = 0;
             if (!pc::available_cash(conn, talk.buyer_id, at.buyer->currency, available, e)) return false;
             if (available < buyer_fee)
@@ -920,9 +943,10 @@ namespace greenlight::application::career
                 }
             }
             const std::int64_t worth = limit_tickets(talk.kind, a, t.royalty_bp, talk.mood);
-            if (worth >= kMinRightsTickets && left < kMinRightsTickets) why = at.buyer->kind.empty() ? "We cannot spend money on rights at the moment." : "We have spent this year's budget for film rights.";
-            if (std::min(worth, left) < kMinRightsTickets) return true;
-            return tickets_worth(conn, talk.seller_id, std::min(worth, left), out, e);
+            if (worth >= least(at.markets) && left < least(at.markets)) why = at.buyer->kind.empty() ? "We cannot spend money on rights at the moment." : "We have spent this year's budget for film rights.";
+            if (std::min(worth, left) < least(at.markets)) return true;
+            out = paid_in(at.markets, std::min(worth, left), at.buyer->market_id, at.seller.home_market_id);
+            return true;
         }
 
         StudioArgs offer_args(const Talk& talk, const RightsTerms& t)
@@ -1174,10 +1198,12 @@ namespace greenlight::application::career
                 const std::int64_t k = (day >= anchor ? day - anchor : day - g.starts_at) / (30 * kDay);
                 share += g.kind == RightsKind::Music ? album_month_bp(k) : goods_month_bp(k);
             }
-            std::int64_t units = year_units(g.kind, *film, *buyer, g.markets, markets, p->appeal);
-            units = scaled(scaled(units, freshness_at(*film, g.starts_at), 10'000), share, 30 * 10'000);
-            units = units * uniform_i64(ctx.rng(), 90, 110) / 100;
-            const std::int64_t sales = scaled(scaled(units, unit_tickets_bp(g.kind), 10'000), g.ticket, 1);
+            const Sales sold = year_units(g.kind, *film, *buyer, g.markets, markets, p->appeal)
+                                   .times(freshness_at(*film, g.starts_at), 10'000)
+                                   .times(share, 30 * 10'000)
+                                   .times(uniform_i64(ctx.rng(), 90, 110), 100);
+            const std::int64_t units = sold.units;
+            const std::int64_t sales = scaled(scaled(sold.worth, unit_tickets_bp(g.kind), 10'000), g.ticket, 1);
             const std::int64_t royalty = scaled(sales, g.royalty_bp, 10'000);
             const std::int64_t above = std::max<std::int64_t>(0, p->royalty + royalty - g.fee) - p->paid;
             Sql ins(conn,
@@ -1292,7 +1318,7 @@ namespace greenlight::application::career
             if (!parse_rights_kind(b.kind, kind)) return true;
             std::int64_t left = 0;
             if (!budget_left(conn, b, markets, now, left, e)) return false;
-            if (left < 2 * kMinRightsTickets) return true;
+            if (left < 2 * least(markets)) return true;
             if (kind == RightsKind::Satellite)
             {
                 // A film that did well enough is renewed before its time runs out.
@@ -1343,7 +1369,7 @@ namespace greenlight::application::career
                 }
                 RightsAppraisal a;
                 if (!appraise(conn, kind, **f, b, markets, t, a, e)) return false;
-                if (a.fair_tickets >= 2 * kMinRightsTickets && a.fair_tickets <= left) found.push_back(Candidate{a.fair_tickets, movie, (*f)->owner_id});
+                if (a.fair_tickets >= 2 * least(markets) && a.fair_tickets <= left) found.push_back(Candidate{a.fair_tickets, movie, (*f)->owner_id});
             }
             std::sort(found.begin(), found.end(), [](const Candidate& x, const Candidate& y)
             {
@@ -1356,17 +1382,6 @@ namespace greenlight::application::career
                 return open_talk(ctx, kind, c.movie_id, c.seller_id, b.id, "buyer", talk, e) && schedule_turn(ctx, talk.id, 0, 1, 20, e);
             }
             return true;
-        }
-
-        std::int64_t monthly_income_tickets(const Buyer& b, const std::map<std::int64_t, MarketFacts>& markets)
-        {
-            std::int64_t people = 0;
-            for (const auto& [m, facts] : markets)
-            {
-                if (b.kind != "satellite") people += facts.population;
-                else if (m == b.market_id) people = scaled(facts.population, b.strength, 10'000);
-            }
-            return scaled(people, b.kind == "satellite" ? kNetworkIncomePpm : kCompanyIncomePpm, 1'000'000);
         }
 
         bool load_buyers(SqliteConnection& conn, std::vector<std::int64_t>& out, std::string* e)
@@ -1529,7 +1544,7 @@ namespace greenlight::application::career
         q.i(market_id).i(movie_id).i(release_at).i(release_at + kTvWindowDays * kDay).i(returning ? release_at : 0);
         if (q.next())
         {
-            reason = q.col_t(0) + " shows the film on television in " + q.col_t(2) + " from " + date_text(q.col_i(1)) + ". Cinemas there need to open it at least " +
+            reason = q.col_t(0) + " shows the film on television in " + in_sentence(q.col_t(2)) + " from " + date_text(q.col_i(1)) + ". Cinemas there need to open it at least " +
                      num(kTvWindowDays) + " days earlier.";
         }
         return q.ok() ? true : q.fail_into(e);
@@ -1568,9 +1583,10 @@ namespace greenlight::application::career
         // A buyer's mood is unknown; a studio parts with its rights for between two thirds and nearly all of what they are worth.
         const std::int64_t low_tickets = out.selling ? limit_tickets(kind, a, t.royalty_bp, 8'000) : a.fair_tickets * 68 / 100;
         const std::int64_t high_tickets = out.selling ? limit_tickets(kind, a, t.royalty_bp, 11'500) : a.fair_tickets * 95 / 100;
-        if (!tickets_worth(conn, at.seller.id, low_tickets, low, e) || !tickets_worth(conn, at.seller.id, high_tickets, high, e)) return false;
-        out.low_minor = low_tickets < kMinRightsTickets && out.selling ? 0 : round_price(low, unit);
-        out.high_minor = high_tickets < kMinRightsTickets && out.selling ? 0 : round_price(high, unit);
+        low = paid_in(at.markets, low_tickets, at.buyer->market_id, at.seller.home_market_id);
+        high = paid_in(at.markets, high_tickets, at.buyer->market_id, at.seller.home_market_id);
+        out.low_minor = low_tickets < least(at.markets) && out.selling ? 0 : round_price(low, unit);
+        out.high_minor = high_tickets < least(at.markets) && out.selling ? 0 : round_price(high, unit);
         if (out.problem.empty() && out.selling && out.high_minor == 0)
         {
             out.problem = pays_royalty(kind) && t.royalty_bp > term_limits(kind).royalty_default ? out.other_name + " could not pay this royalty and an advance as well. Ask for less."
@@ -1584,9 +1600,9 @@ namespace greenlight::application::career
         {
             out.known_bp = known_in(*film, at.markets, at.buyer->market_id);
             out.own_currency = at.buyer->currency;
-            std::int64_t from = 0, to = 0;
-            if (!tickets_worth(conn, at.seller.id, 1, from, e) || !tickets_worth(conn, at.buyer->id, 1, to, e)) return false;
-            out.own_cost_minor = scaled(out.high_minor, to, std::max<std::int64_t>(1, from));
+            ExchangeQuote rate;
+            if (!exchange_quote(conn, out.currency, out.own_currency, rate, e)) return false;
+            out.own_cost_minor = rate(out.high_minor);
         }
         Sql q(conn, "SELECT id FROM ancillary_talk WHERE movie_id=? AND kind=? AND buyer_id=? AND status='open';");
         q.i(movie_id).t(out.kind).i(buyer);
@@ -1627,13 +1643,13 @@ namespace greenlight::application::career
         const std::string other_name = selling ? at.buyer->name : at.seller.name;
         if (!selling)
         {
-            std::int64_t from = 0, to = 0, available = 0;
-            if (!tickets_worth(conn, at.seller.id, 1, from, &e) || !tickets_worth(conn, actor, 1, to, &e) ||
-                !pc::available_cash(conn, actor, at.buyer->currency, available, &e))
+            std::int64_t available = 0;
+            ExchangeQuote rate;
+            if (!exchange_quote(conn, at.seller.currency, at.buyer->currency, rate, &e) || !pc::available_cash(conn, actor, at.buyer->currency, available, &e))
             {
                 return from_error(e);
             }
-            const std::int64_t cost = scaled(t.fee_minor, std::max<std::int64_t>(1, to), std::max<std::int64_t>(1, from));
+            const std::int64_t cost = rate(t.fee_minor);
             if (cost > available) return OpResult::error("insufficient_funds", "This bid needs " + money(conn, cost, at.buyer->currency) + " in free cash.");
         }
 
@@ -1794,7 +1810,7 @@ namespace greenlight::application::career
             // A foreign film that audiences loved, in a genre the studio likes, that nobody is remaking in its language.
             std::int64_t idle = 0, left = 0;
             if (!idle_remake_grant(conn, company_id, now, idle, e) || !budget_left(conn, *self, markets, now, left, e)) return false;
-            if (idle > 0 || left < 2 * kMinRightsTickets) return true;
+            if (idle > 0 || left < 2 * least(markets)) return true;
             std::vector<std::int64_t> films;
             {
                 Sql q(conn,
@@ -1868,7 +1884,7 @@ namespace greenlight::application::career
             }
             RightsAppraisal a;
             if (!appraise(conn, kind, *f, *b, markets, t, a, e)) return false;
-            if (a.fair_tickets >= 2 * kMinRightsTickets && a.fair_minor > best)
+            if (a.fair_tickets >= 2 * least(markets) && a.fair_minor > best)
             {
                 best = a.fair_minor;
                 best_buyer = id;
@@ -2315,7 +2331,7 @@ namespace greenlight::application::career
             const auto& genres = genre_catalogue();
             for (const Plan& plan : plans)
             {
-                const std::uint32_t style = static_cast<std::uint32_t>((plan.home - 1) % static_cast<std::int64_t>(kNameStyleCount));
+                const std::uint32_t style = name_style_of_market(plan.home);
                 std::string name = make_company_name(rng, plan.name, style);
                 for (int i = 0; i < 64 && used.count(name) != 0U; ++i) name = make_company_name(rng, plan.name, style);
                 if (used.count(name) != 0U) name += " " + markets.at(plan.home).name;

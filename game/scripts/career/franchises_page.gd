@@ -24,7 +24,7 @@ const RELATION_NOTES := {
 const STATE_LABELS := {"planned": "Planned", "announced": "Announced", "in_production": "In production", "finished": "Finished", "released": "Released", "dropped": "Dropped"}
 const STATE_TONES := {"announced": CareerTheme.ICE_PASS, "in_production": CareerTheme.ICE_PASS, "dropped": CareerTheme.TEXT_MUTED}
 const TALK_LABELS := {"mine": "Your answer", "theirs": "Their answer", "signed": "Agreed", "declined": "Declined", "expired": "Lapsed", "withdrawn": "Withdrawn"}
-const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole"}
+const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole", "mega": "Mega"}
 
 var _limits: Dictionary = {}
 
@@ -73,10 +73,6 @@ var _a_currency: String = ""
 var _a_fee: SpinBox
 var _a_label: Label
 var _a_note: Label
-
-var _confirm: ConfirmationDialog
-var _confirm_text: Label
-var _confirmed: Callable = Callable()
 
 
 func setup(p_hq) -> void:
@@ -286,7 +282,7 @@ func rest_text(franchise_id: int) -> String:
 	if worst.is_empty():
 		return "Audiences are ready for another film." if int(_mine.get("films", 0)) > 0 else ""
 	return "%s opened in %s %d days ago. A sequel opening there today would lose about %s points of anticipation; this fades within %d years." % [worst.get("recent", ""),
-		worst.get("name", ""), int(worst.get("days_since", 0)), points(int(worst.get("fatigue", 0))), int(_limits.get("fatigue_days", 730)) / 365]
+		CareerTheme.place(worst.get("name")), int(worst.get("days_since", 0)), points(int(worst.get("fatigue", 0))), int(_limits.get("fatigue_days", 730)) / 365]
 
 
 static func points(v: int) -> String:
@@ -597,7 +593,7 @@ func _build_dialogs() -> void:
 	_s_note = parts[1]
 	_s_tier = _choice(parts[2], "Budget")
 	for t in client.native.get_studio_catalogue().get("budget_tiers", []):
-		_add_choice(_s_tier, "%s (~%s tickets' worth)" % [TIER_LABELS.get(String(t.get("key", "")), ""), PagedTable._group(int(t.get("tickets_worth", 0)))], String(t.get("key", "")))
+		_add_choice(_s_tier, "%s (%s)" % [TIER_LABELS.get(String(t.get("key", "")), ""), hq.home_money_short(int(t.get("cost_minor", 0)))], String(t.get("key", "")))
 	_s_tier.select(1)
 	_s_logline = _line(parts[2], "Logline", 200)
 	_s_logline.placeholder_text = "Optional, one sentence"
@@ -616,27 +612,13 @@ func _build_dialogs() -> void:
 	(parts[2] as GridContainer).add_child(_a_fee)
 	_ask_dialog.confirmed.connect(_send_ask)
 
-	parts = _dialog_with("", "OK", Vector2i(520, 200))
-	_confirm = parts[0]
-	_confirm_text = parts[1]
-	_confirm_text.add_theme_font_size_override("font_size", 15)
-	_confirm.confirmed.connect(func() -> void:
-		if _confirmed.is_valid():
-			_confirmed.call())
+	_build_confirm()
 	for d in dialogs():
 		CareerTheme.settle_dialog(d)
 
 
 func dialogs() -> Array:
 	return [_found_dialog, _plan_dialog, _name_dialog, _start_dialog, _ask_dialog, _confirm]
-
-
-func _ask_first(title: String, text: String, ok: String, then: Callable) -> void:
-	_confirm.title = title
-	_confirm.ok_button_text = ok
-	_confirm_text.text = text
-	_confirmed = then
-	_confirm.popup_centered()
 
 
 ## Names a new franchise, beginning with one of the studio's finished films (0: choose in the dialog).

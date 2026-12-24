@@ -2,6 +2,7 @@
 
 - **Status:** Accepted as **provisional** (T4). The demand, exhibition and release numbers below are placeholders for balancing. The settlement split is a **TEST-ONLY fixture**, not a commercial rate. The mechanisms (one command path, versioned immutable terms, exact integer money, per-currency books, no duplicate revenue) are what this ADR fixes.
 - **Date:** 2026-12-17
+- **Ratings in new careers since ADR 0020 (2026-12-24):** audiences judge on the whole scale from 0 to 100. A film that beats its hopes gains at most 40% of the room left to 100. Reputation moves by (audience score − 50) divided by 2.2.
 - **Rule versions:** `t4-exh-1` (14), `t4-demand-1` (15), `test_fixed_45_5_50` (16, `test_only`), `t4-release-1` (17). Constants live in `engine/src/application/career/release_rules.h`.
 
 ## Context
@@ -85,6 +86,8 @@ The final theatrical split is **not approved** (ROADMAP T4.1, GDD §24). The ROA
 
 ### 4. Demand and CineBook (t4-demand-1)
 
+**New careers share out an audience by `t6-demand-2` since ADR 0019 (2026-12-24).** The attraction of a film, awareness, bookings and revenue recognition below still hold. The formula for `demand`, the background term and the language factor changed, distributors ask for four times the share, and the size of a film counts. Careers from before keep the rule below.
+
 - **Daily demand per film and market:**
   - `pool_day` = the market's annual admissions × weekday weight / 365.
   - `demand = pool_day × a / (3·Σa + B)`, where `a` is the film's attraction, `Σa` sums all tracked films playing, and `B` is a background term for unsimulated films and other outings.
@@ -130,7 +133,7 @@ The final theatrical split is **not approved** (ROADMAP T4.1, GDD §24). The ROA
     - in the market currency: Dr `1900` FX clearing / Cr `4100`;
     - in the home currency: Dr Cash / Cr `1900`.
   - Books are kept per currency. Foreign receipts therefore sit in that currency's `4100`, and in home currency they arrive through `1900`. The Finances page lists each account with its currency.
-- **FX:** ticket-price parity. The rate is the home market's average ticket price over the contract market's (both stored on the settlement). It is a game-world convention, not a real exchange rate.
+- **FX (replaced by ADR 0018, real exchange rates; older careers keep this rule):** ticket-price parity. The rate is the home market's average ticket price over the contract market's (both stored on the settlement). It is a game-world convention, not a real exchange rate.
 - **Run completion:**
   - A run ends after 16 weeks, or when no circuit will programme it.
   - Costs are the producer's project spending in its home currency. The verdict compares producer receipts with costs: blockbuster ≥ 300%, hit ≥ 150%, average ≥ 100%, flop ≥ 50%, otherwise disaster.
@@ -178,6 +181,6 @@ The final theatrical split is **not approved** (ROADMAP T4.1, GDD §24). The ROA
   - aggregated circuits instead of individual cinemas;
   - one distributor per market per release;
   - no distribution fees or P&A recoupment;
-  - ticket-price-parity FX;
+  - ticket-price-parity FX (done, ADR 0018);
   - per-party simplified journals instead of payables;
   - no premium formats (T6).

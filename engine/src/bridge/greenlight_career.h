@@ -70,6 +70,7 @@ namespace godot
         /** args: movie_id, version_id (0: best print), release_at, movies [id, ...] of a marathon. */
         Dictionary get_rerelease_outlook(const Dictionary &args);
         Dictionary get_edition_options(int64_t movie_id);
+        Dictionary get_showcase_options();
         Dictionary get_crossover_quote(int64_t film_id);
         int64_t submit_export(const String &destination_path);
         int64_t submit_import(const String &source_path, bool replace_existing = false);
@@ -87,6 +88,7 @@ namespace godot
         int64_t add_months(int64_t minute, int32_t months) const;
         int64_t start_of_next_month(int64_t minute) const;
         String format_money(int64_t amount_minor, int32_t minor_scale, const String &symbol) const;
+        String format_money_short(int64_t amount_minor, int32_t minor_scale, const String &symbol) const;
 
     private:
         int64_t submit(greenlight::application::career::CareerJob job);

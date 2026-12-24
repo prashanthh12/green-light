@@ -22,11 +22,11 @@ namespace greenlight::domain::career
         Custom = 3
     };
 
-    inline constexpr std::int64_t kIndieTicketsWorth = 150'000LL;
-    inline constexpr std::int64_t kEstablishedTicketsWorth = 600'000LL;
-    inline constexpr std::int64_t kMajorTicketsWorth = 2'500'000LL;
-    inline constexpr std::int64_t kMinCustomTicketsWorth = 20'000LL;
-    inline constexpr std::int64_t kMaxCustomTicketsWorth = 50'000'000LL;
+    inline constexpr std::int64_t kIndieTicketsWorth = 2'250'000LL;
+    inline constexpr std::int64_t kEstablishedTicketsWorth = 9'000'000LL;
+    inline constexpr std::int64_t kMajorTicketsWorth = 37'500'000LL;
+    inline constexpr std::int64_t kMinCustomTicketsWorth = 300'000LL;
+    inline constexpr std::int64_t kMaxCustomTicketsWorth = 750'000'000LL;
 
     inline constexpr std::int32_t kMinStartYear = 1970;
     inline constexpr std::int32_t kMaxStartYear = 2060;

@@ -13,6 +13,7 @@
 #include <godot_cpp/variant/packed_string_array.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <system_error>
 
@@ -79,7 +80,8 @@ namespace
             grouped.push_back(whole[i]);
         }
         std::string out = negative ? "-" : "";
-        if (!symbol.empty()) out += symbol + " ";
+        // "$5", "R$5", but "INR 5" and "Ru 5": only letters keep their distance.
+        if (!symbol.empty()) out += std::isalpha(static_cast<unsigned char>(symbol.back())) != 0 ? symbol + " " : symbol;
         out += grouped;
         if (scale > 0)
         {
@@ -90,12 +92,46 @@ namespace
         return out;
     }
 
+    /** "$312.5M", "$1.24bn", and the way Indian film pages count: "\xE2\x82\xB9""432 crore", "\xE2\x82\xB9""45.2 lakh". Smaller amounts in full, without cents. */
+    std::string short_money_text(int64_t minor, int32_t scale, const std::string &symbol)
+    {
+        int64_t unit = 1;
+        for (int32_t i = 0; i < std::clamp(scale, 0, 6); ++i) unit *= 10;
+        const int64_t whole = std::llabs(minor / unit);
+        struct Step
+        {
+            int64_t from;
+            const char *name;
+        };
+        const bool indian = symbol == "\xE2\x82\xB9";
+        const Step steps[2] = {indian ? Step{10'000'000, " crore"} : Step{1'000'000'000, "bn"}, indian ? Step{100'000, " lakh"} : Step{1'000'000, "M"}};
+        for (const Step &s : steps)
+        {
+            if (whole < s.from) continue;
+            // Four figures at most, so 1.24 and 12.4 but 124 and 1,240.
+            const int decimals = whole >= s.from * 100 ? 0 : (whole >= s.from * 10 ? 1 : 2);
+            int64_t ten = 1;
+            for (int i = 0; i < decimals; ++i) ten *= 10;
+            const int64_t v = (whole / (s.from / 100) * ten / 10 + 5) / 10;
+            std::string text = money_text((minor < 0 ? -1 : 1) * (v / ten), 0, symbol);
+            if (decimals > 0)
+            {
+                std::string frac = std::to_string(v % ten);
+                while (static_cast<int>(frac.size()) < decimals) frac.insert(frac.begin(), '0');
+                while (!frac.empty() && frac.back() == '0') frac.pop_back();
+                if (!frac.empty()) text += "." + frac;
+            }
+            return text + s.name;
+        }
+        return money_text(minor / unit, 0, symbol);
+    }
+
     bool parse_setup(const Dictionary &d, dc::CareerSetup &out, std::string &error)
     {
         out = dc::CareerSetup();
         out.studio_name = to_std(String(d.get("studio_name", "")).strip_edges());
         out.founder_name = to_std(String(d.get("founder_name", "")).strip_edges());
-        out.home_market_code = to_std(String(d.get("home_market_code", "VRD")));
+        out.home_market_code = to_std(String(d.get("home_market_code", "IND")));
         out.start_year = static_cast<int32_t>(int64_t(d.get("start_year", int64_t(dc::kDefaultStartYear))));
         out.seed = static_cast<uint32_t>(int64_t(d.get("seed", int64_t(2026))) & 0xFFFFFFFFLL);
         out.custom_capital_tickets_worth = int64_t(d.get("custom_capital_tickets_worth", int64_t(0)));
@@ -238,6 +274,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_franchise_outlook", "project_id", "franchise_id", "release_at"), &GreenlightCareer::get_franchise_outlook);
     ClassDB::bind_method(D_METHOD("get_rerelease_outlook", "args"), &GreenlightCareer::get_rerelease_outlook);
     ClassDB::bind_method(D_METHOD("get_edition_options", "movie_id"), &GreenlightCareer::get_edition_options);
+    ClassDB::bind_method(D_METHOD("get_showcase_options"), &GreenlightCareer::get_showcase_options);
     ClassDB::bind_method(D_METHOD("get_crossover_quote", "film_id"), &GreenlightCareer::get_crossover_quote);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
@@ -256,6 +293,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("start_of_next_month", "minute"), &GreenlightCareer::start_of_next_month);
     ClassDB::bind_method(
         D_METHOD("format_money", "amount_minor", "minor_scale", "symbol"), &GreenlightCareer::format_money);
+    ClassDB::bind_method(D_METHOD("format_money_short", "amount_minor", "minor_scale", "symbol"), &GreenlightCareer::format_money_short);
 }
 
 bool GreenlightCareer::set_careers_dir(const String &dir_path)
@@ -316,11 +354,13 @@ Array GreenlightCareer::get_home_market_choices(int32_t start_year) const
         Dictionary d;
         d["code"] = to_godot(c.code);
         d["name"] = to_godot(c.name);
+        d["continent"] = to_godot(c.continent);
         d["currency_code"] = to_godot(c.currency_code);
         d["currency_name"] = to_godot(c.currency_name);
         d["currency_symbol"] = to_godot(c.currency_symbol);
         d["minor_scale"] = static_cast<int64_t>(c.minor_scale);
         d["avg_ticket_price_minor"] = c.avg_ticket_price_minor;
+        d["per_dollar_micro"] = c.per_dollar_micro;
         d["ticket_price_text"] =
             to_godot(money_text(c.avg_ticket_price_minor, static_cast<int32_t>(c.minor_scale), c.currency_symbol));
         Array presets;
@@ -490,6 +530,20 @@ namespace
         const Array movies = args.get("movies", Array());
         for (int64_t i = 0; i < movies.size(); ++i) a.movies.push_back(int64_t(movies[i]));
     }
+
+    /** T6.6 showcases and rumours: a showcase's name travels in title and its day in release_at. */
+    void read_media_args(const Dictionary &args, ac::StudioArgs &a)
+    {
+        a.scale = to_std(String(args.get("scale", "")));
+        a.showcase_id = int64_t(args.get("showcase_id", int64_t(0)));
+        a.rumour_id = int64_t(args.get("rumour_id", int64_t(0)));
+        const Array items = args.get("items", Array());
+        for (int64_t i = 0; i < items.size(); ++i)
+        {
+            const Dictionary item = items[i];
+            a.items.emplace_back(to_std(String(item.get("kind", ""))), int64_t(item.get("id", int64_t(0))));
+        }
+    }
 }
 
 int64_t GreenlightCareer::submit_studio_command(const String &command_id, const String &action, const Dictionary &args,
@@ -524,6 +578,7 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     read_license_args(args, a);
     read_franchise_args(args, a);
     read_rerelease_args(args, a);
+    read_media_args(args, a);
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
     {
@@ -909,6 +964,59 @@ Dictionary GreenlightCareer::get_edition_options(int64_t movie_id)
     return d;
 }
 
+Dictionary GreenlightCareer::get_showcase_options()
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::ShowcaseOptions o;
+    std::string error;
+    d["ok"] = runtime_->showcase_options_for_player(o, error);
+    d["error"] = to_godot(error);
+    d["currency_code"] = to_godot(o.currency);
+    d["available_minor"] = o.available_minor;
+    d["earliest"] = o.earliest;
+    d["latest"] = o.latest;
+    d["earliest_date"] = to_godot(greenlight::core::calendar::format_minute(o.earliest));
+    d["rest_bp"] = o.rest_bp;
+    d["problem"] = to_godot(o.problem);
+    Array scales;
+    for (const ac::ShowcaseOptions::Scale &s : o.scales)
+    {
+        Dictionary sd;
+        sd["scale"] = to_godot(s.code);
+        sd["cost_minor"] = s.cost_minor;
+        sd["min_items"] = s.min_items;
+        sd["viewers"] = s.viewers;
+        sd["markets"] = s.markets;
+        scales.push_back(sd);
+    }
+    d["scales"] = scales;
+    Array items;
+    for (const ac::ShowcaseOption &x : o.items)
+    {
+        Dictionary xd;
+        xd["kind"] = to_godot(x.kind);
+        xd["id"] = x.id;
+        xd["title"] = to_godot(x.title);
+        xd["genre_name"] = to_godot(x.genre);
+        xd["stage"] = to_godot(x.stage);
+        xd["pull"] = x.pull;
+        xd["rumoured"] = x.rumoured;
+        xd["ready_at"] = x.ready_at.value_or(0);
+        xd["ready_at_date"] = x.ready_at.has_value() ? to_godot(greenlight::core::calendar::format_minute(*x.ready_at)) : String();
+        xd["finished_at"] = x.finished_at.value_or(0);
+        xd["finished_at_date"] = x.finished_at.has_value() ? to_godot(greenlight::core::calendar::format_minute(*x.finished_at)) : String();
+        items.push_back(xd);
+    }
+    d["items"] = items;
+    return d;
+}
+
 Dictionary GreenlightCareer::get_crossover_quote(int64_t film_id)
 {
     Dictionary d;
@@ -951,11 +1059,14 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     }
     d["genres"] = genres;
     Array tiers;
-    for (ac::BudgetTier t : ac::kAllTiers)
+    std::vector<std::pair<std::string, std::int64_t>> budgets;
+    std::string budget_error;
+    if (runtime_) runtime_->budgets_for_player(budgets, budget_error);
+    for (const auto &b : budgets)
     {
         Dictionary td;
-        td["key"] = String(ac::budget_tier_name(t));
-        td["tickets_worth"] = ac::tier_tickets(t);
+        td["key"] = to_godot(b.first);
+        td["cost_minor"] = b.second;
         tiers.push_back(td);
     }
     d["budget_tiers"] = tiers;
@@ -1025,6 +1136,19 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     legacy["proposal_days"] = ac::kProposalDays;
     legacy["producer_bp"] = 10'000 - ac::kTestExhibitorBp - ac::kTestDistributorBp;
     d["legacy"] = legacy;
+    // T6.6 showcases (ADR 0016).
+    Dictionary media;
+    media["max_items"] = ac::kMaxShowcaseItems;
+    media["name_min"] = int64_t(ac::kMinShowcaseName);
+    media["name_max"] = int64_t(ac::kMaxShowcaseName);
+    media["min_days"] = ac::kShowcaseMinDays;
+    media["max_days"] = ac::kShowcaseMaxDays;
+    media["review_days"] = ac::kReviewLeadDays;
+    media["heard_gain"] = ac::kRumourHeard;
+    media["denial_cost"] = ac::kRumourDenialCost;
+    media["letdown_cost"] = ac::kRumourLetdown;
+    media["rest_days"] = ac::kShowcaseRestDays;
+    d["media"] = media;
     // Budgets, fees, schedules and quality weights are provisional (ADR 0006).
     d["provisional"] = true;
     return d;
@@ -1182,6 +1306,11 @@ int64_t GreenlightCareer::add_months(int64_t minute, int32_t months) const
 int64_t GreenlightCareer::start_of_next_month(int64_t minute) const
 {
     return cal::start_of_next_month(minute);
+}
+
+String GreenlightCareer::format_money_short(int64_t amount_minor, int32_t minor_scale, const String &symbol) const
+{
+    return to_godot(short_money_text(amount_minor, minor_scale, to_std(symbol)));
 }
 
 String GreenlightCareer::format_money(int64_t amount_minor, int32_t minor_scale, const String &symbol) const

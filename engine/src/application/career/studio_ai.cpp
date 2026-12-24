@@ -1,8 +1,10 @@
 #include "studio_operations.h"
 
+#include "exchange_rates.h"
 #include "premium_formats.h"
 #include "ancillary_rights.h"
 #include "franchises.h"
+#include "media.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 #include "rereleases.h"
@@ -299,6 +301,10 @@ namespace greenlight::application::career
             std::vector<std::int64_t> writers;
             std::unordered_map<std::int64_t, std::int64_t> popularity; // key person * 4096 + market
             std::unordered_map<std::int64_t, std::int64_t> track;      // person -> public track record
+            std::unordered_map<std::int64_t, std::int64_t> home;       // person -> market they live in
+            MoneyByMarket money;
+            std::map<std::int64_t, std::int64_t> yearly; // market -> tickets sold there in a year
+            std::int64_t scale = kOldMoneyScale;         // how large amounts of money are (ADR 0019)
 
             const std::vector<std::int64_t>& of(const std::string& profession) const
             {
@@ -309,6 +315,23 @@ namespace greenlight::application::career
                 const auto it = popularity.find(person * 4096 + market);
                 return it == popularity.end() ? 0 : it->second;
             }
+            /** What a person asks a studio for, as in talent_quote; `ticket` is a ticket in the studio's money. */
+            std::int64_t asks(const std::string& role_kind, std::int64_t person, std::int64_t record, std::int64_t studio_home, std::int64_t ticket) const
+            {
+                const std::int64_t here = asking_tickets(role_kind, pop(person, studio_home), record, scale);
+                if (!realistic(scale)) return here * ticket_for(person, studio_home, ticket);
+                const auto at = home.find(person);
+                if (at == home.end() || at->second == studio_home) return here * ticket;
+                const std::int64_t there = std::max(here, asking_tickets(role_kind, pop(person, at->second), record, scale));
+                return std::max(here * ticket, tickets_paid_in(there, money.at(at->second), money.at(studio_home)));
+            }
+            /** A ticket in the money of a studio's home, at the better of the prices there and where the person lives. */
+            std::int64_t ticket_for(std::int64_t person, std::int64_t studio_home, std::int64_t home_ticket) const
+            {
+                const auto at = home.find(person);
+                if (at == home.end() || at->second == studio_home) return home_ticket;
+                return std::max(home_ticket, tickets_paid_in(1, money.at(at->second), money.at(studio_home)));
+            }
             std::int64_t record(std::int64_t person) const
             {
                 const auto it = track.find(person);
@@ -318,13 +341,22 @@ namespace greenlight::application::career
 
         bool load_talent_market(SqliteConnection& conn, TalentMarket& m, std::string* e)
         {
+            if (!load_market_money(conn, m.money, e) || !money_scale(conn, m.scale, e)) return false;
             {
                 Sql q(conn,
-                    "SELECT f.person_id,f.profession FROM person_profession f JOIN person p ON p.id=f.person_id "
+                    "SELECT m.id,s.population/1000*s.admissions_per_capita_milli/10000*s.demand_index FROM market m JOIN market_snapshot s "
+                    "ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id);");
+                while (q.next()) m.yearly[q.col_i(0)] = q.col_i(1);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            {
+                Sql q(conn,
+                    "SELECT f.person_id,f.profession,p.home_market_id FROM person_profession f JOIN person p ON p.id=f.person_id "
                     "WHERE p.status='active' ORDER BY f.person_id;");
                 while (q.next())
                 {
                     const std::string prof = q.col_t(1);
+                    m.home[q.col_i(0)] = q.col_i(2);
                     if (prof == "actor") m.actors.push_back(q.col_i(0));
                     else if (prof == "director") m.directors.push_back(q.col_i(0));
                     else if (prof == "writer") m.writers.push_back(q.col_i(0));
@@ -381,7 +413,7 @@ namespace greenlight::application::career
             {
                 const std::int64_t pop = market.pop(person, c.home_market_id);
                 const std::int64_t track = acting || role_kind == "director" ? market.record(person) : 0;
-                const std::int64_t fee = asking_tickets(role_kind, pop, acting ? track : 0) * price;
+                const std::int64_t fee = market.asks(role_kind, person, acting ? track : 0, c.home_market_id, price);
                 if (fee > (person == returning ? fee_cap / 2 * 3 : fee_cap) || fee < kMinFeeMinor) continue;
                 // Quality-focused studios weigh track record; others chase popularity. Cost always weighs in.
                 const std::int64_t merit = (track * prof.focus + pop * (10000 - prof.focus)) / 10000;
@@ -479,7 +511,8 @@ namespace greenlight::application::career
                 std::int64_t available = 0;
                 if (!pc::available_cash(conn, c.id, c.currency, available, e)) return false;
                 const std::int64_t share = role.kind == "director" || role.kind == "lead_actor" ? 4 : 8;
-                const std::int64_t cap = std::max<std::int64_t>(0, available) / 10000 * prof.risk / share;
+                std::int64_t cap = std::max<std::int64_t>(0, available) / 10000 * prof.risk / share;
+                if (realistic(market.scale)) cap = std::min(cap, p.production_budget / 100 * (share == 4 ? kNpcStarPayPct : kNpcOtherPayPct));
                 if (!cast_role(ctx, market, c, prof, p, role.id, role.kind, cap, price, e)) return false;
             }
             if (!required_open && estimate.has_value() && !rewriting)
@@ -493,10 +526,23 @@ namespace greenlight::application::career
             return true;
         }
 
-        bool market_project(StudioContext& ctx, const CompanyInfo& c, const Profile& prof, const ProjectInfo& p, std::string* e)
+        /** Whether a studio with this much to spend makes films of this size. A home audience has to be able to carry them. */
+        bool fits(const TalentMarket& market, const CompanyInfo& c, BudgetTier tier, std::int64_t price, std::int64_t spendable)
+        {
+            const std::int64_t tickets = tier_tickets(tier) * market.scale;
+            if (all_in_estimate(tickets * price) > spendable) return false;
+            if (!realistic(market.scale)) return tier != BudgetTier::Mega;
+            const auto home = market.yearly.find(c.home_market_id);
+            return home == market.yearly.end() || tier == BudgetTier::Micro || home->second >= kGiantHomeTickets || tickets <= home->second / 10'000 * kNpcBudgetMarketBp;
+        }
+
+        bool market_project(StudioContext& ctx, const TalentMarket& market, const CompanyInfo& c, const Profile& prof, const ProjectInfo& p, std::string* e)
         {
             StudioArgs args;
             args.project_id = p.id;
+            bool reserved = false; // for the studio's showcase
+            if (!reserved_for_showcase(ctx.conn(), p.id, reserved, e)) return false;
+            if (reserved) return true;
             if (!p.announced_at.has_value())
             {
                 (void)apply_studio_action(ctx, c.id, StudioAction::Announce, args);
@@ -516,7 +562,7 @@ namespace greenlight::application::career
             if (campaigns > 0) return true;
             std::int64_t available = 0;
             if (!pc::available_cash(ctx.conn(), c.id, c.currency, available, e)) return false;
-            const std::int64_t budget = std::min(p.production_budget / 10, std::max<std::int64_t>(0, available) / 10000 * prof.risk / 4);
+            const std::int64_t budget = std::min(realistic(market.scale) ? p.production_budget / 100 * kNpcCampaignPct : p.production_budget / 10, std::max<std::int64_t>(0, available) / 10000 * prof.risk / 4);
             if (budget < 4) return true;
             args.market_id = c.home_market_id;
             args.amount_minor = budget;
@@ -525,7 +571,7 @@ namespace greenlight::application::career
             return true;
         }
 
-        bool start_new_project(StudioContext& ctx, const CompanyInfo& c, const Profile& prof, std::int64_t price, std::string* e)
+        bool start_new_project(StudioContext& ctx, const TalentMarket& market, const CompanyInfo& c, const Profile& prof, std::int64_t price, std::string* e)
         {
             // Directors are the scarce resource: a studio that is still looking for one does not open another project.
             {
@@ -544,7 +590,7 @@ namespace greenlight::application::career
             std::optional<BudgetTier> tier;
             for (auto it = std::rbegin(kAllTiers); it != std::rend(kAllTiers); ++it)
             {
-                if (all_in_estimate(tier_tickets(*it) * price) <= spendable)
+                if (fits(market, c, *it, price, spendable))
                 {
                     tier = *it;
                     break;
@@ -626,7 +672,7 @@ namespace greenlight::application::career
             std::int64_t active = 0, available = 0;
             if (!count_active_projects(conn, company_id, active, e)) return false;
             if (!pc::available_cash(conn, company_id, c.currency, available, e)) return false;
-            const bool affordable = all_in_estimate(tier_tickets(tier) * price) <= std::max<std::int64_t>(0, available) / 10000 * prof->risk;
+            const bool affordable = fits(market, c, tier, price, std::max<std::int64_t>(0, available) / 10000 * prof->risk);
             const bool liked = genre == prof->genre1 || genre == prof->genre2;
             const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
             StudioArgs args;
@@ -636,7 +682,10 @@ namespace greenlight::application::career
             if (accept && !r.ok) (void)apply_studio_action(ctx, company_id, StudioAction::DeclinePitch, args);
         }
 
-        // 2. Existing projects.
+        // 2. Now and then a studio shows the public what it has, all on one day.
+        if (!npc_showcase(ctx, company_id, e)) return false;
+
+        // 3. Existing projects.
         std::vector<std::int64_t> projects;
         {
             Sql q(conn,
@@ -671,23 +720,23 @@ namespace greenlight::application::career
                 // Finished films: announce, then a trailer; once the trailer is out the studio books a
                 // theatrical release (T4) about a month ahead and runs its campaign into the opening.
                 if (p.trailer_at.has_value() && !npc_plan_release(ctx, company_id, id, prof->risk, e)) return false;
-                if (!market_project(ctx, c, *prof, p, e)) return false;
+                if (!market_project(ctx, market, c, *prof, p, e)) return false;
             }
         }
 
-        // 3. A finished film nobody streams yet is offered to the platform that should value it most.
+        // 4. A finished film nobody streams yet is offered to the platform that should value it most.
         if (!npc_license_films(ctx, company_id, e)) return false;
 
-        // 4. Television, music and merchandise rights are offered too, and now and then a studio wants to remake a foreign film.
+        // 5. Television, music and merchandise rights are offered too, and now and then a studio wants to remake a foreign film.
         if (!npc_trade_rights(ctx, company_id, e)) return false;
 
-        // 5. Old films come back when there is a reason, and the best prints are looked after.
+        // 6. Old films come back when there is a reason, and the best prints are looked after.
         if (!npc_rereleases(ctx, company_id, e)) return false;
 
-        // 6. A new project when the slate has room.
+        // 7. A new project when the slate has room.
         std::int64_t active = 0;
         if (!count_active_projects(conn, company_id, active, e)) return false;
-        if (active < prof->slate && !start_new_project(ctx, c, *prof, price, e)) return false;
+        if (active < prof->slate && !start_new_project(ctx, market, c, *prof, price, e)) return false;
         return true;
     }
     }

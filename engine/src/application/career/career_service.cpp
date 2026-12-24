@@ -4,6 +4,7 @@
 #include "premium_formats.h"
 #include "ancillary_rights.h"
 #include "franchises.h"
+#include "media.h"
 #include "rereleases.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
@@ -130,6 +131,7 @@ namespace greenlight::application::career
         register_ancillary_handlers(calendar_);
         register_franchise_handlers(calendar_);
         register_rerelease_handlers(calendar_);
+        register_media_handlers(calendar_);
     }
 
     CareerService::~CareerService() { close_career(); }
@@ -277,6 +279,7 @@ namespace greenlight::application::career
             if (!ensure_ancillary_rights(conn, &e)) return e;
             if (!ensure_franchises(conn, true, &e)) return e;
             if (!ensure_rereleases(conn, &e)) return e;
+            if (!ensure_media(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -376,6 +379,12 @@ namespace greenlight::application::career
         }
         // Careers that predate T6.5 gain the monthly look at old films once.
         if (!ensure_rereleases(writer_, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        // Careers that predate T6.6 gain the press once; it writes about what happens from then on.
+        if (!ensure_media(writer_, &e))
         {
             close_career();
             return fail(error_message, e);

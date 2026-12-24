@@ -1,5 +1,7 @@
 #include "awards.h"
 
+#include "exchange_rates.h"
+
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
 #include "../../persistence/career/career_ledger.h"
@@ -339,13 +341,13 @@ namespace greenlight::application::career
             return true;
         }
 
-        /** Pays the winner's prize to the producer: cash in, award prize revenue. */
-        bool pay_prize(SqliteConnection& conn, std::int64_t company, std::int64_t tickets, std::int64_t category_id, const std::string& memo,
+        /** Pays the winner's prize to the producer: cash in, award prize revenue. It is worth so many tickets where the award is given. */
+        bool pay_prize(SqliteConnection& conn, std::int64_t company, std::int64_t market, std::int64_t tickets, std::int64_t category_id, const std::string& memo,
                        std::int64_t at, std::int64_t& prize, std::string& currency, std::string* e)
         {
             prize = 0;
             if (!company_currency(conn, company, currency, e)) return false;
-            if (!tickets_worth(conn, company, tickets, prize, e)) return false;
+            if (!tickets_worth_in(conn, company, market, tickets, prize, e)) return false;
             if (prize <= 0) return true;
             pc::LedgerPosting p;
             p.company_id = company;
@@ -678,8 +680,8 @@ namespace greenlight::application::career
             if (other) return OpResult::error("invalid_command", f.title + " was entered at another festival: a film premieres once.");
         }
         std::int64_t fee = 0, max_campaign = 0;
-        if (!tickets_worth(conn, actor, entry_tickets(ev), fee, &e)) return from_error(e);
-        if (!tickets_worth(conn, actor, kMaxCampaignTickets, max_campaign, &e)) return from_error(e);
+        if (!tickets_worth_in(conn, actor, ev.market_id, entry_tickets(ev), fee, &e)) return from_error(e);
+        if (!cost_worth_in(conn, actor, ev.market_id, kMaxCampaignTickets, max_campaign, &e)) return from_error(e);
         if (campaign_minor > max_campaign) return OpResult::error("invalid_command", "The campaign budget is out of range.");
         std::string currency;
         if (!company_currency(conn, actor, currency, &e)) return from_error(e);
@@ -720,9 +722,9 @@ namespace greenlight::application::career
         out.entries_close_at = ev.entries_close_at;
         out.campaigns_allowed = !ev.festival();
         if (!company_currency(conn, player, out.currency, e)) return false;
-        if (!tickets_worth(conn, player, entry_tickets(ev), out.fee_minor, e)) return false;
-        if (!tickets_worth(conn, player, kAwardCampaignHalfTickets, out.campaign_half_minor, e)) return false;
-        if (!tickets_worth(conn, player, kMaxCampaignTickets, out.campaign_max_minor, e)) return false;
+        if (!tickets_worth_in(conn, player, ev.market_id, entry_tickets(ev), out.fee_minor, e)) return false;
+        if (!cost_worth_in(conn, player, ev.market_id, kAwardCampaignHalfTickets, out.campaign_half_minor, e)) return false;
+        if (!cost_worth_in(conn, player, ev.market_id, kMaxCampaignTickets, out.campaign_max_minor, e)) return false;
         out.campaign_max_bonus = kCampaignMaxBonus;
         std::vector<Film> films;
         if (!load_films(conn, ev, player, 0, films, e)) return false;
@@ -815,7 +817,7 @@ namespace greenlight::application::career
                     std::int64_t available = 0, cap = 0;
                     if (!company_currency(conn, f.producer_id, currency, e)) return false;
                     if (!pc::available_cash(conn, f.producer_id, currency, available, e)) return false;
-                    if (!tickets_worth(conn, f.producer_id, kNpcCampaignMaxTickets, cap, e)) return false;
+                    if (!cost_worth_in(conn, f.producer_id, ev.market_id, kNpcCampaignMaxTickets, cap, e)) return false;
                     campaign = std::max<std::int64_t>(0, std::min(available * kNpcCampaignCashPct / 100, cap));
                 }
             }
@@ -919,9 +921,12 @@ namespace greenlight::application::career
                     const std::int64_t audience_w = fest ? 0 : (cat.role_kind == nullptr ? kFilmAudienceWeightPct : kCraftAudienceWeightPct);
                     for (const Film& f : films)
                     {
-                        std::int64_t half = 0;
-                        if (!tickets_worth(conn, f.producer_id, kAwardCampaignHalfTickets, half, e)) return false;
-                        const std::int64_t bonus = campaign_bonus(f.campaign.value_or(0), half);
+                        std::int64_t half = 0, bonus = 0;
+                        if (f.campaign.value_or(0) > 0)
+                        {
+                            if (!cost_worth_in(conn, f.producer_id, ev.market_id, kAwardCampaignHalfTickets, half, e)) return false;
+                            bonus = campaign_bonus(*f.campaign, half);
+                        }
                         std::vector<std::int64_t> people;
                         if (cat.role_kind == nullptr) people.push_back(0);
                         else if (!credited(conn, f.movie_id, cat.role_kind, people, e)) return false;
@@ -1010,7 +1015,7 @@ namespace greenlight::application::career
                 std::string body;
                 if (fest)
                 {
-                    body = num(eligible) + " films were submitted to the " + ev.body_name + " in " + ev.market_name + ".";
+                    body = num(eligible) + " films were submitted to the " + ev.body_name + " in " + in_sentence(ev.market_name) + ".";
                     body += my_count > 0 ? "\n\nSelected for the competition (" + num(my_count) + "):" + mine
                                          : (player_entries > 0 ? "\n\nYour submission(s) were not selected." : std::string());
                     body += "\n\nThe competition lineup:" + headline;
@@ -1020,7 +1025,7 @@ namespace greenlight::application::career
                 else
                 {
                     body = num(eligible) + (ev.international() ? " films released in at least two markets were entered."
-                                                               : " films released in " + ev.market_name + " during " + num(ev.edition) + " were entered.");
+                                                               : " films released in " + in_sentence(ev.market_name) + " during " + num(ev.edition) + " were entered.");
                     body += my_count > 0 ? "\n\nYour nominations (" + num(my_count) + "):" + mine
                                          : "\n\nYour studio received no nominations this year.";
                     body += "\n\nNominated for Best Film:" + headline;
@@ -1100,7 +1105,7 @@ namespace greenlight::application::career
             }
             std::int64_t prize = 0;
             std::string currency;
-            if (!pay_prize(conn, w.company_id, tickets, w.category_id, w.category_name + ", " + ev.title() + ": " + w.title, now, prize, currency, e))
+            if (!pay_prize(conn, w.company_id, ev.market_id, tickets, w.category_id, w.category_name + ", " + ev.title() + ": " + w.title, now, prize, currency, e))
             {
                 return false;
             }

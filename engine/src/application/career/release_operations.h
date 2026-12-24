@@ -59,7 +59,12 @@ namespace greenlight::application::career
         std::optional<std::int64_t> wom;
         std::int64_t wom_weight = 0;
         std::int64_t interest_bp = 10000;
+        std::int64_t reach_bp = 10000; // what the size of the film does for it here (ADR 0019)
+        std::int64_t first_people = 0; // who saw a returning film the first time it ran here (0: it never did)
     };
+    /** What the size and the language of a finished film mean for its return to cinemas in one country. 10000 twice in older careers. */
+    bool return_reach(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t& reach_bp,
+                      std::int64_t& taste_bp, std::string* error_message);
     struct RunPlan
     {
         std::int64_t producer_id = 0;

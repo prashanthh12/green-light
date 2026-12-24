@@ -4,7 +4,8 @@ extends AcceptDialog
 # a person's filmography, then a cast member from the film's credits, and
 # step back. Everything shown comes from public read models (movie_profile,
 # movie_credits, movie_markets, person_profile, person_popularity,
-# filmography, movie_versions, movie_awards, person_awards); hidden quality, jury scores and
+# filmography, movie_versions, movie_awards, person_awards, movie_reviews,
+# news); hidden quality, jury scores and
 # other studios' receipts never appear.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
@@ -13,6 +14,7 @@ const FilmPoster = preload("res://components/film_poster.gd")
 const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const RightsPage = preload("res://scripts/career/rights_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
+const NewsPage = preload("res://scripts/career/news_page.gd")
 
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
 const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer"}
@@ -207,11 +209,13 @@ func _render_movie(movie_id: int) -> void:
 		_card(grid, "Audience score", "%d / 100" % int(m.get("audience_score", 0)),
 			"From the historical record" if String(m.get("origin", "")) == "history" else "Word of mouth during the run")
 	else:
-		var status := String(RUN_STATUS.get(String(m.get("run_status", "")), ""))
+		var status := String(RUN_STATUS.get(m.get("run_status"), "")) # no run yet: null
 		if status == "":
 			status = String(hq.STAGE_LABELS.get(String(m.get("stage", "")), String(m.get("stage", "")).capitalize()))
 		_card(grid, "Status", status, "Opens %s" % m.get("release_at_date", "") if m.get("release_at") != null else "Not released yet")
 		_card(grid, "Studio", String(m.get("studio_name", "")), "Producer")
+	if m.get("critics") != null:
+		_card(grid, "Critics", "%d / 100" % int(m.get("critics", 0)), "Average of %d reviews" % int(m.get("reviews", 0)))
 
 	var versions: PackedStringArray = []
 	for v in client.query({"kind": "movie_versions", "entity_id": movie_id, "limit": 50}).get("rows", []):
@@ -293,6 +297,16 @@ func _render_movie(movie_id: int) -> void:
 			{"key": "ends_at", "title": "Until", "fmt": "date", "width": 105, "expand": false},
 		], "starts", false, 130)
 	_awards_section("movie_awards", movie_id, false)
+	if m.get("critics") != null:
+		_body.add_child(CareerTheme.heading("What the critics wrote", 18))
+		NewsPage.reviews(client, _body, movie_id)
+	if int(client.query({"kind": "news", "role": "movie", "entity_id": movie_id, "limit": 1}).get("total", 0)) > 0:
+		_body.add_child(CareerTheme.heading("In the news", 18))
+		_table({"kind": "news", "role": "movie", "entity_id": movie_id}, [
+			{"key": "published_at", "title": "Date", "fmt": "date", "width": 105, "expand": false},
+			{"key": "headline", "title": "Headline", "width": 400, "art": "news"},
+			{"key": "reliability", "title": "How sure", "width": 100, "expand": false, "labels": NewsPage.RELIABILITY_LABELS, "tones": NewsPage.RELIABILITY_TONES},
+		], "published", false, 170)
 
 
 # ------------------------------------------------------------------ person
@@ -310,7 +324,7 @@ func _render_person(person_id: int) -> void:
 	for code in String(p.get("professions", "")).split(",", false):
 		professions.append(String(PROFESSION_LABELS.get(code, code.capitalize())))
 	var status := String(p.get("status", ""))
-	_header(_monogram(String(p.get("name", "")), 92), String(p.get("name", "")), "%s from %s, age %d%s%s" % [" / ".join(professions), p.get("market_name", ""), age,
+	_header(_monogram(String(p.get("name", "")), 92), String(p.get("name", "")), "%s from %s, age %d%s%s" % [" / ".join(professions), CareerTheme.place(p.get("market_name")), age,
 		"" if status == "active" else ", %s" % status,
 		", debut %s" % String(p.get("debut_at_date", "")).substr(0, 4) if p.get("debut_at") != null else ""])
 

@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace greenlight::persistence::sqlite
@@ -61,17 +62,19 @@ namespace greenlight::persistence::sqlite
          * times. acquire_cached returns a reset statement for exclusive use, or
          * nullptr when the SQL is already in use (the caller then prepares its
          * own) or cannot be prepared (see last_error()). Every acquired
-         * statement must be handed back with release_cached. close() finalizes
-         * the cache before closing the database.
+         * statement must be handed back with release_cached, which takes the
+         * same time however many statements are cached. close() finalizes the
+         * cache before closing the database.
          */
         SqliteStatement* acquire_cached(const char* sql);
         void release_cached(SqliteStatement* statement) noexcept;
         std::size_t cached_statement_count() const noexcept { return cache_.size(); }
 
     private:
-        struct CachedStatement
+        /** A statement of the cache. acquire_cached hands out its base, so release_cached finds it without a search. */
+        struct CachedStatement : SqliteStatement
         {
-            SqliteStatement statement;
+            explicit CachedStatement(SqliteStatement&& prepared) noexcept : SqliteStatement(std::move(prepared)) {}
             bool busy = false;
         };
 

@@ -1,6 +1,8 @@
 #include "career_outcomes.h"
 #include "../../core/hash/fnv1a.h"
 #include "../../persistence/career/sql_query.h"
+#include "studio_operations.h"
+#include "studio_rules.h"
 
 #include <algorithm>
 #include <map>
@@ -115,13 +117,17 @@ namespace greenlight::application::career
             if (!ins.exec(e)) return false;
         }
 
+        std::int64_t scale = 1;
+        if (!money_scale(conn, scale, e)) return false;
+        const std::int64_t liked = reputation_points(out.audience_score, realistic(scale));
+
         // Producer reputation.
         {
             Sql q(conn, "SELECT reputation FROM company WHERE id=?;");
             q.i(producer);
             if (!q.one(out.reputation_before, e)) return false;
         }
-        const std::int64_t delta = reputation_verdict_delta(verdict) + (out.audience_score - 50) * kReputationPerScorePoint;
+        const std::int64_t delta = reputation_verdict_delta(verdict) + liked * kReputationPerScorePoint;
         // The floor stops declines; it never lifts a studio that already sits below it.
         out.reputation_after = clampv(out.reputation_before + delta, std::min(out.reputation_before, kReputationFloor), 10000);
         {
@@ -151,7 +157,7 @@ namespace greenlight::application::career
             while (q.next()) credits.push_back({q.col_i(0), q.col_t(1), q.col_t(2), q.col_i(3)});
             if (!q.ok()) return q.fail_into(e);
         }
-        const std::int64_t reception = (out.audience_score - 50) * kPopularityPerScorePoint;
+        const std::int64_t reception = liked * kPopularityPerScorePoint;
         for (const MarketResult& m : markets)
         {
             // Reach: share of the market's yearly admissions. Reception counts in proportion to how widely

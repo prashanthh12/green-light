@@ -1,6 +1,7 @@
 #ifndef GREENLIGHT_APPLICATION_CAREER_FILM_FACTS_H
 #define GREENLIGHT_APPLICATION_CAREER_FILM_FACTS_H
 
+#include "exchange_rates.h"
 #include "studio_operations.h"
 
 #include <cstdint>
@@ -45,8 +46,16 @@ namespace greenlight::application::career::rights_detail
         std::string language;
         std::string language_name;
         std::int64_t population = 0;
+        MarketMoney money;
+        std::int64_t money_scale = 1; // how large amounts of money are in this career (ADR 0019)
     };
+    std::int64_t money_scale_of(const std::map<std::int64_t, MarketFacts>& markets);
     bool load_markets(persistence::sqlite::SqliteConnection& conn, std::map<std::int64_t, MarketFacts>& out, std::string* e);
+
+    /** Tickets sold in `market`, counted in tickets of `base` that are worth as much. */
+    std::int64_t counted_in(const std::map<std::int64_t, MarketFacts>& markets, std::int64_t tickets, std::int64_t market, std::int64_t base);
+    /** The price of tickets of `market` in the money of the country `paid_in`. */
+    std::int64_t paid_in(const std::map<std::int64_t, MarketFacts>& markets, std::int64_t tickets, std::int64_t market, std::int64_t paid_in);
 
     /** Public facts about a finished film. */
     struct Film
@@ -54,6 +63,7 @@ namespace greenlight::application::career::rights_detail
         std::int64_t movie_id = 0;
         std::int64_t project_id = 0;
         std::int64_t owner_id = 0;
+        std::int64_t owner_market = 0;                   // the owner's home, and so its currency
         std::string title;
         std::string genre;
         std::string language;
@@ -73,7 +83,8 @@ namespace greenlight::application::career::rights_detail
     };
     bool load_film(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t now, std::optional<Film>& out, std::string* e);
 
-    std::int64_t known_from_admissions(std::int64_t admissions, std::int64_t population);
+    inline constexpr std::int64_t kHalfKnownPpm = 15'000; // 1.5% of a country went to see it: half of those who can know it do
+    std::int64_t known_from_admissions(std::int64_t admissions, std::int64_t population, std::int64_t money_scale = 1);
     /** Share (bp) of a market's people who have heard of the film. */
     std::int64_t known_in(const Film& f, const std::map<std::int64_t, MarketFacts>& markets, std::int64_t market_id);
     /** How strongly a film pulls people who know it is there, 0..10000. */

@@ -22,6 +22,7 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/exchange_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -80,7 +81,7 @@ namespace
         dc::CareerSetup s;
         s.studio_name = "Lantern Hall Pictures";
         s.founder_name = "Avel Moreno";
-        s.home_market_code = "VRD";
+        s.home_market_code = "IND";
         s.capital_tier = capital;
         s.start_year = 2026;
         s.seed = seed;
@@ -356,8 +357,9 @@ namespace
               "producer cash received equals receipts");
         CHECK(scalar(c,
                   "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE "
-                  "s.producer_home_minor<>(CASE WHEN s.fx_denominator=s.fx_numerator THEN s.producer_minor ELSE s.producer_minor*s.fx_numerator/s.fx_denominator END);") == 0,
+                  "abs(s.producer_home_minor-s.producer_minor*1.0*s.fx_numerator/s.fx_denominator)>1;") == 0,
               "FX conversions follow the recorded rate");
+        REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
         CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
               "every signed term is a labelled test-only policy");
@@ -580,7 +582,7 @@ namespace
         p.at_minute = st.current_minute;
         std::int64_t amount = 0;
         std::string e;
-        CHECK(ac::tickets_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
+        CHECK(ac::cost_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
         p.lines = {{pc::kAccountCash, amount, 0}, {pc::kAccountEquity, 0, amount}};
         CHECK(pc::post_entry(svc.writer(), p, nullptr, &e), "fund: " + e);
         return true;
@@ -691,7 +693,7 @@ namespace
 
     bool pf001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
+        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
         const fs::path root = fresh_dir("pf001");
         std::string uuid;
         std::string networks;
@@ -825,7 +827,7 @@ namespace
             const std::string cols = text_scalar(c, "SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info('" + t + "') ORDER BY cid);");
             const auto w = where.find(t);
             const std::string filter = older_saves::without_returns(t, w == where.end() ? std::string() : w->second);
-            std::string from_cols = cols; // T6.3: a film of a series is an ordinary film in an older game
+            std::string from_cols = older_saves::without_mega(cols); // T6.3: a film of a series is an ordinary film in an older game
             const std::string series = t == "project_plan" ? "origin_kind" : (t == "audience_snapshot" ? "source" : "");
             if (!series.empty())
             {
@@ -884,7 +886,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.4 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 12, "upgraded to schema 12");
+        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
         CHECK(text_scalar(c, digest) == before, "no show day, booking, programme or version is lost: " + before + " vs " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM show_day WHERE format<>'2d')+(SELECT count(*) FROM booking_day WHERE format<>'2d')+"
                         "(SELECT count(*) FROM programme_week WHERE format<>'2d')+(SELECT count(*) FROM movie_version WHERE method<>'original');") == 0,

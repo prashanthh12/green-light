@@ -324,6 +324,15 @@ static func muted(text: String, size: int = 13) -> Label:
 
 
 ## One line that ends in an ellipsis instead of pushing its neighbours away.
+## One or more country names as a sentence needs them: "India, the United States".
+static func place(names: Variant) -> String:
+	var out: PackedStringArray = []
+	for part in str(names if names != null else "").split(",", false):
+		var one := part.strip_edges()
+		out.append("the " + one if one.begins_with("United ") else one)
+	return ", ".join(out)
+
+
 static func one_line(l: Label) -> Label:
 	l.autowrap_mode = TextServer.AUTOWRAP_OFF
 	l.clip_text = true

@@ -15,6 +15,7 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/older_saves.h"
 
 #include <algorithm>
 #include <chrono>
@@ -67,7 +68,7 @@ namespace
         dc::CareerSetup s;
         s.studio_name = "Lantern Hall Pictures";
         s.founder_name = "Avel Moreno";
-        s.home_market_code = "VRD";
+        s.home_market_code = "IND";
         s.capital_tier = capital;
         s.start_year = 2026;
         s.seed = seed;
@@ -330,7 +331,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
+            CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -365,14 +366,14 @@ namespace
             persistence::sqlite::apply_sqlite_configuration(c, persistence::sqlite::SqliteDatabaseConfig::delete_full(), nullptr, &e);
             std::vector<pc::Migration> t2(pc::career_migrations().begin(), pc::career_migrations().begin() + 3);
             CHECK(pc::migrate_career_database(c, t2, std::string(), nullptr, &e), "migrate to 3: " + e);
-            CHECK(pc::write_new_world(c, built.world, uuid, "2026-12-16T00:00:00Z", &e), "write T2 world: " + e);
+            CHECK(older_saves::write_world_without_rates(c, built.world, uuid, "2026-12-16T00:00:00Z", &e), "write T2 world: " + e);
             CHECK(scalar(c, "SELECT count(*) FROM sqlite_master WHERE name='studio_profile';") == 0, "T2 save has no T3 tables");
         }
         ac::CareerService svc(root);
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 12, "upgraded to schema 12");
+        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");
@@ -537,7 +538,7 @@ namespace
         SqliteConnection& c = svc.writer();
         const pc::CareerState st = state_of(svc);
         const std::string cur = text_scalar(c, "SELECT operating_currency FROM company WHERE id=" + n(st.player_company_id) + ";");
-        // Indie capital (150k tickets) cannot carry a tentpole (900k tickets).
+        // Indie capital (2.25 million tickets) cannot carry a tentpole (13.5 million tickets).
         const std::int64_t project = create_project(svc, "Skyward Engine", "science_fiction", "tentpole", why);
         REQUIRE(project != 0);
         REQUIRE(staff_core(svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
@@ -1063,6 +1064,48 @@ namespace
         return false;
     }
 
+    bool st018_ratings_use_the_whole_scale(std::string& why)
+    {
+        // The scale: the middle and both ends stay, everything else moves away from the middle, and the order never changes.
+        CHECK(ac::wide_rating(5'000) == 5'000 && ac::wide_rating(0) == 0 && ac::wide_rating(10'000) == 10'000, "the middle and the ends");
+        CHECK(ac::wide_rating(6'000) == 7'200 && ac::wide_rating(4'000) == 2'800 && ac::wide_rating(7'000) == 9'400, "2.2 times as far from the middle");
+        CHECK(ac::wide_rating(-50) == 0 && ac::wide_rating(12'000) == 10'000, "nothing beyond the ends");
+        for (std::int64_t raw = 1; raw <= 10'000; ++raw)
+        {
+            const std::int64_t a = ac::wide_rating(raw - 1), b = ac::wide_rating(raw);
+            CHECK(b >= a && b + ac::wide_rating(10'000 - raw) == 10'000 && (raw < 5'000 ? b <= raw : b >= raw), "a better film is never rated lower, at " + n(raw));
+        }
+        ac::QualityResult film;
+        film.screenplay = 9'000, film.direction = 6'000, film.acting = 6'000, film.technical = 5'000, film.overall = 6'800;
+        ac::widen(film);
+        CHECK(film.overall == 8'960 && film.direction == 7'200 && film.acting == 7'200 && film.technical == 5'000 && film.screenplay == 9'800, "each part by itself");
+        CHECK(ac::delight(9'500, 4'000, false) == 800 && ac::delight(9'500, 4'000, true) == 200 && ac::delight(6'000, 1'000, true) == 200, "little room for delight near the top");
+        CHECK(ac::reputation_points(94, true) == 20 && ac::reputation_points(94, false) == 44 && ac::reputation_points(28, true) == -10, "names do not rise and fall faster");
+
+        // In play: a great team makes a film for the top of the scale. A career from before this rule keeps the old scale.
+        const std::string of = " FROM quality_assessment qa JOIN movie m ON m.id=qa.movie_id WHERE m.project_id=";
+        std::int64_t score[2] = {0, 0};
+        for (const bool older : {false, true})
+        {
+            ac::CareerService svc(fresh_dir(older ? "st018_older" : "st018"));
+            REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Major), why));
+            SqliteConnection& c = svc.writer();
+            if (older) CHECK(c.execute("DELETE FROM economy;"), "a career without the new economy");
+            const std::int64_t project = create_project(svc, "Kitchen Table", "drama", "mid", why);
+            REQUIRE(project != 0);
+            const std::int64_t d = free_person(c, "director"), w = free_person(c, "writer"), a = free_person(c, "actor");
+            CHECK(set_talent(c, d, 8500, 5000, 9000) && set_talent(c, w, 8000, 5000, 9000) && set_talent(c, a, 8000, 8000, 9000), "a very good team");
+            REQUIRE(staff_core(svc, project, d, w, a, why));
+            REQUIRE(produce(svc, project, why));
+            score[older ? 1 : 0] = scalar(c, "SELECT qa.overall_score" + of + n(project) + ";");
+            CHECK(scalar(c, "SELECT qa.rule_version_id" + of + n(project) + ";") == (older ? ac::kRuleQuality : ac::kRuleRatings), "the rule it was judged by");
+            REQUIRE(check_invariants(c, why));
+        }
+        std::printf("       the same team: %lld, and %lld on the old scale\n", static_cast<long long>(score[0]), static_cast<long long>(score[1]));
+        CHECK(score[0] >= 8'800 && score[0] < 10'000 && score[1] >= 6'500 && score[1] <= 8'800, "new " + n(score[0]) + ", old " + n(score[1]));
+        return true;
+    }
+
     bool st017_greenlight_waits_for_team(std::string& why)
     {
         ac::CareerService svc(fresh_dir("st017"));
@@ -1153,6 +1196,7 @@ namespace
         {"ST-015", "T3 read models never expose hidden quality", st015_read_models_hide_quality},
         {"ST-016", "timing: day and month advances with NPC studios (TDD budgets)", st016_timing},
         {"ST-017", "greenlight waits for a busy signed team member", st017_greenlight_waits_for_team},
+        {"ST-018", "ratings use the whole scale, in careers made since then", st018_ratings_use_the_whole_scale},
     };
 }
 

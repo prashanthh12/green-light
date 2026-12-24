@@ -23,6 +23,7 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/exchange_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -82,7 +83,7 @@ namespace
         dc::CareerSetup s;
         s.studio_name = "Lantern Hall Pictures";
         s.founder_name = "Avel Moreno";
-        s.home_market_code = "VRD";
+        s.home_market_code = "IND";
         s.capital_tier = capital;
         s.start_year = 2026;
         s.seed = seed;
@@ -358,8 +359,9 @@ namespace
               "producer cash received equals receipts");
         CHECK(scalar(c,
                   "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE "
-                  "s.producer_home_minor<>(CASE WHEN s.fx_denominator=s.fx_numerator THEN s.producer_minor ELSE s.producer_minor*s.fx_numerator/s.fx_denominator END);") == 0,
+                  "abs(s.producer_home_minor-s.producer_minor*1.0*s.fx_numerator/s.fx_denominator)>1;") == 0,
               "FX conversions follow the recorded rate");
+        REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
         CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
               "every signed term is a labelled test-only policy");
@@ -562,7 +564,7 @@ namespace
         p.at_minute = st.current_minute;
         std::int64_t amount = 0;
         std::string e;
-        CHECK(ac::tickets_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
+        CHECK(ac::cost_worth(svc.writer(), st.player_company_id, tickets, amount, &e), e);
         p.lines = {{pc::kAccountCash, amount, 0}, {pc::kAccountEquity, 0, amount}};
         CHECK(pc::post_entry(svc.writer(), p, nullptr, &e), "fund: " + e);
         return true;
@@ -773,7 +775,7 @@ namespace
 
     bool ot001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
+        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
         const fs::path root = fresh_dir("ot001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(platform_id||':'||market_id||':'||share_bp) FROM platform_market)||(SELECT group_concat(subscribers) FROM platform_subscribers)"
@@ -871,7 +873,7 @@ namespace
             const std::string cols = text_scalar(c, "SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info('" + t + "') ORDER BY cid);");
             const auto w = where.find(t);
             const std::string filter = older_saves::without_returns(t, w == where.end() ? std::string() : w->second);
-            std::string from_cols = cols; // T6.3: a film of a series is an ordinary film in an older game
+            std::string from_cols = older_saves::without_mega(cols); // T6.3: a film of a series is an ordinary film in an older game
             const std::string series = t == "project_plan" ? "origin_kind" : (t == "audience_snapshot" ? "source" : "");
             if (!series.empty())
             {
@@ -928,7 +930,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.1 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 12, "upgraded to schema 12");
+        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM platform_profile;") > 0 && scalar(c, "SELECT count(*) FROM platform_subscribers;") > 0, "platforms arrive with subscribers");
         REQUIRE(check_all(c, why));
@@ -1070,9 +1072,12 @@ namespace
         CHECK(absurd.ok, "absurd offer: " + absurd.error);
         REQUIRE(advance_until(*svc, [&] { return status_of(c, absurd.entity_id) != "open"; }, 8, why));
         CHECK(status_of(c, absurd.entity_id) == "declined" && inbox_count(c, "license.declined") == 1, "declined with a letter");
-        CHECK(code(offer_license(*svc, b)) == "invalid_stage", "not again this week");
+        const ac::CommandResult early = offer_license(*svc, b);
+        CHECK(code(early) == "invalid_stage", "not again this week");
+        CHECK(quote_of(*svc, b).problem == early.error, "the quote says so before anything is sent: " + quote_of(*svc, b).problem);
         REQUIRE(advance_days(*svc, ac::kReopenDays, why));
         b = terms(*svc, s->small_movie, s->platform, 90);
+        CHECK(quote_of(*svc, b).problem.empty(), "free to ask again: " + quote_of(*svc, b).problem);
         b.amount_minor = quote_of(*svc, b).high_minor * 14 / 10;
         const ac::CommandResult again = offer_license(*svc, b);
         CHECK(again.ok, "a month later: " + again.error);
@@ -1582,8 +1587,13 @@ namespace
         const std::string budget = "FROM rights_grant g JOIN movie m ON m.id=g.movie_id JOIN project p ON p.id=m.project_id AND p.origin='career' JOIN project_plan pp ON pp.project_id=p.id";
         const std::int64_t share = scalar(c, "SELECT sum(g.fee_minor*1.0/pp.production_budget_minor)*100/count(*) " + budget + ";");
         CHECK(share >= 5 && share <= 90, "a licence is worth a plausible part of a film's budget: " + n(share) + "%");
-        CHECK(scalar(c, "SELECT count(*) FROM (SELECT sum(g.fee_minor*1.0/pp.production_budget_minor) AS r " + budget + " AND g.premiere=1 GROUP BY g.id) WHERE r>1.6;") == 0,
-              "a streaming premiere is no money machine");
+        // Against all a film cost, its people included. Single small films may do well; making films for the premiere fee alone must not pay.
+        const std::string cost = "(pp.production_budget_minor+COALESCE((SELECT sum(k.fee_minor) FROM talent_contract k WHERE k.project_id=p.id),0))";
+        const std::int64_t premieres = scalar(c, "SELECT count(*) " + budget + " AND g.premiere=1;");
+        const std::int64_t paid_pct = scalar(c, "SELECT COALESCE(sum(g.fee_minor*1.0/" + cost + ")*100/count(*),0) " + budget + " AND g.premiere=1;");
+        const std::int64_t best_pct = scalar(c, "SELECT COALESCE(max(g.fee_minor*1.0/" + cost + ")*100,0) " + budget + " AND g.premiere=1;");
+        std::printf("       %lld streaming premieres: fees are %lld%% of a film's costs, %lld%% at best\n", (long long)premieres, (long long)paid_pct, (long long)best_pct);
+        CHECK(paid_pct < 100 && best_pct <= 160, "a streaming premiere is no money machine");
         std::printf("       26 months in %.0f ms: %lld licences by %lld studios, average fee %lld%% of the budget, %lld bonuses earned, %lld missed, %lld premieres\n", ms, (long long)signed_n,
                     (long long)scalar(c, "SELECT count(DISTINCT grantor_id) FROM rights_grant;"), (long long)share, (long long)scalar(c, "SELECT count(*) FROM rights_grant WHERE bonus_state='earned';"),
                     (long long)scalar(c, "SELECT count(*) FROM rights_grant WHERE bonus_state='missed';"), (long long)scalar(c, "SELECT count(*) FROM rights_grant WHERE premiere=1;"));

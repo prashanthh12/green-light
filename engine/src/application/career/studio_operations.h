@@ -142,7 +142,10 @@ namespace greenlight::application::career
         PlanRerelease = 39,
         PlanMarathon = 40,
         AcceptRerelease = 41,
-        DeclineRerelease = 42
+        DeclineRerelease = 42,
+        PlanShowcase = 43,  // T6.6 news, rumours and showcases (media.h)
+        CancelShowcase = 44,
+        DenyRumour = 45
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -200,6 +203,11 @@ namespace greenlight::application::career
         std::int64_t proposal_id = 0;
         std::string edition;
         std::vector<std::int64_t> movies;
+        // T6.6 showcases (name in title, day in release_at) and rumours
+        std::string scale;
+        std::vector<std::pair<std::string, std::int64_t>> items; // (kind, project or planned film)
+        std::int64_t showcase_id = 0;
+        std::int64_t rumour_id = 0;
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */
@@ -270,6 +278,11 @@ namespace greenlight::application::career
                       const std::string& role_kind, std::int64_t& out_fee_minor, std::string* error_message);
 
     /** Price of `tickets` cinema tickets in the company's home market, at its latest snapshot. */
+    /** How large amounts of money are in this career (ADR 0019): 1 in careers from before schema 15. */
+    bool money_scale(persistence::sqlite::SqliteConnection& conn, std::int64_t& out, std::string* error_message);
+    /** A price from the rules in the company's currency, at the career's size of money. */
+    bool cost_worth(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t tickets, std::int64_t& out_minor, std::string* error_message);
+    /** A number of tickets in the company's currency, at the price of its home. */
     bool tickets_worth(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t tickets,
                        std::int64_t& out_minor, std::string* error_message);
 
@@ -341,7 +354,7 @@ namespace greenlight::application::career
         /** Public track record (0..10000) from released credits and the sum of their audience scores (0..100). */
         std::int64_t track_from(std::int64_t credits, std::int64_t audience_score_sum);
         /** Asking fee in tickets for a role from public popularity and track record (ADR 0006 section 4). */
-        std::int64_t asking_tickets(const std::string& role_kind, std::int64_t popularity, std::int64_t track_record);
+        std::int64_t asking_tickets(const std::string& role_kind, std::int64_t popularity, std::int64_t track_record, std::int64_t money_scale);
         std::string role_profession(const std::string& role_kind);
         std::string make_logline(core::random::RandomEngine& rng, const std::string& genre_name);
         bool count_active_projects(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t& out,

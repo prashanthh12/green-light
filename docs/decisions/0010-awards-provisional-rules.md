@@ -4,6 +4,8 @@
 - **Date:** 2026-12-17
 - **Rule version:** `t6-awards-1` (id 19), in `engine/src/application/career/awards.h`. Migration `007_awards.sql`.
 - **Scope:** national awards (first slice, below); entries and campaigns, festivals, prize money and the international awards (addendum, approved 2026-12-17 and built the same day). Where the addendum changes a first-slice rule, the addendum wins.
+- **Amounts in new careers since ADR 0019 (2026-12-24):** campaigns cost 15 times the tickets named here, for the same effect. Entry fees and prize money stay.
+- **Ratings in new careers since ADR 0020 (2026-12-24):** juries read the wider quality score. Their weights stay.
 
 ## Context
 

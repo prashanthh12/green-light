@@ -52,10 +52,6 @@ var _e_choice: OptionButton
 var _e_note: Label
 var _e_options: Dictionary = {}
 
-var _confirm: ConfirmationDialog
-var _confirm_text: Label
-var _confirmed: Callable = Callable()
-
 
 func setup(p_hq) -> void:
 	_start(p_hq)
@@ -239,7 +235,7 @@ static func runs_table(make: Callable, parent: Control, movie_id: int) -> void:
 		{"key": "opened_at", "title": "Opened", "fmt": "date", "sort": "opened", "width": 85, "expand": false},
 		{"key": "showing", "title": "Shown as", "width": 84, "labels": SHOWING_LABELS},
 		{"key": "market_name", "title": "Market", "width": 70},
-		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 75},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 75, "spare": 1},
 		{"key": "gross_minor", "title": "Gross", "fmt": "money", "width": 90},
 	], "opened", false, 170)
 
@@ -311,7 +307,7 @@ func _interest(movie_id: int) -> void:
 		if String(m.get("problem", "")) != "":
 			_film_box.add_child(CareerTheme.muted(String(m.get("problem", "")), 13))
 			return
-		_film_box.add_child(CareerTheme.muted("Opening in %s on %s, it would be %s as interesting as a new film:" % [m.get("name", ""), _date(dates[0]), percent(int(m.get("interest_bp", 0)))], 13))
+		_film_box.add_child(CareerTheme.muted("Opening in %s on %s, it would be %s as interesting as a new film:" % [CareerTheme.place(m.get("name")), _date(dates[0]), percent(int(m.get("interest_bp", 0)))], 13))
 		_reasons(_film_box, m.get("reasons", []))
 
 
@@ -363,7 +359,7 @@ func _render_offer() -> void:
 		return
 	var p := _offer
 	var open := String(p.get("status", "")) == "open"
-	_offer_box.add_child(_wrapped("%s, back in %s" % [p.get("title", ""), p.get("market_name", "")]))
+	_offer_box.add_child(_wrapped("%s, back in %s" % [p.get("title", ""), CareerTheme.place(p.get("market_name"))]))
 	_offer_box.add_child(CareerTheme.muted("%s would open it on %s." % [p.get("distributor_name", ""), p.get("release_at_date", "")], 14))
 	_offer_box.add_child(CareerTheme.muted(String(p.get("detail", "")), 14))
 	var currency := String(p.get("currency_code", ""))
@@ -394,7 +390,7 @@ func _render_offer() -> void:
 
 
 func ask_to_accept(p: Dictionary) -> void:
-	_ask_first("Accept Proposal", "%s returns to %s on %s with %s.\n\nIt costs you nothing now. The advance of %s is paid back out of your receipts from this return only." % [p.get("title", ""), p.get("market_name", ""),
+	_ask_first("Accept Proposal", "%s returns to %s on %s with %s.\n\nIt costs you nothing now. The advance of %s is paid back out of your receipts from this return only." % [p.get("title", ""), CareerTheme.place(p.get("market_name")),
 		p.get("release_at_date", ""), p.get("distributor_name", ""), _money(int(p.get("advance_minor", 0)), String(p.get("currency_code", "")))], "Accept",
 		func() -> void: _submit("accept_rerelease", {"proposal_id": int(p.get("id", 0))}, "The film returns to cinemas"))
 
@@ -415,7 +411,7 @@ func _render_return() -> void:
 	var r := _return
 	var mine := int(r.get("is_mine", 0)) == 1
 	_return_box.add_child(_wrapped(String(r.get("title", ""))))
-	var facts := "%s by %s, in %s from %s." % [EDITION_LABELS.get(String(r.get("edition", "")), ""), "your studio" if mine else String(r.get("studio_name", "")), r.get("market_names", ""), r.get("release_at_date", "")]
+	var facts := "%s by %s, in %s from %s." % [EDITION_LABELS.get(String(r.get("edition", "")), ""), "your studio" if mine else String(r.get("studio_name", "")), CareerTheme.place(r.get("market_names")), r.get("release_at_date", "")]
 	if r.get("marathon_name") != null:
 		facts += " Part of the %s." % r.get("marathon_name")
 	_return_box.add_child(CareerTheme.muted(facts, 14))
@@ -443,7 +439,7 @@ func _render_return() -> void:
 				by_market[where] = []
 			by_market[where].append(x)
 		for where in by_market:
-			_return_box.add_child(CareerTheme.muted("Why people come in %s" % where, 13))
+			_return_box.add_child(CareerTheme.muted("Why people come in %s" % CareerTheme.place(where), 13))
 			_reasons(_return_box, by_market[where])
 	var row := HFlowContainer.new()
 	row.add_theme_constant_override("h_separation", 8)
@@ -524,31 +520,13 @@ func _build_dialogs() -> void:
 	_edition_dialog.confirmed.connect(_order_edition)
 	add_child(_edition_dialog)
 
-	_confirm = ConfirmationDialog.new()
-	_confirm.min_size = Vector2i(520, 200)
-	_confirm_text = Label.new()
-	_confirm_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	box = VBoxContainer.new()
-	box.add_child(_confirm_text)
-	_confirm.add_child(box)
-	_confirm.confirmed.connect(func() -> void:
-		if _confirmed.is_valid():
-			_confirmed.call())
-	add_child(_confirm)
+	_build_confirm()
 	for d in dialogs():
 		CareerTheme.settle_dialog(d)
 
 
 func dialogs() -> Array:
 	return [_plan_dialog, _edition_dialog, _confirm]
-
-
-func _ask_first(title: String, text: String, ok: String, then: Callable) -> void:
-	_confirm.title = title
-	_confirm.ok_button_text = ok
-	_confirm_text.text = text
-	_confirmed = then
-	_confirm.popup_centered()
 
 
 # Every Friday a film can open on, from the engine's own limits.

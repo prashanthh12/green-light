@@ -1,5 +1,6 @@
 #include "premium_formats.h"
 
+#include "exchange_rates.h"
 #include "release_rules.h"
 #include "world_data_pack.h"
 
@@ -91,16 +92,20 @@ namespace greenlight::application::career
             return true;
         }
 
-        /** The partner banks a payment in its own currency, converted at ticket-price parity like theatrical settlements. */
+        /** The partner banks a payment in its own currency, at the exchange rate of the day. */
         bool pay_partner(SqliteConnection& conn, std::int64_t payer, std::int64_t partner, std::int64_t amount, const std::string& source_key,
                          const std::string& memo, std::int64_t at, std::string* e)
         {
-            std::int64_t from_price = 0, to_price = 0, received = 0;
-            if (!tickets_worth(conn, payer, 1, from_price, e) || !tickets_worth(conn, partner, 1, to_price, e)) return false;
-            if (!mul_div(amount, to_price, std::max<std::int64_t>(1, from_price), received)) return fail(e, "Technology payment overflows.");
+            std::int64_t received = 0;
+            studio_detail::CompanyInfo from, c;
+            ExchangeQuote rate;
+            if (!studio_detail::load_company(conn, payer, from, e) || !studio_detail::load_company(conn, partner, c, e) ||
+                !exchange_quote(conn, from.currency, c.currency, rate, e))
+            {
+                return false;
+            }
+            if (!rate.convert(amount, received)) return fail(e, "Technology payment overflows.");
             if (received <= 0) return true;
-            studio_detail::CompanyInfo c;
-            if (!studio_detail::load_company(conn, partner, c, e)) return false;
             pc::LedgerPosting p;
             p.company_id = partner;
             p.currency_code = c.currency;
@@ -330,8 +335,8 @@ namespace greenlight::application::career
             const MethodRule& method = method_rule(o.method);
             const std::int64_t tickets = o.method == kNative.name ? rule.native_tickets : rule.convert_tickets;
             const std::int64_t work_days = o.method == kNative.name ? rule.native_days : rule.convert_days;
-            if (!tickets_worth(conn, company_id, std::max<std::int64_t>(1, tickets * runtime / kReferenceRuntime), o.mastering_minor, e)) return false;
-            if (!tickets_worth(conn, company_id, std::max<std::int64_t>(1, rule.licence_tickets * licence_terms_bp(c.reputation) / 10'000), o.licence_minor, e))
+            if (!cost_worth(conn, company_id, std::max<std::int64_t>(1, tickets * runtime / kReferenceRuntime), o.mastering_minor, e)) return false;
+            if (!cost_worth(conn, company_id, std::max<std::int64_t>(1, rule.licence_tickets * licence_terms_bp(c.reputation) / 10'000), o.licence_minor, e))
             {
                 return false;
             }
@@ -667,7 +672,7 @@ namespace greenlight::application::career
         BudgetTier tier = BudgetTier::Mid;
         parse_budget_tier(p.budget_tier, tier);
         if (p.id == 0 || tier_index(tier) < tier_index(BudgetTier::Mid)) return true;
-        const std::int64_t wanted = tier == BudgetTier::Tentpole ? 3 : (tier == BudgetTier::High ? 2 : 1);
+        const std::int64_t wanted = tier_index(tier) >= tier_index(BudgetTier::Tentpole) ? 3 : (tier == BudgetTier::High ? 2 : 1);
         FormatOptions options;
         if (!format_options(conn, company_id, project_id, ctx.now(), options, e)) return false;
         struct Choice
@@ -779,7 +784,7 @@ namespace greenlight::application::career
             if (!role.exec(&e)) return abort(e);
             studio_detail::CompanyInfo info;
             std::int64_t cash = 0;
-            if (!studio_detail::load_company(conn, id, info, &e) || !tickets_worth(conn, id, kPartnerCashTickets, cash, &e)) return abort(e);
+            if (!studio_detail::load_company(conn, id, info, &e) || !cost_worth(conn, id, kPartnerCashTickets, cash, &e)) return abort(e);
             pc::LedgerPosting opening;
             opening.company_id = id;
             opening.currency_code = info.currency;

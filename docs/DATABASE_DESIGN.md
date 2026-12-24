@@ -301,6 +301,27 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 - `audience_snapshot` was rebuilt to allow the new source.
 - Ledger account: `5650`.
 
+**Implemented (T6.6, migration `013_media.sql`, provisional rules `t6-media-1`, ADR 0016):**
+- `news_item`: a story with its topic, how certain it is (official, reported, rumour), and the table and row it comes from. The same story about the same row exists once. Published news never changes.
+- `press_outlet`: the critics of the world and of each market. What each cares about is known; how strict it is stays private.
+- `press_review`: one review for each outlet and film.
+- `rumour`: what people say about a studio's plans, when it was denied, and how it ended. Whether it was a leak or a guess is private. No column names a project the public does not know.
+- `showcase`, `showcase_item`, `showcase_effect`: a planned or held showcase, its line-up with the reactions, and what each film gained in each market. Fixed once it was held.
+- `social_summary`: for each week, market and film, how many people talked about it and in what mood. It replaces the version sketched above: films are followed from their announcement on, so it refers to projects.
+- `industry_record`: the most tickets sold, by market. A new record is a new row that points to the one it beat.
+- `milestone`: round numbers and firsts of studios, films and people.
+- `audience_snapshot` was rebuilt to allow the new sources.
+- There is no `announcement` table. Publication is recorded where it happens: in `project_plan`, `campaign`, `release_run`, `franchise_film` and `showcase`.
+
+**Implemented (migration `014_exchange_rates.sql`, provisional rules `t6-fx-1`, ADR 0018):**
+- `exchange_rate`: how much of a currency one US dollar buys, in millionths, for each month. Rows are never changed or deleted. A career made before schema 14 has none and goes on comparing ticket prices.
+- Contracts and settlements still store both amounts, so an old deal never depends on today's rate.
+
+**Implemented (migration `015_economy.sql`, provisional rules `t6-economy-1` and `t6-demand-2`, ADR 0019):**
+- `economy`: one row with the size of money (`money_scale`, 15). Prices in the rules are counted in tickets and multiplied by it. A career made before schema 15 has no row, which means 1.
+- `project_plan` was rebuilt to allow the budget class `mega`.
+- `market_exhibition.rule_version_id` says which audience rule a career plays by: 15 (`t4-demand-1`) or 26 (`t6-demand-2`).
+
 **Implemented (T6.4, migration `007_awards.sql`, provisional rules `t6-awards-1`, ADR 0010 and its addendum):**
 - `award_body`: scope `national` (one per market), `international` (exactly one, no market) or `festival` (three, hosted by the largest markets).
 - `award_event`: one edition per body and year. It holds:

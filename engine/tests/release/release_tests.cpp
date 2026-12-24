@@ -11,6 +11,7 @@
 #include "../../src/application/career/career_outcomes.h"
 #include "../../src/application/career/career_service.h"
 #include "../../src/application/career/career_world_builder.h"
+#include "../../src/application/career/exchange_rates.h"
 #include "../../src/application/career/release_operations.h"
 #include "../../src/application/career/release_rules.h"
 #include "../../src/application/career/studio_operations.h"
@@ -24,6 +25,8 @@
 #include "../../src/persistence/career/career_schema.h"
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../support/exchange_checks.h"
+#include "../support/older_saves.h"
 
 #include <algorithm>
 #include <chrono>
@@ -79,7 +82,7 @@ namespace
         dc::CareerSetup s;
         s.studio_name = "Lantern Hall Pictures";
         s.founder_name = "Avel Moreno";
-        s.home_market_code = "VRD";
+        s.home_market_code = "IND";
         s.capital_tier = capital;
         s.start_year = 2026;
         s.seed = seed;
@@ -456,8 +459,9 @@ namespace
               "producer cash received equals receipts");
         CHECK(scalar(c,
                   "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE "
-                  "s.producer_home_minor<>(CASE WHEN s.fx_denominator=s.fx_numerator THEN s.producer_minor ELSE s.producer_minor*s.fx_numerator/s.fx_denominator END);") == 0,
+                  "abs(s.producer_home_minor-s.producer_minor*1.0*s.fx_numerator/s.fx_denominator)>1;") == 0,
               "FX conversions follow the recorded rate");
+        REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
         CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
               "every signed term is a labelled test-only policy");
@@ -567,7 +571,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 12, "migration 012 is the latest");
+            CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 14 AND 17;") == 4, "four T4 rule versions");
             CHECK(text_scalar(c, "SELECT status FROM rule_version WHERE id=16;") == "test_only", "settlement rule is TEST-ONLY");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17) AND status='provisional';") == 3, "other T4 rules provisional");
@@ -579,13 +583,13 @@ namespace
                             "SELECT 1 FROM cinema_circuit ci WHERE ci.exhibitor_id=c.id AND ci.market_id=c.home_market_id);") == 0,
                   "every exhibitor runs a circuit in its home market");
             CHECK(scalar(c, "SELECT count(*) FROM cinema_circuit WHERE screens<venues OR avg_seats NOT BETWEEN 110 AND 280;") == 0, "circuit sizes in range");
-            CHECK(text_scalar(c, "SELECT ticket_tax_bp FROM market_exhibition x JOIN market m ON m.id=x.market_id WHERE m.code='VRD';") == "1800",
+            CHECK(text_scalar(c, "SELECT ticket_tax_bp FROM market_exhibition x JOIN market m ON m.id=x.market_id WHERE m.code='IND';") == "1800",
                   "curated ticket tax");
-            const std::int64_t vrd = scalar(c, "SELECT sum(screens) FROM cinema_circuit ci JOIN market m ON m.id=ci.market_id WHERE m.code='VRD';");
-            const std::int64_t tnk = scalar(c, "SELECT sum(screens) FROM cinema_circuit ci JOIN market m ON m.id=ci.market_id WHERE m.code='TNK';");
-            std::printf("       screens: VRD %lld, TNK %lld; circuits %lld\n", (long long)vrd, (long long)tnk,
+            const std::int64_t india = scalar(c, "SELECT sum(screens) FROM cinema_circuit ci JOIN market m ON m.id=ci.market_id WHERE m.code='IND';");
+            const std::int64_t japan = scalar(c, "SELECT sum(screens) FROM cinema_circuit ci JOIN market m ON m.id=ci.market_id WHERE m.code='JPN';");
+            std::printf("       screens: IND %lld, JPN %lld; circuits %lld\n", (long long)india, (long long)japan,
                         (long long)scalar(c, "SELECT count(*) FROM cinema_circuit;"));
-            CHECK(vrd > tnk && tnk > 0, "bigger markets have more screens");
+            CHECK(india > japan && japan > 0, "bigger markets have more screens");
             CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='release.daily';") == 0, "no theatrical tick without releases");
             circuits = scalar(c, "SELECT count(*) FROM cinema_circuit;");
         }
@@ -607,12 +611,12 @@ namespace
             persistence::sqlite::apply_sqlite_configuration(c, persistence::sqlite::SqliteDatabaseConfig::delete_full(), nullptr, &e);
             std::vector<pc::Migration> t3(pc::career_migrations().begin(), pc::career_migrations().begin() + 4);
             CHECK(pc::migrate_career_database(c, t3, std::string(), nullptr, &e), "migrate to 4: " + e);
-            CHECK(pc::write_new_world(c, built.world, uuid3, "2026-12-17T00:00:00Z", &e), "write world: " + e);
+            CHECK(older_saves::write_world_without_rates(c, built.world, uuid3, "2026-12-17T00:00:00Z", &e), "write world: " + e);
             CHECK(ac::ensure_studio_operations(c, &e), "T3 bootstrap: " + e);
         }
         ac::CareerService svc3(root3);
         CHECK(svc3.open_career(uuid3, &e), "open T3 save: " + e);
-        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 12, "upgraded to schema 12");
+        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 15, "upgraded to schema 15");
         CHECK(scalar(svc3.writer(), "SELECT count(*) FROM cinema_circuit;") > 0, "circuits added on upgrade");
         return true;
     }
@@ -804,6 +808,8 @@ namespace
         SqliteConnection& c = svc.writer();
         CHECK(f.markets.size() >= 2, "at least two release markets in the Tiny world");
         CHECK(force_quality(c, f.project, 8000), "a good film travels");
+        // Large distributors abroad want more from a middling film in another language; a small one takes it.
+        CHECK(c.execute(("UPDATE company SET reputation=3000 WHERE home_market_id<>" + n(f.markets.front()) + " AND id IN(SELECT company_id FROM company_role WHERE role='distributor');").c_str()), "small distributors abroad");
         std::vector<std::pair<std::int64_t, std::int64_t>> plan;
         for (std::int64_t m : f.markets)
         {
@@ -827,10 +833,18 @@ namespace
                         " AND NOT EXISTS(SELECT 1 FROM settlement s WHERE s.contract_id=k.id);") == 0,
               "every contract settled");
         CHECK(foreign > 0, "a foreign market settled in its own currency");
-        CHECK(scalar(c, "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=" + n(run) +
-                        " AND s.currency_code<>s.producer_currency AND (s.fx_numerator=s.fx_denominator AND s.fx_numerator<>1 "
-                        "OR s.producer_home_minor<>s.producer_minor*s.fx_numerator/s.fx_denominator);") == 0,
-              "foreign receipts converted at the recorded ticket-price parity");
+        // Each is converted by the exact fraction it records, and that is the published rate of the day (ADR 0018).
+        const std::string abroad = " FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=" + n(run) + " AND s.currency_code<>s.producer_currency";
+        for (std::int64_t i = 0; i < foreign; ++i)
+        {
+            const std::int64_t id = scalar(c, "SELECT s.id" + abroad + " ORDER BY s.id LIMIT 1 OFFSET " + n(i) + ";");
+            auto of = [&](const char* column) { return scalar(c, std::string("SELECT ") + column + " FROM settlement WHERE id=" + n(id) + ";"); };
+            const ac::ExchangeQuote recorded{of("fx_numerator"), of("fx_denominator")};
+            std::int64_t home = 0;
+            CHECK(recorded.convert(of("producer_minor"), home) && home == of("producer_home_minor"), "foreign receipts converted at the recorded rate");
+        }
+        REQUIRE(exchange_checks::all_at_real_rates(c, why));
+        CHECK(scalar(c, "SELECT count(*) FROM journal_entry WHERE business_group='release:" + n(run) + "' AND memo LIKE '%converted at 1 % = %';") > 0, "the books name the rate");
         CHECK(scalar(c, "SELECT count(*) FROM journal_entry e WHERE e.company_id=" + n(player_of(svc)) + " AND e.business_group='release:" + n(run) +
                         "' AND e.currency_code<>'" + home_cur + "';") > 0,
               "foreign receipts booked in the market currency first");
@@ -910,7 +924,8 @@ namespace
         std::printf("       sleeper weekly admissions: %lld, %lld, %lld, %lld; awareness %lld -> %lld\n", (long long)weeks[0], (long long)weeks[1],
                     (long long)weeks[2], (long long)weeks[3], (long long)opening_awareness, (long long)awareness);
         CHECK(weeks[1] >= weeks[0] * 9 / 10, "word of mouth holds the second week up");
-        CHECK(awareness > opening_awareness + 500, "delighted audiences spread the word");
+        // The people who saw it are counted against the whole population, here 1.46 billion.
+        CHECK(awareness > opening_awareness + 300, "delighted audiences spread the word");
         REQUIRE(check_release_invariants(c, why));
         return true;
     }
@@ -1278,9 +1293,9 @@ namespace
 
         const std::string verdict = text_scalar(c, "SELECT verdict FROM release_run WHERE id=" + n(run) + ";");
         const std::int64_t rep_after = scalar(c, "SELECT reputation FROM company WHERE id=" + n(player) + ";");
-        const std::int64_t expect = std::clamp<std::int64_t>(rep_before + ac::reputation_verdict_delta(verdict) + (score - 50) * ac::kReputationPerScorePoint,
+        const std::int64_t expect = std::clamp<std::int64_t>(rep_before + ac::reputation_verdict_delta(verdict) + ac::reputation_points(score, true) * ac::kReputationPerScorePoint,
                                                              std::min(rep_before, ac::kReputationFloor), 10000);
-        CHECK(rep_after == expect, "reputation follows t5-outcome-1: " + n(rep_before) + " -> " + n(rep_after) + " expected " + n(expect));
+        CHECK(rep_after == expect, "reputation follows t5-outcome-1 on the scale of t6-ratings-1: " + n(rep_before) + " -> " + n(rep_after) + " expected " + n(expect));
         CHECK(scalar(c, "SELECT count(*) FROM reputation_history WHERE company_id=" + n(player) + " AND run_id=" + n(run) + " AND before_rating=" +
                         n(rep_before) + " AND after_rating=" + n(rep_after) + ";") == 1,
               "reputation change logged");
@@ -1386,6 +1401,148 @@ namespace
         return true;
     }
 
+    /** What cinemas took for a run everywhere, in US dollars. */
+    std::int64_t gross_in_dollars(SqliteConnection& c, std::int64_t run)
+    {
+        const std::string from = " FROM movie_market_run x JOIN market m ON m.id=x.market_id WHERE x.run_id=" + n(run);
+        std::int64_t sum = 0;
+        for (std::int64_t k = 0; k < scalar(c, "SELECT count(*)" + from + ";"); ++k)
+        {
+            const std::string row = from + " ORDER BY m.id LIMIT 1 OFFSET " + n(k) + ";";
+            ac::ExchangeQuote to_dollars;
+            std::int64_t cents = 0;
+            if (!ac::exchange_quote(c, text_scalar(c, "SELECT m.currency_code" + row), "USD", to_dollars, nullptr) ||
+                !to_dollars.convert(scalar(c, "SELECT x.gross_minor" + row), cents))
+            {
+                return -1;
+            }
+            sum += cents / 100;
+        }
+        return sum;
+    }
+
+    bool rl019_event_film(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("rl019"));
+        dc::CareerSetup s = setup(dc::WorldSize::Mvp, dc::CapitalTier::Custom);
+        s.custom_capital_tickets_worth = 200'000'000;
+        s.home_market_code = "USA";
+        REQUIRE(create(svc, s, why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t player = player_of(svc);
+        std::string e;
+        std::int64_t mega_cost = 0, mid_cost = 0;
+        CHECK(ac::cost_worth(c, player, ac::tier_tickets(ac::BudgetTier::Mega), mega_cost, &e) && ac::cost_worth(c, player, ac::tier_tickets(ac::BudgetTier::Mid), mid_cost, &e), e);
+        CHECK(mega_cost == 300'000'000'00 && mid_cost == 28'125'000'00, "300 million dollars for a mega film, 28 for a mid one: " + n(mega_cost) + ", " + n(mid_cost));
+
+        const std::int64_t project = make_film(svc, "The Long Horizon", "science_fiction", "mega", why);
+        CHECK(project != 0, "a mega film is made: " + why);
+        CHECK(scalar(c, "SELECT count(*) FROM project_plan WHERE budget_tier='mega' AND project_id=" + n(project) + ";") == 1, "kept as mega");
+        const std::vector<std::int64_t> markets = release_markets(svc);
+        CHECK(markets.size() == 5U, "five countries with cinemas");
+        CHECK(force_quality(c, project, 9500), "loved");
+        std::vector<std::pair<std::int64_t, std::int64_t>> partners;
+        for (std::int64_t m : markets)
+        {
+            CHECK(force_audience(c, project, m, 9000, 9000, state_of(svc).current_minute), "known and awaited");
+            partners.emplace_back(m, accepting_distributor(svc, project, m));
+        }
+        const ac::CommandResult planned = plan_release(svc, project, friday_after(svc, 21), partners);
+        CHECK(planned.ok, "opens everywhere: " + planned.error);
+        const std::int64_t run = run_of(c, project);
+        REQUIRE(advance_until(svc, [&] { return run_status(c, run) == "completed"; }, 200, why));
+        const std::int64_t gross = gross_in_dollars(c, run);
+        const std::int64_t at_home = scalar(c, "SELECT admissions FROM movie_market_run WHERE run_id=" + n(run) + " AND market_id=" + n(markets.front()) + ";");
+        const std::int64_t people = scalar(c, "SELECT population FROM market_snapshot WHERE market_id=" + n(markets.front()) + " ORDER BY at_minute DESC LIMIT 1;");
+        std::printf("       a loved mega film: %lld million dollars, %lld million tickets at home\n", (long long)(gross / 1'000'000), (long long)(at_home / 1'000'000));
+        CHECK(gross > 1'000'000'000, "a loved mega film passes a billion dollars: " + n(gross));
+        CHECK(gross < 3'500'000'000, "and stays within reach of real records: " + n(gross));
+        CHECK(at_home < people / 100 * ac::kMostPeoplePct, "nobody goes again and again");
+        REQUIRE(check_release_invariants(c, why));
+        return true;
+    }
+
+    /** The size of a film counts for as much as its budget is worth in each country. */
+    bool rl021_size_of_films(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("rl021"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major), why)); // an Indian studio
+        SqliteConnection& c = svc.writer();
+        const std::int64_t project = make_film(svc, "Paper Lanterns", "drama", "low", why);
+        CHECK(project != 0, "film produced: " + why);
+        const std::int64_t home = home_market(svc), usa = scalar(c, "SELECT id FROM market WHERE code='USA';");
+        for (std::int64_t m : {home, usa}) CHECK(force_audience(c, project, m, 6000, 6000, state_of(svc).current_minute), "the same interest");
+        auto share = [&](const char* tier, std::int64_t market) -> std::int64_t
+        {
+            ac::DistributionQuote q;
+            const bool ok = c.execute(("UPDATE project_plan SET budget_tier='" + std::string(tier) + "' WHERE project_id=" + n(project) + ";").c_str()) &&
+                            ac::quote_distribution(c, project, market, distributor_in(c, market, true), q, nullptr) && q.eligible;
+            return ok ? q.forecast_share_bp : -1;
+        };
+        std::int64_t before = 0;
+        for (const char* tier : {"micro", "low", "mid", "high", "tentpole", "mega"})
+        {
+            const std::int64_t s = share(tier, home);
+            CHECK(s > before, std::string("a larger film wins a larger share at home: ") + tier + " " + n(s));
+            before = s;
+        }
+        const std::int64_t low_home = share("low", home), mid_home = share("mid", home), high_home = share("high", home), mega_home = share("mega", home);
+        // $47 million and $26 million are both mid budgets there, $12 million a low one and $4 million a micro one.
+        const std::int64_t mega_usa = share("mega", usa), high_usa = share("high", usa), mid_usa = share("mid", usa);
+        CHECK(mega_usa == share("tentpole", usa) && mega_usa > high_usa && high_usa > mid_usa && mid_usa == share("micro", usa) && mid_usa > 0,
+              "Indian budgets in the United States: " + n(mega_usa) + ", " + n(high_usa) + ", " + n(mid_usa));
+
+        // The same country with a tenth of the people: its own films count as one class larger, but never as more than high.
+        CHECK(c.execute(("INSERT INTO market_snapshot(market_id,at_minute,population,admissions_per_capita_milli,avg_ticket_price_minor,inflation_bp,demand_index) "
+                         "SELECT market_id,at_minute+1,population/10,admissions_per_capita_milli,avg_ticket_price_minor,inflation_bp,demand_index FROM market_snapshot WHERE market_id=" +
+                         n(home) + " ORDER BY at_minute DESC LIMIT 1;").c_str()), "a small country: " + c.last_error());
+        CHECK(share("low", home) == mid_home && share("low", home) > low_home, "low counts as mid");
+        CHECK(share("high", home) == high_home && share("mega", home) == mega_home, "large films stay what they are");
+
+        // Well-known distributors ask for more.
+        CHECK(ac::distributor_min_share_bp(10'000) == 175 && ac::distributor_min_share_bp(10'000, true) == 175 * ac::kRealisticMinShare && ac::distributor_min_share_bp(3'000, true) == 0, "what distributors ask");
+        return true;
+    }
+
+    /** Careers from before schema 15 keep the amounts and the audience rule they were played with. */
+    bool rl020_older_economy(std::string& why)
+    {
+        std::string e;
+        const fs::path root = fresh_dir("rl020");
+        const std::string uuid = ac::CareerService::generate_uuid();
+        fs::create_directories(root / uuid);
+        {
+            const ac::WorldBuildResult built = ac::build_career_world(setup(dc::WorldSize::Tiny, dc::CapitalTier::Established));
+            CHECK(built.ok, "build: " + built.error);
+            SqliteConnection c;
+            CHECK(c.open(plat::utf8_from_path(root / uuid / "career.sqlite3")), "open db");
+            persistence::sqlite::apply_sqlite_configuration(c, persistence::sqlite::SqliteDatabaseConfig::delete_full(), nullptr, &e);
+            std::vector<pc::Migration> older(pc::career_migrations().begin(), pc::career_migrations().begin() + 4);
+            CHECK(pc::migrate_career_database(c, older, std::string(), nullptr, &e), "migrate to 4: " + e);
+            CHECK(older_saves::write_world_without_rates(c, built.world, uuid, "2026-12-17T00:00:00Z", &e), "write world: " + e);
+            CHECK(ac::ensure_studio_operations(c, &e), "T3 bootstrap: " + e);
+        }
+        ac::CareerService old_svc(root);
+        CHECK(old_svc.open_career(uuid, &e), "open: " + e);
+        SqliteConnection& c = old_svc.writer();
+        std::int64_t scale = 0, ticket = 0, mid = 0;
+        CHECK(ac::money_scale(c, scale, &e) && scale == ac::kOldMoneyScale, "the old size of money");
+        const std::int64_t player = player_of(old_svc);
+        CHECK(ac::tickets_worth(c, player, 1, ticket, &e) && ac::cost_worth(c, player, ac::tier_tickets(ac::BudgetTier::Mid), mid, &e) && mid == 150'000 * ticket, "the old budgets");
+        CHECK(scalar(c, "SELECT count(*) FROM market_exhibition WHERE rule_version_id<>" + n(ac::kRuleDemand) + ";") == 0, "the old audience rule");
+        CHECK(create_project(old_svc, "Too Large", "drama", "mega", why) == 0, "no mega budgets");
+        CHECK(create_project(old_svc, "As Before", "drama", "mid", why) != 0, "the other budgets as before: " + why);
+
+        // A new career next to it: the same studio, fifteen times the money, and the new rule.
+        ac::CareerService svc(fresh_dir("rl020_new"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
+        std::int64_t now_mid = 0;
+        CHECK(ac::money_scale(svc.writer(), scale, &e) && scale == ac::kMoneyScale, "the new size of money");
+        CHECK(ac::cost_worth(svc.writer(), player_of(svc), ac::tier_tickets(ac::BudgetTier::Mid), now_mid, &e) && now_mid == mid * ac::kMoneyScale, "fifteen times the budget");
+        CHECK(scalar(svc.writer(), "SELECT count(*) FROM market_exhibition WHERE rule_version_id<>" + n(ac::kRuleEvents) + ";") == 0, "the new audience rule");
+        return true;
+    }
+
     bool rl018_seeds_and_worlds(std::string& why)
     {
         // Different seeds, world sizes, capital tiers and home markets: every world keeps releasing,
@@ -1398,9 +1555,9 @@ namespace
             const char* home;
         };
         const Config configs[] = {
-            {dc::WorldSize::Tiny, dc::CapitalTier::Indie, 7U, "NVT"},
-            {dc::WorldSize::Mvp, dc::CapitalTier::Major, 99U, "TNK"},
-            {dc::WorldSize::Mvp, dc::CapitalTier::Established, 31337U, "VRD"},
+            {dc::WorldSize::Tiny, dc::CapitalTier::Indie, 7U, "USA"},
+            {dc::WorldSize::Mvp, dc::CapitalTier::Major, 99U, "JPN"},
+            {dc::WorldSize::Mvp, dc::CapitalTier::Established, 31337U, "IND"},
         };
         std::vector<std::uint64_t> prints;
         std::int64_t completed_all = 0;
@@ -1511,6 +1668,9 @@ namespace
         {"RL-014", "box office read models: public figures only, never hidden quality", rl014_read_models},
         {"RL-015", "a finished run updates the public record, reputation and talent popularity", rl015_outcomes},
         {"RL-017", "NPC studios release films for two years: outcomes and reconciliation", rl017_npc_two_years},
+        {"RL-019", "a loved mega film passes a billion dollars", rl019_event_film},
+        {"RL-020", "older careers keep their amounts and audience rule", rl020_older_economy},
+        {"RL-021", "films count for what their budget is worth in each country", rl021_size_of_films},
         {"RL-018", "different seeds, world sizes and home markets stay consistent for two years", rl018_seeds_and_worlds},
     };
 }

@@ -228,7 +228,7 @@ namespace greenlight::application::career
             const std::int64_t born = s.film.first_public.value_or(s.film.created_at);
             if (first == nullptr)
             {
-                add("new_here", std::max(kInterestNewHereMin, kInterestNewHere - years_between(born, at) * kInterestNewHereFade), "It has never been shown in the cinemas of " + market_name + ".");
+                add("new_here", std::max(kInterestNewHereMin, kInterestNewHere - years_between(born, at) * kInterestNewHereFade), "It has never been shown in the cinemas of " + in_sentence(market_name) + ".");
             }
             else
             {
@@ -299,7 +299,7 @@ namespace greenlight::application::career
                 const std::int64_t rest = std::max<std::int64_t>(0, (at - last->ended) / kDay);
                 if (rest < kRestDays)
                 {
-                    out.problem = "It only left cinemas in " + market_name + " on " + date_text(last->ended) + ". It can return there from " + date_text(last->ended + kRestDays * kDay) + ".";
+                    out.problem = "It only left cinemas in " + in_sentence(market_name) + " on " + date_text(last->ended) + ". It can return there from " + date_text(last->ended + kRestDays * kDay) + ".";
                 }
                 const std::int64_t missing = kRestedDays - std::max(rest, kRestDays);
                 add("too_soon", -std::max<std::int64_t>(0, sum) / 2 * missing / (kRestedDays - kRestDays), "It left cinemas here on " + date_text(last->ended) + ", which feels recent.");
@@ -322,10 +322,10 @@ namespace greenlight::application::career
         /** What reaches the producer of a ticket under the terms in force (TEST-ONLY), after about 12% ticket tax. */
         constexpr std::int64_t kProducerPct = (10'000 - kTestExhibitorBp - kTestDistributorBp) * 88 / 10'000;
 
-        std::int64_t prepare_tickets(std::int64_t annual, std::int64_t people, bool marathon)
+        std::int64_t prepare_tickets(std::int64_t annual, std::int64_t people, bool marathon, std::int64_t money_scale)
         {
-            const std::int64_t whole_market = std::min(kPrepareMaxTickets, kPrepareBaseTickets + annual / 1'000'000 * kPreparePerMillion);
-            const std::int64_t t = std::min(whole_market, kPrepareBaseTickets + people * kPreparePer100 / 100);
+            const std::int64_t whole_market = std::min(kPrepareMaxTickets, kPrepareBaseTickets + annual / 1'000'000 * kPreparePerMillion) * money_scale;
+            const std::int64_t t = std::min(whole_market, kPrepareBaseTickets * money_scale + people * kPreparePer100 / 100);
             return marathon ? t * kMarathonPreparePct / 100 : t;
         }
 
@@ -418,8 +418,15 @@ namespace greenlight::application::career
                 start.anticipation = s.film.audience;
                 start.wom = s.film.audience;
                 start.wom_weight = print->opinion > 0 ? kReturnWomWeight / 4 : kReturnWomWeight; // about a new cut people wait and see
-                start.language_bp = !row.foreign ? 10'000 : (row.dubbed ? kDubbedLanguageBp : kForeignLanguageBp);
+                std::int64_t taste = 10'000;
+                if (!return_reach(conn, s.film.movie_id, id, start.reach_bp, taste, e)) return false;
+                start.language_bp = (!row.foreign ? 10'000 : (row.dubbed ? kDubbedLanguageBp : kForeignLanguageBp)) * taste / 10'000;
                 start.interest_bp = interest.total;
+                {
+                    Sql q(conn, "SELECT COALESCE(max(admissions),0) FROM movie_market_run WHERE movie_id=? AND market_id=? AND kind='original';");
+                    q.i(s.film.movie_id).i(id);
+                    if (!q.one(start.first_people, e)) return false;
+                }
                 if (!film_star_power(conn, s.film.movie_id, id, start.star, e) || !film_genre_fit(conn, id, s.film.genre, start.genre_fit, e)) return false;
                 out.starts[id] = start;
 
@@ -446,12 +453,10 @@ namespace greenlight::application::career
                     ReturnForecast forecast;
                     if (!forecast_return(conn, pushed, request.release_at, o.weeks, print->runtime, home_since, forecast, e)) return false;
                     d.admissions = forecast.admissions;
-                    if (!tickets_worth(conn, company_id, prepare_tickets(size.annual, d.admissions, marathon), d.cost_minor, e) ||
-                        !tickets_worth(conn, company_id, d.admissions * kProducerPct / 100, d.earns_minor, e))
-                    {
-                        return false;
-                    }
-                    d.accepts = forecast.admissions > 0 && forecast.share_bp >= return_min_share_bp(d.reputation);
+                    // Prints and posters are paid for where they are used, at the prices of that country.
+                    d.cost_minor = paid_in(facts, prepare_tickets(size.annual, d.admissions, marathon, money_scale_of(facts)), id, s.film.owner_market);
+                    d.earns_minor = paid_in(facts, d.admissions * kProducerPct / 100, id, s.film.owner_market);
+                    d.accepts = forecast.admissions > 0 && forecast.share_bp >= return_min_share_bp(d.reputation, realistic(money_scale_of(facts)));
                     if (!d.accepts) d.reason = forecast.admissions == 0 ? "No cinema would keep a screen free for so few people." : d.name + " expects too few people.";
                     row.distributors.push_back(std::move(d));
                 }
@@ -556,7 +561,7 @@ namespace greenlight::application::career
         std::string where_text(const Study& s, const std::vector<DistributionAssignment>& assignments)
         {
             std::vector<std::string> names;
-            for (const DistributionAssignment& a : assignments) names.push_back(market_of(s.outlook, a.market_id)->name);
+            for (const DistributionAssignment& a : assignments) names.push_back(in_sentence(market_of(s.outlook, a.market_id)->name));
             return joined(names);
         }
 
@@ -701,7 +706,7 @@ namespace greenlight::application::career
             o.kind = kind;
             o.language_code = language;
             o.name = std::move(name);
-            if (!tickets_worth(conn, company_id, std::max<std::int64_t>(1, tickets * length / 120), o.cost_minor, e)) return false;
+            if (!cost_worth(conn, company_id, std::max<std::int64_t>(1, tickets * length / 120), o.cost_minor, e)) return false;
             o.cost_minor += extra;
             o.ready_at = cal::start_of_day(now) + work_days * kDay;
             Sql q(conn,
@@ -1087,11 +1092,11 @@ namespace greenlight::application::career
 
 
         /** Partners and markets whose expected receipts are worth the preparation; at most `limit`, home first. */
-        std::vector<std::pair<std::int64_t, std::int64_t>> worthwhile(const RereleaseOutlook& o, std::int64_t home, std::int64_t ticket_price, std::size_t limit)
+        std::vector<std::pair<std::int64_t, std::int64_t>> worthwhile(const RereleaseOutlook& o, std::int64_t home, std::size_t limit)
         {
             struct Pick
             {
-                std::int64_t market, distributor, admissions;
+                std::int64_t market, distributor, earns;
                 bool home;
             };
             std::vector<Pick> picks;
@@ -1103,11 +1108,10 @@ namespace greenlight::application::career
                 {
                     if (d.accepts && (best == nullptr || d.admissions > best->admissions)) best = &d;
                 }
-                // Receipts are converted at equal ticket prices, so tickets sold abroad count like tickets at home.
-                if (best == nullptr || scaled(best->admissions * kProducerPct / 100, ticket_price * 10'000, std::max<std::int64_t>(1, best->cost_minor)) < kNpcMinEarningsBp) continue;
-                picks.push_back(Pick{m.market_id, best->id, best->admissions, m.market_id == home});
+                if (best == nullptr || scaled(best->earns_minor, 10'000, std::max<std::int64_t>(1, best->cost_minor)) < kNpcMinEarningsBp) continue;
+                picks.push_back(Pick{m.market_id, best->id, best->earns_minor, m.market_id == home});
             }
-            std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.home != b.home ? a.home : a.admissions > b.admissions; });
+            std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.home != b.home ? a.home : a.earns > b.earns; });
             std::vector<std::pair<std::int64_t, std::int64_t>> out;
             for (const Pick& p : picks)
             {
@@ -1124,7 +1128,7 @@ namespace greenlight::application::career
         }
 
         /** Before a new film of a series opens, its older films may be shown together. */
-        bool npc_marathon(StudioContext& ctx, std::int64_t company_id, std::int64_t home, std::int64_t price, bool& done, std::string* e)
+        bool npc_marathon(StudioContext& ctx, std::int64_t company_id, std::int64_t home, bool& done, std::string* e)
         {
             done = false;
             SqliteConnection& conn = ctx.conn();
@@ -1162,7 +1166,7 @@ namespace greenlight::application::career
             RereleaseOutlook o;
             if (!rerelease_outlook(conn, company_id, request, now, o, e)) return false;
             if (!o.problem.empty()) return true;
-            a.assignments = worthwhile(o, home, price, 1U);
+            a.assignments = worthwhile(o, home, 1U);
             return a.assignments.empty() || npc_does(ctx, company_id, StudioAction::PlanMarathon, a, &done, e);
         }
     }
@@ -1181,7 +1185,7 @@ namespace greenlight::application::career
             if (!q.one(recent, e)) return false;
         }
         bool done = false;
-        if (recent == 0 && !npc_marathon(ctx, company_id, c.home_market_id, price, done, e)) return false;
+        if (recent == 0 && !npc_marathon(ctx, company_id, c.home_market_id, done, e)) return false;
         if (recent == 0 && !done && roll < kNpcReturnPct)
         {
             const std::int64_t at = friday_from(now + 35 * kDay);
@@ -1198,7 +1202,7 @@ namespace greenlight::application::career
                 StudioArgs a;
                 a.movie_id = films[i].movie;
                 a.release_at = at;
-                a.assignments = worthwhile(o, c.home_market_id, price, 3U);
+                a.assignments = worthwhile(o, c.home_market_id, 3U);
                 if (!a.assignments.empty() && !npc_does(ctx, company_id, StudioAction::PlanRerelease, a, &done, e)) return false;
             }
         }
@@ -1220,9 +1224,9 @@ namespace greenlight::application::career
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
-            std::int64_t cash = 0;
-            if (!pc::available_cash(conn, company_id, c.currency, cash, e)) return false;
-            if (a.movie_id != 0 && kRestoreTickets * price * 25 <= cash && !npc_does(ctx, company_id, StudioAction::OrderEdition, a, nullptr, e)) return false;
+            std::int64_t cash = 0, restoring = 0;
+            if (!pc::available_cash(conn, company_id, c.currency, cash, e) || !cost_worth(conn, company_id, kRestoreTickets, restoring, e)) return false;
+            if (a.movie_id != 0 && restoring * 25 <= cash && !npc_does(ctx, company_id, StudioAction::OrderEdition, a, nullptr, e)) return false;
         }
         return true;
     }
@@ -1281,8 +1285,8 @@ namespace greenlight::application::career
                 method = "dub";
                 edition = "original";
                 rating = clampv(kDubRating + uniform_i64(ctx.rng(), -kDubSpread, kDubSpread), 0, 10'000);
-                body = title + " now speaks " + language_name + ". Where people speak it, about " + num(kDubbedLanguageBp / 100) + "% of the audience will come, instead of " + num(kForeignLanguageBp / 100) +
-                       "% with subtitles, whenever the film returns.";
+                body = title + " now speaks " + language_name + ". Where people speak it, about " + num(kDubbedLanguageBp / 100) + "% of the audience can follow it when the film returns, instead of " + num(kForeignLanguageBp / 100) +
+                       "% with subtitles.";
                 break;
             }
             Sql ins(conn,
@@ -1486,8 +1490,9 @@ namespace greenlight::application::career
                 if (willing.empty()) continue;
                 const RereleaseOutlook::Distributor& d = *willing[uniform_index(ctx.rng(), willing.size())];
                 studio_detail::CompanyInfo partner;
-                std::int64_t support = 0, cash = 0;
-                if (!studio_detail::load_company(conn, d.id, partner, e) || !tickets_worth(conn, d.id, prepare_tickets(size.annual, d.admissions, false), support, e) ||
+                std::int64_t support = 0, cash = 0, scale = 1;
+                if (!studio_detail::load_company(conn, d.id, partner, e) || !money_scale(conn, scale, e) ||
+                    !tickets_worth(conn, d.id, prepare_tickets(size.annual, d.admissions, false, scale), support, e) ||
                     !pc::available_cash(conn, d.id, partner.currency, cash, e))
                 {
                     return false;
@@ -1503,7 +1508,7 @@ namespace greenlight::application::career
                 if (w.owner == ctx.state().player_company_id)
                 {
                     titles.push_back(s.outlook.title);
-                    letters.push_back(d.name + " would bring " + s.outlook.title + " back to the cinemas of " + facts.at(market).name + " on " + date_text(w.release_at) + ", because of " +
+                    letters.push_back(d.name + " would bring " + s.outlook.title + " back to the cinemas of " + in_sentence(facts.at(market).name) + " on " + date_text(w.release_at) + ", because of " +
                                                reason_label(w.reason) + ". " + w.detail +  " It advances " + money(conn, support, partner.currency) + " for prints and posters and gets it back only out of this return. You keep the film and decide by " +
                                                date_text(expires) + " on the Back Catalogue page.");
                     if (payload.empty()) payload = "{\"movie_id\":" + num(w.movie) + ",\"proposal_id\":" + num(id) + "}";

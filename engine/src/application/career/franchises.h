@@ -146,7 +146,7 @@ namespace greenlight::application::career
         return 13'000 - (reputation < 0 ? 0 : (reputation > 3'000 ? 3'000 : reputation));
     }
     /** Fair fee in tickets for one film, from public figures. */
-    std::int64_t crossover_value(std::int64_t admissions, const std::optional<std::int64_t>& standing) noexcept;
+    std::int64_t crossover_value(std::int64_t admissions, const std::optional<std::int64_t>& standing, std::int64_t money_scale = 1) noexcept;
 
     // ------------------------------------------------------------ operations
     /** Founds a franchise, empty or around the studio's own finished film (its lead then plays `hero`). */

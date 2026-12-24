@@ -1,8 +1,10 @@
 #include "studio_operations.h"
 
 #include "awards.h"
+#include "exchange_rates.h"
 
 #include "franchises.h"
+#include "media.h"
 #include "rereleases.h"
 #include "premium_formats.h"
 #include "ancillary_rights.h"
@@ -476,8 +478,16 @@ namespace greenlight::application::career
             return clamp_i64((audience_score_sum * 100 + 4000 * 2) / (credits + 2), 0, 10000);
         }
 
-        std::int64_t asking_tickets(const std::string& role_kind, std::int64_t popularity, std::int64_t track_record)
+        std::int64_t asking_tickets(const std::string& role_kind, std::int64_t popularity, std::int64_t track_record, std::int64_t scale)
         {
+            if (realistic(scale))
+            {
+                const auto pay = [popularity](std::int64_t base, std::int64_t most) { return base + most * popularity / 10'000 * popularity / 10'000 * popularity / 10'000; };
+                if (role_kind == "director") return pay(kDirectorPayBase, kDirectorPayMost);
+                if (role_kind == "writer") return pay(kWriterPayBase, kWriterPayMost);
+                const std::int64_t star = pay(kLeadPayBase, kLeadPayMost) * (8'500 + track_record * 3 / 10) / 10'000;
+                return role_kind == "supporting_actor" ? star * kSupportingPayPct / 100 : star;
+            }
             if (role_kind == "director") return kDirectorFeeBase + kDirectorFeePerPopularity * popularity;
             if (role_kind == "writer") return kWriterFeeBase + kWriterFeePerPopularity10 * popularity / 10;
             const std::int64_t lead = kLeadFeeBase + kLeadFeePerPopularity * popularity + track_record;
@@ -553,6 +563,18 @@ namespace greenlight::application::career
         }
     }
 
+    bool money_scale(SqliteConnection& conn, std::int64_t& out, std::string* e)
+    {
+        Sql q(conn, "SELECT COALESCE((SELECT money_scale FROM economy WHERE id=1),1);");
+        return q.one(out, e);
+    }
+
+    bool cost_worth(SqliteConnection& conn, std::int64_t company_id, std::int64_t tickets, std::int64_t& out_minor, std::string* e)
+    {
+        std::int64_t scale = kOldMoneyScale;
+        return money_scale(conn, scale, e) && tickets_worth(conn, company_id, tickets * scale, out_minor, e);
+    }
+
     bool tickets_worth(SqliteConnection& conn, std::int64_t company_id, std::int64_t tickets, std::int64_t& out_minor, std::string* e)
     {
         Sql q(conn,
@@ -590,7 +612,27 @@ namespace greenlight::application::career
         {
             if (!public_track_record(conn, person_id, record, e)) return false;
         }
-        return tickets_worth(conn, company_id, asking_tickets(role_kind, pop, record), out_fee_minor, e);
+        std::int64_t scale = kOldMoneyScale;
+        if (!money_scale(conn, scale, e)) return false;
+        const std::int64_t tickets = asking_tickets(role_kind, pop, record, scale);
+        std::int64_t home = 0, at_home = 0;
+        {
+            Sql q(conn, "SELECT home_market_id FROM person WHERE id=?;");
+            q.i(person_id);
+            if (!q.one(home, e)) return false;
+        }
+        if (!tickets_worth(conn, company_id, tickets, out_fee_minor, e)) return false;
+        if (home == c.home_market_id) return true;
+        // Nobody works abroad for less than the studio pays its own people, or for less than they could earn at home (ADR 0018).
+        std::int64_t there = tickets;
+        if (realistic(scale))
+        {
+            if (!person_popularity(conn, person_id, home, pop)) return fail(e, conn.last_error());
+            there = std::max(tickets, asking_tickets(role_kind, pop, record, scale));
+        }
+        if (!tickets_worth_in(conn, company_id, home, there, at_home, e)) return false;
+        out_fee_minor = std::max(out_fee_minor, at_home);
+        return true;
     }
 
     // =====================================================================
@@ -623,6 +665,9 @@ namespace greenlight::application::career
             if (genre_name.empty()) return OpResult::error("invalid_command", "Unknown genre.");
             BudgetTier tier = BudgetTier::Mid;
             if (!parse_budget_tier(tier_name, tier)) return OpResult::error("invalid_command", "Unknown budget tier.");
+            std::int64_t scale = kOldMoneyScale;
+            if (!money_scale(conn, scale, &e)) return from_error(e);
+            if (tier == BudgetTier::Mega && !realistic(scale)) return OpResult::error("invalid_command", "Mega budgets exist only in careers started since they were added.");
             std::string logline = trim(raw_logline);
             if (logline.size() > 240U || has_control_chars(logline))
             {
@@ -638,7 +683,7 @@ namespace greenlight::application::career
 
             if (logline.empty()) logline = make_logline(ctx.rng(), genre_name);
             std::int64_t budget = 0;
-            if (!tickets_worth(conn, actor, tier_tickets(tier), budget, &e)) return from_error(e);
+            if (!tickets_worth(conn, actor, tier_tickets(tier) * scale, budget, &e)) return from_error(e);
             std::string language;
             {
                 Sql q(conn, "SELECT language_code FROM market WHERE id=?;");
@@ -1090,7 +1135,7 @@ namespace greenlight::application::career
         }
         std::string e;
         std::int64_t cost = 0;
-        if (!tickets_worth(conn, actor, kAuditionTickets, cost, &e)) return from_error(e);
+        if (!cost_worth(conn, actor, kAuditionTickets, cost, &e)) return from_error(e);
         std::int64_t entry = 0;
         if (!pc::pay_expense(conn, actor, c.currency, pc::kAccountDevelopment, cost, "audition:" + num(role_id) + ":" + num(person_id),
                              group_of(p.id), "Audition: " + name + " - " + p.title, ctx.now(), std::nullopt, &entry, &e))
@@ -1347,13 +1392,16 @@ namespace greenlight::application::career
                 if (q.next()) in.screenplay = q.col_i(0);
                 if (!q.ok()) return q.fail_into(e);
             }
-            if (!tickets_worth(conn, p.company_id, kGenreNormTickets, in.genre_norm_minor, e)) return false;
+            if (!cost_worth(conn, p.company_id, kGenreNormTickets, in.genre_norm_minor, e)) return false;
             if (genre_is_effects_heavy(p.genre)) in.genre_norm_minor = in.genre_norm_minor * 3 / 2;
             in.budget_minor = p.production_budget;
             in.incidents = p.incidents;
             in.noise = uniform_i64(ctx.rng(), -kQualityNoise, kQualityNoise);
             if (!franchise_film_finished(ctx, p.id, movie_id, e)) return false;
-            const QualityResult q = compute_quality(in);
+            std::int64_t scale = 1;
+            if (!money_scale(conn, scale, e)) return false;
+            QualityResult q = compute_quality(in);
+            if (realistic(scale)) widen(q);
             const std::int64_t overall = q.overall;
             const std::int64_t screenplay = q.screenplay;
             const std::int64_t direction = q.direction;
@@ -1361,7 +1409,7 @@ namespace greenlight::application::career
             const std::int64_t technical = q.technical;
 
             Sql qa(conn, "INSERT INTO quality_assessment(movie_id,rule_version_id,assessed_at,overall_score,visibility) VALUES(?,?,?,?,'hidden');");
-            qa.i(movie_id).i(kRuleQuality).i(now).i(overall);
+            qa.i(movie_id).i(realistic(scale) ? kRuleRatings : kRuleQuality).i(now).i(overall);
             if (!qa.exec(e)) return false;
             const std::int64_t assessment = pc::last_insert_id(conn);
             const std::tuple<const char*, std::int64_t, std::int64_t> parts[] = {
@@ -1815,7 +1863,7 @@ namespace greenlight::application::career
         if (p.trailer_at.has_value()) return OpResult::error("invalid_command", "The trailer is already out.");
         std::string e;
         std::int64_t floor = 0;
-        if (!tickets_worth(conn, actor, kTrailerMinTickets, floor, &e)) return from_error(e);
+        if (!cost_worth(conn, actor, kTrailerMinTickets, floor, &e)) return from_error(e);
         const std::int64_t cost = std::max(floor, p.production_budget * kTrailerPctOfBudget / 100);
         if (!pc::pay_expense(conn, actor, c.currency, pc::kAccountMarketing, cost, "trailer:" + num(p.id), group_of(p.id),
                              "Trailer: " + p.title, ctx.now(), std::nullopt, nullptr, &e))
@@ -1946,7 +1994,7 @@ namespace greenlight::application::career
             return false;
         }
         std::int64_t half = 0;
-        if (!tickets_worth(conn, company_id, kCampaignHalfSaturationTickets, half, error_message)) return false;
+        if (!cost_worth(conn, company_id, kCampaignHalfSaturationTickets, half, error_message)) return false;
         std::int64_t aw = 0, an = 0;
         if (!latest_audience(conn, project_id, market_id, aw, an, error_message)) return false;
         const std::int64_t gain = (10000 - aw) * spend / std::max<std::int64_t>(1, spend + half) / 2;
@@ -2076,6 +2124,8 @@ namespace greenlight::application::career
             {StudioAction::OrderEdition, "order_edition"}, {StudioAction::PlanRerelease, "plan_rerelease"},
             {StudioAction::PlanMarathon, "plan_marathon"}, {StudioAction::AcceptRerelease, "accept_rerelease"},
             {StudioAction::DeclineRerelease, "decline_rerelease"},
+            {StudioAction::PlanShowcase, "plan_showcase"}, {StudioAction::CancelShowcase, "cancel_showcase"},
+            {StudioAction::DenyRumour, "deny_rumour"},
         };
     }
 
@@ -2145,6 +2195,11 @@ namespace greenlight::application::career
                 {
                     for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
                 }
+            }
+            if (a.showcase_id != 0 || a.rumour_id != 0 || !a.scale.empty() || !a.items.empty())
+            {
+                s += "|w" + num(a.showcase_id) + ":" + num(a.rumour_id) + ":" + num(static_cast<std::int64_t>(a.scale.size())) + ":" + a.scale;
+                for (const auto& [kind, id] : a.items) s += "|i" + num(static_cast<std::int64_t>(kind.size())) + ":" + kind + ":" + num(id);
             }
             return s;
         }
@@ -2240,6 +2295,9 @@ namespace greenlight::application::career
         }
         case StudioAction::AcceptRerelease: r = op_accept_rerelease(ctx, actor, a.proposal_id); break;
         case StudioAction::DeclineRerelease: r = op_decline_rerelease(ctx, actor, a.proposal_id); break;
+        case StudioAction::PlanShowcase: r = op_plan_showcase(ctx, actor, a.title, a.scale, a.release_at, a.items); break;
+        case StudioAction::CancelShowcase: r = op_cancel_showcase(ctx, actor, a.showcase_id); break;
+        case StudioAction::DenyRumour: r = op_deny_rumour(ctx, actor, a.rumour_id); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());
@@ -2292,6 +2350,9 @@ namespace greenlight::application::career
             {kRuleQuality, "production_quality", kQualityVersion,
              "{\"weights_pct\":{\"screenplay\":30,\"direction\":30,\"acting\":25,\"technical\":15},\"noise\":500,"
              "\"incident_penalty\":150,\"budget\":\"saturating_technical_only\"}"},
+            {kRuleRatings, "production_quality", kRatingsVersion,
+             "{\"based_on\":\"" + std::string(kQualityVersion) + "\",\"middle\":" + num(kRatingMiddle) + ",\"spread_pct\":" + num(kRatingSpreadPct) + ",\"steep_until\":" + num(kRatingSteepUntil) +
+                 ",\"delight_room_pct\":" + num(kDelightRoomPct) + ",\"parts\":\"each_by_itself\",\"reputation_and_fame\":\"divided_by_spread\",\"returns_to_cinemas_at_most\":\"the_first_run_in_the_country\"}"},
             {kRuleMarketing, "marketing", kMarketingVersion,
              "{\"trailer\":{\"pct_budget\":2,\"min_tickets\":2000},\"campaign\":{\"half_saturation_tickets\":25000,\"max_weeks\":12},"
              "\"metrics\":[\"awareness\",\"anticipation\"]}"},

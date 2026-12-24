@@ -65,7 +65,7 @@ func setup(p_app) -> void:
 	_studio = _line(left, "Studio name", "e.g. Lantern Hall Pictures")
 	_founder = _line(left, "Founder", "Your name")
 	_market = OptionButton.new()
-	_field(left, "Home market", _market)
+	_field(left, "Home country", _market)
 	_market_info = CareerTheme.muted("", 13)
 	left.add_child(_market_info)
 	_year = SpinBox.new()
@@ -79,10 +79,10 @@ func setup(p_app) -> void:
 	_capital = OptionButton.new()
 	_field(right, "Starting capital", _capital)
 	_custom = SpinBox.new()
-	_custom.min_value = int(_limits.get("min_custom_tickets_worth", 20000))
-	_custom.max_value = int(_limits.get("max_custom_tickets_worth", 50000000))
-	_custom.step = 10000
-	_custom.value = 600000
+	_custom.min_value = int(_limits.get("min_custom_tickets_worth", 300000))
+	_custom.max_value = int(_limits.get("max_custom_tickets_worth", 750000000))
+	_custom.step = 50000
+	_custom.value = 9000000
 	_custom.rounded = true
 	_custom_row = _field(right, "Custom (tickets worth)", _custom)
 	_capital_info = CareerTheme.muted("", 13)
@@ -99,7 +99,7 @@ func setup(p_app) -> void:
 	_seed.value = int(_limits.get("default_seed", 2026))
 	_seed.rounded = true
 	_field(right, "World seed", _seed)
-	right.add_child(CareerTheme.muted("Capital presets, markets and currencies are provisional and may be rebalanced before release. The same seed always generates the same world.", 12))
+	right.add_child(CareerTheme.muted("Capital, ticket prices and the figures of each country are provisional and may be rebalanced before release. All people and companies are invented. The same seed always generates the same world.", 12))
 
 	_error = Label.new()
 	_error.add_theme_color_override("font_color", CareerTheme.CORAL_ERR)
@@ -207,7 +207,7 @@ func _load_markets() -> void:
 	_market.clear()
 	for i in _markets.size():
 		var m: Dictionary = _markets[i]
-		_market.add_item("%s (%s)" % [m.get("name", ""), m.get("currency_code", "")], i)
+		_market.add_item("%s, %s (%s)" % [m.get("name", ""), m.get("continent", ""), m.get("currency_code", "")], i)
 	_market.select(clampi(keep, 0, _markets.size() - 1))
 	_refresh_capital()
 
@@ -221,12 +221,14 @@ func _refresh_capital() -> void:
 	var m := _selected_market()
 	_market_info.text = "Currency: %s (%s) · average ticket in %d: %s" % [m.get("currency_name", ""),
 		m.get("currency_symbol", ""), int(_year.value), m.get("ticket_price_text", "")]
+	if String(m.get("currency_code", "")) != "USD":
+		_market_info.text += " · $1 = %s%.2f" % [m.get("currency_symbol", ""), float(m.get("per_dollar_micro", 0)) / 1000000.0]
 	var keep := _capital.selected if _capital.selected >= 0 else 1
 	_capital.clear()
 	var presets: Array = m.get("capital_presets", [])
 	for i in presets.size():
 		var p: Dictionary = presets[i]
-		_capital.add_item("%s - %s" % [String(p.get("tier_name", "")).capitalize(), p.get("amount_text", "")], i)
+		_capital.add_item("%s - %s" % [String(p.get("tier_name", "")).capitalize(), _money(m, int(p.get("tickets_worth", 0)))], i)
 	_capital.add_item("Custom", presets.size())
 	_capital.select(clampi(keep, 0, presets.size()))
 	_refresh_capital_info()
@@ -248,9 +250,11 @@ func _refresh_capital_info() -> void:
 	if not custom:
 		var presets: Array = m.get("capital_presets", [])
 		tickets = int(presets[_capital.selected].get("tickets_worth", 0))
-	var amount := tickets * int(m.get("avg_ticket_price_minor", 0))
-	_capital_info.text = "%s cinema tickets' worth = %s" % [_group(tickets), app.client.native.format_money(
-		amount, int(m.get("minor_scale", 2)), String(m.get("currency_symbol", "")))]
+	_capital_info.text = "%s, the price of %s cinema tickets" % [_money(m, tickets), _group(tickets)]
+
+
+func _money(market: Dictionary, tickets: int) -> String:
+	return app.client.native.format_money_short(tickets * int(market.get("avg_ticket_price_minor", 0)), int(market.get("minor_scale", 2)), String(market.get("currency_symbol", "")))
 
 
 func _setup_dict() -> Dictionary:

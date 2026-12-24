@@ -16,6 +16,8 @@ The player establishes and manages a film production house in a living global ci
 - **Living world:** Other studios, talent, distributors, exhibitors and streaming companies act independently, using the same underlying gameplay and financial rules as the player.
 - **Creative and commercial freedom:** Produce independent dramas, regional cinema, global blockbusters, franchises or experimental films.
 - **Unpredictable outcomes:** Budget, star power and hype do not guarantee success. Small films may become sleeper blockbusters; expensive films may fail.
+- **Realistic money:** budgets, pay and marketing follow the real film business, from micro films to mega films of about $300 million. The greatest hits can gross billions of dollars (ADR 0019, provisional numbers).
+- **Honest ratings:** critics, audiences and juries use the whole scale. A typical film gets about 50 of 100, a bad one 20 or less, and only the very best get 90 or more (ADR 0020, provisional numbers).
 - **Meaningful interaction:** Meetings, counteroffers, news, public announcements, live bookings, awards and decisions are gameplay, not decorative reports.
 - **Collaboration:** No permanently assigned rival studios. Companies may collaborate on one project and compete for audiences or limited screening capacity on another.
 - **Persistent legacy:** Movies, careers, financial results, awards and records remain in the world after release.
@@ -25,11 +27,11 @@ The player establishes and manages a film production house in a living global ci
 Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Database editor is a future option.
 
 New career flow:
-1. Select production-house country and operating currency.
+1. Select production-house country and operating currency. Countries, continents, currencies and exchange rates are real; people and companies are invented (ADR 0017, 0018).
 2. Enter studio name and founder details; select or create a logo.
 3. Choose starting capital (presets or custom amount proposed).
 4. Choose start year, database options and difficulty (proposed; rules pending).
-5. Review setup and generate a seeded fictional world.
+5. Review setup and generate a seeded world: real countries with invented people, companies and films.
 6. Enter studio headquarters and receive initial opportunities.
 
 A studio's country determines its home market, not a restriction on where it can produce or release films. Store monetary amounts in their transaction currencies; reporting currency conversion must not alter historical cash flows.
@@ -84,6 +86,8 @@ Activities may overlap: post-production can begin during shooting, marketing can
 
 Announce projects, casting, titles, first looks, teasers, songs, trailers and release dates. Choose announcement timing and marketing spending by channel and market. Studios can organize showcases with multiple movie or franchise announcements. Leaks and rumours may precede confirmation. Media and fan reactions affect awareness, anticipation, sentiment, expectations and purchase intent; these are distinct metrics. Excess promotion may cause fatigue (proposed). Trailers can help or harm interest. No campaign guarantees success.
 
+Implemented in T6.6 with provisional rules (ADR 0016): showcases with one to eight films, critics' reviews before the opening, weekly talk about each film, and rumours a studio can deny. Fatigue from too much promotion exists only for showcases. Songs and teasers of their own are not built.
+
 ## 10. Distribution and exhibition
 
 **Confirmed direction:** No outright theatrical rights purchases and no state-wise rights selling. Producers retain ownership and collaborate with one or more distribution partners on share-based agreements. State-wise analytics remain available. All autonomous studios have the same opportunities.
@@ -128,15 +132,19 @@ Streaming performance includes views, viewing hours, completion and rankings whe
 
 Create a universe with a title, theme, characters, continuity and planned phases. Plan films, sequels, prequels, spin-offs, crossovers and reboots. Planned projects are not automatically funded or greenlit. Track actor versus character identity, casting continuity, rights ownership, story timeline, franchise reputation and audience fatigue. Cameos and post-credit scenes may generate speculation. Other studios independently develop franchises and can collaborate on crossovers where agreements permit.
 
-Implemented in T6.3 with provisional rules (ADR 0014). A crossover with another studio needs its permission for one film, for a fixed fee. Selling a whole franchise is not built, and speculation in the media follows in T6.6.
+Implemented in T6.3 with provisional rules (ADR 0014). A crossover with another studio needs its permission for one film, for a fixed fee. Selling a whole franchise is not built. Rumours about sequels came with T6.6.
 
 ## 16. Movie clashes and historic release days
 
 Multiple movies can release on the same day. Compare advance bookings, available screens, forecasts, audience overlap, format availability and daily collections. Producers can maintain, move or stagger release dates or negotiate additional shows. Multiple movies may succeed; a smaller third film can outperform highly anticipated releases. Record historic combined box office days without assigning permanent rivals.
 
+Records of each market (first day, opening weekend, first run and the busiest day of all cinemas) were added in T6.6. They count tickets, not money (ADR 0016).
+
 ## 17. Interactive industry, news and social media
 
 Producer inbox delivers proposals, contract responses, production reports, crises, distributor requests and opportunities. Important decisions can pause time. Meetings support branching dialogue and counteroffers with actual game-state consequences. News and social feeds report announcements, rumours, casting discussions, trailer reactions, records and negotiations. Distinguish verified facts from speculation, private knowledge and public information. Fan polls, interviews and studio PR choices are proposed. Generate news from actual events rather than inventing contradictory world states.
+
+Implemented in T6.6 with provisional rules (ADR 0016). Every story names the record it comes from and is marked as announced, reported or a rumour. A rumour changes no fact and is settled only by what is public. Fan polls and interviews are not built.
 
 ## 18. Awards and festivals
 
@@ -146,7 +154,7 @@ Regional, national and international awards and festivals have eligibility rules
 
 Maintain permanent movie profiles, original and subsequent release runs, contracts, credits, reviews, awards, box office history and franchise links. Demand may revive through anniversaries, viral scenes, sequels, nostalgia or festival attention. Producers or partners can propose re-releases, restorations, director's cuts, premium versions, new language releases and marathons. Respect existing rights and streaming windows. Track separate run collections and lifetime totals without double counting. Repeat releases may face audience fatigue. No fixed re-release count cap is proposed.
 
-Implemented in T6.5 with provisional rules (ADR 0015). A return to cinemas is a run of its own: the first run keeps its figures and its verdict, and lifetime totals are the sum of all runs. Distributors can propose a return and advance the preparation. Reviews in the press follow in T6.6.
+Implemented in T6.5 with provisional rules (ADR 0015). A return to cinemas is a run of its own: the first run keeps its figures and its verdict, and lifetime totals are the sum of all runs. Distributors can propose a return and advance the preparation. Reviews in the press came with T6.6 and are part of a film's profile.
 
 ## 20. Studio management and progression
 
@@ -188,6 +196,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Television (satellite), music, merchandise and remake rights | Implemented with provisional rules (T6.2, ADR 0013); numbers await approval |
 | Franchises, characters and crossovers | Implemented with provisional rules (T6.3, ADR 0014); numbers await approval |
 | Re-releases, restored prints, director's cuts, dubs and marathons | Implemented with provisional rules (T6.5, ADR 0015); numbers await approval |
+| News, reviews, rumours, talk, showcases, records and milestones | Implemented with provisional rules (T6.6, ADR 0016); numbers await approval |
 | Premium screen formats | Implemented with provisional rules (T6.1, ADR 0011); numbers and negotiated premium slots await approval |
 | New talent, historical world depth, ageing, calendar controls | Proposed details |
 | Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |
