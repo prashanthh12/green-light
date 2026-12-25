@@ -1,5 +1,6 @@
 #include "ancillary_rights.h"
 #include "crew.h"
+#include "publicity.h"
 
 #include "film_facts.h"
 #include "franchises.h"
@@ -198,6 +199,7 @@ namespace greenlight::application::career
                     u = scaled(u, kSoundtrackBaseBp + (fame == f.composer.end() ? 0 : fame->second) * kSoundtrackPerFamePct / 100, 10'000);
                 }
                 else if (music && f.music_counts) u = scaled(u, kUnknownSoundtrackBp, 10'000);
+                if (music) u = scaled(u, f.songs_bp, 10'000); // everybody can see which songs people like
                 sales.units += u;
                 sales.worth += counted_in(markets, u, m, b.market_id);
             }
@@ -2076,7 +2078,10 @@ namespace greenlight::application::career
             if (!at.film->seen)
             {
                 // Songs heard before the opening are publicity: more for a musical, and more when they are good.
-                const std::int64_t gain = 150 + scaled(appeal, music_genre_bp(at.film->genre), 10'000) * 8 / 100;
+                // What was released as a song before is known already.
+                std::int64_t unheard = 10'000;
+                if (!songs_unheard_bp(conn, g->project_id, unheard, e)) return false;
+                const std::int64_t gain = scaled(150 + scaled(appeal, music_genre_bp(at.film->genre), 10'000) * 8 / 100, unheard, 10'000);
                 for (const auto& [m, facts] : at.markets)
                 {
                     std::int64_t aw = 0, an = 0;

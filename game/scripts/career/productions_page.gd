@@ -12,6 +12,7 @@ const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 const EffectsSection = preload("res://scripts/career/effects_section.gd")
+const PublicitySection = preload("res://scripts/career/publicity_section.gd")
 
 const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-production", "shooting": "Shooting",
 	"postproduction": "Post-production", "suspended": "Suspended", "release_ready": "Ready for release",
@@ -34,6 +35,7 @@ var app = null
 var _projects = null
 var _detail: VBoxContainer
 var _effects = null  # the effects section on screen, or null
+var _publicity = null  # posters, teasers, songs and trailers of the film on screen, or null
 var _selected_id: int = 0
 var _money: Dictionary = {"symbol": "", "scale": 2}
 var _catalogue: Dictionary = {}
@@ -245,6 +247,11 @@ func _render_detail() -> void:
 	else:
 		_fact(grid, "Audience", _rating(p.get("awareness")) + " aware", _rating(p.get("anticipation")) + " anticipation")
 
+	_publicity = PublicitySection.new()
+	_detail.add_child(_publicity)
+	if not _publicity.setup(self, p):
+		_publicity.queue_free()
+		_publicity = null
 	_render_formats(p)
 	_render_team(p)
 	_effects = EffectsSection.new()
@@ -305,8 +312,6 @@ func _render_actions(parent: Control, p: Dictionary) -> void:
 		_action(row, "Resume Production", "resume_project", p)
 	if stage in ["development", "preproduction", "shooting", "postproduction", "release_ready"] and p.get("announced_at") == null:
 		_action(row, "Announce", "announce", p)
-	if stage == "release_ready" and p.get("trailer_at") == null:
-		_action(row, "Release Trailer", "release_trailer", p)
 	if stage == "release_ready":
 		var plan := Button.new()
 		plan.text = "Plan Release…"

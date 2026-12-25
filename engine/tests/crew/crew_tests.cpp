@@ -494,7 +494,7 @@ namespace
         ac::CareerService svc(root);
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Indie), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 18 && scalar(c, "PRAGMA user_version;") == 18, "schema 18");
+        CHECK(pc::latest_career_schema_version() == 19 && scalar(c, "PRAGMA user_version;") == 19, "schema 19");
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=31;") == "t6-crew-1/provisional", "the rules are recorded as provisional");
         const std::pair<const char*, std::int64_t> share[] = {{"cinematographer", ac::kCinematographersPct}, {"composer", ac::kComposersPct}, {"editor", ac::kEditorsPct}};
         for (const auto& [kind, pct] : share)
@@ -581,7 +581,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = old.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 18 && state_of(old).current_minute == now, "upgraded, at the same minute");
+        CHECK(scalar(c, "PRAGMA user_version;") == 19 && state_of(old).current_minute == now, "upgraded, at the same minute");
         CHECK(text_scalar(c, "SELECT (SELECT count(*) FROM talent_contract)||':'||(SELECT count(*) FROM talent_offer)||':'||(SELECT count(*) FROM project);") == expected, "everything kept");
         CHECK(text_scalar(c, "SELECT group_concat(id||role_kind||required,',') FROM (SELECT * FROM project_role WHERE role_kind NOT IN('cinematographer','composer','editor') ORDER BY id);") == roles, "the roles are as they were");
         CHECK(scalar(c, "SELECT count(*) FROM person_profession WHERE profession='composer';") > 0 && scalar(c, "SELECT count(*) FROM effects_house;") >= ac::kFewestHouses, "people and companies have joined");

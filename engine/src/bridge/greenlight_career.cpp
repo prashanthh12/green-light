@@ -279,6 +279,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_showcase_options"), &GreenlightCareer::get_showcase_options);
     ClassDB::bind_method(D_METHOD("get_crossover_quote", "film_id"), &GreenlightCareer::get_crossover_quote);
     ClassDB::bind_method(D_METHOD("get_effects_options", "project_id"), &GreenlightCareer::get_effects_options);
+    ClassDB::bind_method(D_METHOD("get_publicity_options", "project_id"), &GreenlightCareer::get_publicity_options);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -587,6 +588,9 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     // T6.10 visual effects: level for ask_effects, bid_id for accept_effects and bargain_effects (with amount_minor).
     a.level = int64_t(args.get("level", int64_t(0)));
     a.bid_id = int64_t(args.get("bid_id", int64_t(0)));
+    // T6.11 publicity: material and release_at (0: now) for plan_publicity, item_id for something already planned.
+    a.material = to_std(String(args.get("material", "")));
+    a.item_id = int64_t(args.get("item_id", int64_t(0)));
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
     {
@@ -1150,6 +1154,66 @@ Dictionary GreenlightCareer::get_effects_options(int64_t project_id)
     return d;
 }
 
+Dictionary GreenlightCareer::get_publicity_options(int64_t project_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    const auto maybe = [](const std::optional<std::int64_t> &v) { return v.has_value() ? Variant(int64_t(*v)) : Variant(); };
+    ac::PublicityOptions o;
+    std::string error;
+    d["ok"] = runtime_->publicity_options_for_player(project_id, o, error);
+    d["error"] = to_godot(error);
+    d["project_id"] = o.project_id;
+    d["currency_code"] = to_godot(o.currency);
+    d["problem"] = to_godot(o.problem);
+    d["songs_total"] = o.songs_total;
+    d["music_bp"] = o.music_bp;
+    d["composer"] = to_godot(o.composer);
+    d["opening_at"] = maybe(o.opening_at);
+    d["finished_at"] = o.finished_at;
+    d["remembered_until"] = maybe(o.remembered_until);
+    d["forgetting"] = o.forgetting;
+    Array items;
+    for (const ac::PublicityOption &x : o.items)
+    {
+        Dictionary i;
+        i["kind"] = to_godot(x.kind);
+        i["number"] = x.number;
+        i["title"] = to_godot(x.title);
+        i["status"] = to_godot(x.status);
+        i["item_id"] = x.item_id;
+        i["earliest"] = x.earliest;
+        i["latest"] = maybe(x.latest);
+        i["release_at"] = maybe(x.release_at);
+        i["cost_minor"] = x.cost_minor;
+        i["suggested_at"] = x.suggested_at;
+        i["problem"] = to_godot(x.problem);
+        i["waits_for"] = to_godot(x.waits_for);
+        items.push_back(i);
+    }
+    d["items"] = items;
+    Array rivals;
+    for (const ac::PublicityRival &r : o.rivals)
+    {
+        Dictionary rd;
+        rd["release_at"] = r.release_at;
+        rd["title"] = to_godot(r.title);
+        rd["studio"] = to_godot(r.studio);
+        rd["kind"] = to_godot(r.kind);
+        rivals.push_back(rd);
+    }
+    d["rivals"] = rivals;
+    Dictionary crowded; // start of the day -> share of the attention left
+    for (const auto &[day, share] : o.crowded) crowded[int64_t(day)] = int64_t(share);
+    d["crowded"] = crowded;
+    return d;
+}
+
 Dictionary GreenlightCareer::get_studio_catalogue() const
 {
     Dictionary d;
@@ -1233,6 +1297,11 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     effects["penalty_most_pct"] = ac::kPenaltyMostPct;
     effects["valid_days"] = ac::kBidValidDays;
     d["effects"] = effects;
+    // T6.11 publicity (ADR 0025).
+    Dictionary publicity;
+    publicity["remembered_days"] = ac::kHypeDays;
+    publicity["hit"] = ac::kHitSong;
+    d["publicity"] = publicity;
     // T6.5 re-releases (ADR 0015).
     Dictionary legacy;
     legacy["weeks"] = ac::kReturnWeeks;

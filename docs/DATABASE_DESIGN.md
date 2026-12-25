@@ -356,6 +356,12 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 - `effects_contract`: price, days, first day, due day, days late, what was paid and what came back. A film has at most one that is not cancelled. A finished contract never changes and cannot be deleted.
 - `commitment` keys `effects:<contract>` hold the part of the price that is not paid yet.
 
+**Implemented (T6.11, migration `019_publicity.sql`, provisional rules `t6-publicity-1`, ADR 0025):**
+- `publicity_item`: one row for each poster, teaser, song, trailer and final trailer of a film: its day, status (`planned`, `released`, `cancelled`), cost, how people took it, the share of the day's attention, the rival it shared the day with, how many more people know the film, and for a song its title, its music director and its listeners. A film has each of them once (songs: one for each number) that is not called off. A row that came out or was called off never changes, and none can be deleted.
+- `audience_snapshot.source` allows `poster`, `teaser` and `song`; the table was rebuilt to widen its check, and every row keeps its id.
+- `project_plan.trailer_at` and the `trailer` rows of `campaign` are written as before, for the first and (campaign only) the final trailer.
+- The read model `publicity` shows rivals' items only when they are out, and never what they cost or how many people they won. The days of rivals' planned teasers and trailers come from `get_publicity_options`.
+
 **Implemented (T6.4, migration `007_awards.sql`, provisional rules `t6-awards-1`, ADR 0010 and its addendum):**
 - `award_body`: scope `national` (one per market), `international` (exactly one, no market) or `festival` (three, hosted by the largest markets).
 - `award_event`: one edition per body and year. It holds:

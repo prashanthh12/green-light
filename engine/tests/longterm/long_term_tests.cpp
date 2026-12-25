@@ -553,7 +553,7 @@ namespace
 
     bool lt001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
+        CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
         const fs::path root = fresh_dir("lt001");
         std::string uuid, courses;
         std::uint64_t print = 0;
@@ -676,7 +676,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 18 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
+        CHECK(scalar(c, "PRAGMA user_version;") == 19 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT count(*) FROM market_course WHERE from_minute=(SELECT max(at_minute) FROM market_snapshot);") == scalar(c, "SELECT count(*) FROM market;") && changes(c, "1") == 0, "countries take a course from today's figures; nothing is made up about the past");
         REQUIRE(advance_to(svc, date(2027, 2U, 2U), why));
         CHECK(scalar(c, "SELECT count(*) FROM market_year WHERE year=2026;") == scalar(c, "SELECT count(*) FROM market;") && scalar(c, "SELECT count(*) FROM inbox_item WHERE title='Industry outlook 2027';") == 1, "its first January");
@@ -826,7 +826,7 @@ namespace
             fresh = scalar(c, "SELECT COALESCE(max(company_id),0) FROM industry_change WHERE kind='studio_founded' AND market_id=" + n(market) + ";");
         }
         CHECK(fresh > 0, "a new studio within five years");
-        CHECK(scalar(c, "SELECT sum(l.debit_minor) FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id WHERE e.source_key='opening:" + n(fresh) + "';") > 0 && scalar(c, "SELECT count(*) FROM company WHERE id=" + n(fresh) + " AND founded_at=" + n(today(svc)) + ";") == 1, "with money of its own");
+        CHECK(scalar(c, "SELECT sum(l.debit_minor) FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id WHERE e.source_key='opening:" + n(fresh) + "';") > 0 && scalar(c, "SELECT count(*) FROM company WHERE id=" + n(fresh) + " AND founded_at=(SELECT max(at_minute) FROM industry_change WHERE kind='studio_founded' AND company_id=" + n(fresh) + ");") == 1, "with money of its own");
         REQUIRE(advance_days(svc, 800, why));
         CHECK(scalar(c, "SELECT count(*) FROM project WHERE lead_company_id=" + n(fresh) + ";") > 0, "it makes films like the others");
         CHECK(scalar(c, "SELECT count(*) FROM project WHERE lead_company_id=" + n(poor) + ";") == films, "and the closed one does not");

@@ -1,4 +1,5 @@
 #include "crew.h"
+#include "publicity.h"
 #include "studio_operations.h"
 
 #include "exchange_rates.h"
@@ -598,17 +599,7 @@ namespace greenlight::application::career
             args.project_id = p.id;
             bool reserved = false; // for the studio's showcase
             if (!reserved_for_showcase(ctx.conn(), p.id, reserved, e)) return false;
-            if (reserved) return true;
-            if (!p.announced_at.has_value())
-            {
-                (void)apply_studio_action(ctx, c.id, StudioAction::Announce, args);
-                return true;
-            }
-            if (!p.trailer_at.has_value())
-            {
-                (void)apply_studio_action(ctx, c.id, StudioAction::ReleaseTrailer, args);
-                return true;
-            }
+            if (reserved || !p.announced_at.has_value() || !p.trailer_at.has_value()) return true; // first the trailer, chosen by npc_publicity
             std::int64_t campaigns = 0;
             {
                 Sql q(ctx.conn(), "SELECT count(*) FROM campaign WHERE project_id=? AND kind='campaign';");
@@ -742,17 +733,16 @@ namespace greenlight::application::career
         if (!npc_showcase(ctx, company_id, e)) return false;
 
         // 3. Existing projects.
-        std::vector<std::int64_t> projects;
+        std::vector<std::pair<std::int64_t, bool>> projects; // and whether it was planned with a crew
         {
             Sql q(conn,
-                "SELECT id FROM project WHERE lead_company_id=? AND origin='career' "
-                "AND (stage IN('development','suspended','release_ready') OR (stage IN('preproduction','shooting') "
-                "AND EXISTS(SELECT 1 FROM project_role r WHERE r.project_id=project.id AND r.role_kind='editor'))) ORDER BY id;");
+                "SELECT id,EXISTS(SELECT 1 FROM project_role r WHERE r.project_id=project.id AND r.role_kind='editor') FROM project WHERE lead_company_id=? AND origin='career' "
+                "AND stage IN('development','suspended','release_ready','preproduction','shooting','postproduction') ORDER BY id;");
             q.i(company_id);
-            while (q.next()) projects.push_back(q.col_i(0));
+            while (q.next()) projects.emplace_back(q.col_i(0), q.col_i(1) != 0);
             if (!q.ok()) return q.fail_into(e);
         }
-        for (std::int64_t id : projects)
+        for (const auto& [id, crewed] : projects)
         {
             ProjectInfo p;
             if (!load_project(conn, id, p, e)) return false;
@@ -763,9 +753,10 @@ namespace greenlight::application::career
             {
                 if (!develop_project(ctx, market, c, *prof, p, price, e)) return false;
             }
-            else if (p.stage == "preproduction" || p.stage == "shooting")
+            else if (p.stage == "preproduction" || p.stage == "shooting" || p.stage == "postproduction")
             {
-                if (!complete_team(ctx, market, c, *prof, p, price, e)) return false;
+                if (crewed && p.stage != "postproduction" && !complete_team(ctx, market, c, *prof, p, price, e)) return false;
+                if (!npc_publicity(ctx, c, id, e)) return false; // posters, teasers, songs and the first trailer
             }
             else if (p.stage == "suspended")
             {
@@ -778,10 +769,10 @@ namespace greenlight::application::career
             {
                 // Premium masters are ordered as soon as the film is finished, so they are ready for its opening.
                 if (!npc_order_masters(ctx, company_id, id, prof->risk, e)) return false;
-                // Finished films: announce, then a trailer; once the trailer is out the studio books a
-                // theatrical release (T4) about a month ahead and runs its campaign into the opening.
+                // Once the trailer is out the studio books a theatrical release (T4) about a month ahead,
+                // runs its campaign into the opening and shows the final trailer in between.
                 if (p.trailer_at.has_value() && !npc_plan_release(ctx, company_id, id, prof->risk, e)) return false;
-                if (!market_project(ctx, market, c, *prof, p, e)) return false;
+                if (!market_project(ctx, market, c, *prof, p, e) || !npc_publicity(ctx, c, id, e)) return false;
             }
         }
 

@@ -1,4 +1,5 @@
 #include "release_operations.h"
+#include "awards.h"
 #include "crew.h"
 
 #include "cinebook.h"
@@ -2851,8 +2852,10 @@ namespace greenlight::application::career
         }
         if (args.assignments.empty()) return true;
 
-        // The first Friday at least four weeks out that is not crowded at home.
-        std::int64_t day = cal::start_of_day(ctx.now()) + kNpcReleaseLeadDays * kDay;
+        // The first Friday at least four weeks out, and after its festival, that is not crowded at home.
+        std::int64_t premiere = 0;
+        if (!npc_premiere(ctx, company_id, project_id, premiere, e)) return false;
+        std::int64_t day = std::max(cal::start_of_day(ctx.now()) + kNpcReleaseLeadDays * kDay, cal::start_of_day(premiere) + (premiere > 0 ? kDay : 0));
         while (cal::weekday_from_minute(day) != kWeekdayFriday) day += kDay;
         for (int attempt = 0; attempt < 8; ++attempt)
         {
