@@ -33,7 +33,28 @@ namespace greenlight::application::career
     // Rules
     // =====================================================================
 
-    const char* craft_name(Craft craft) noexcept { return craft == Craft::Actor ? "actor" : (craft == Craft::Director ? "director" : "writer"); }
+    const char* craft_name(Craft craft) noexcept
+    {
+        switch (craft)
+        {
+        case Craft::Actor: return "actor";
+        case Craft::Director: return "director";
+        case Craft::Cinematographer: return "cinematographer";
+        case Craft::Composer: return "composer";
+        case Craft::Editor: return "editor";
+        case Craft::Writer:
+        default: return "writer";
+        }
+    }
+
+    Craft craft_of(const std::string& profession) noexcept
+    {
+        for (const Craft craft : kAllCrafts)
+        {
+            if (profession == craft_name(craft)) return craft;
+        }
+        return Craft::Writer;
+    }
 
     std::int64_t craft_after_year(Craft craft, std::int64_t value, std::int64_t potential, std::int64_t age, std::int64_t films) noexcept
     {
@@ -253,7 +274,7 @@ namespace greenlight::application::career
                 static const std::string sql =
                     "SELECT p.id,p.home_market_id,p.born_at,p.stops_at,f.profession,EXISTS(SELECT 1 FROM person_profession d WHERE d.person_id=p.id AND d.profession='director')," + value("craft") + "," + value("potential") +
                     "," + value("screen_presence") + ",(SELECT i.at_minute FROM industry_change i WHERE i.person_id=p.id AND i.kind='newcomer') FROM person p "
-                    "JOIN person_profession f ON f.person_id=p.id AND f.is_primary=1 AND f.profession IN('actor','director','writer') WHERE p.status='active' ORDER BY p.id;";
+                    "JOIN person_profession f ON f.person_id=p.id AND f.is_primary=1 AND f.profession IN('actor','director','writer','cinematographer','composer','editor') WHERE p.status='active' ORDER BY p.id;";
                 Sql q(conn, sql.c_str());
                 while (q.next())
                 {
@@ -262,8 +283,7 @@ namespace greenlight::application::career
                     p.home = q.col_i(1);
                     p.born = q.col_i(2);
                     p.stops_at = q.col_opt(3);
-                    const std::string craft = q.col_t(4);
-                    p.craft = craft == "actor" ? Craft::Actor : (craft == "director" ? Craft::Director : Craft::Writer);
+                    p.craft = craft_of(q.col_t(4));
                     p.directs = q.col_i(5) != 0;
                     p.skill = q.col_opt(6).value_or(5'000);
                     p.potential = std::max(p.skill, q.col_opt(7).value_or(5'000));
@@ -352,7 +372,7 @@ namespace greenlight::application::career
                     if (!stop(ctx, p, at, e) || (famous && !record(ctx, Change{"retiring", p.home, p.id, 0, at, ""}, e))) return false;
                     continue;
                 }
-                if (!p.directs && age >= kNewDirectorAge && p.films >= kNewDirectorFilms && change < kNewDirectorBp)
+                if (!p.directs && p.craft != Craft::Composer && age >= kNewDirectorAge && p.films >= kNewDirectorFilms && change < kNewDirectorBp)
                 {
                     Sql ins(ctx.conn(), "INSERT INTO person_profession(person_id,profession,is_primary) VALUES(?,'director',0);");
                     ins.i(p.id);
@@ -421,6 +441,21 @@ namespace greenlight::application::career
                                                            {"journalism", 15, 50, 80, 100, 900},
                                                            {"theatre", 15, 60, 85, 100, 900}}};
 
+        constexpr std::array<Origin, 5> kCinematographerOrigins = {{{"film_school", 32, 55, 80, 50, 500},
+                                                                    {"camera_crew", 30, 60, 90, 100, 600},
+                                                                    {"commercials", 18, 55, 80, 100, 700},
+                                                                    {"photography", 12, 50, 75, 100, 900},
+                                                                    {"television", 8, 55, 80, 100, 600}}};
+        constexpr std::array<Origin, 5> kComposerOrigins = {{{"music_school", 30, 60, 85, 50, 600},
+                                                             {"bands", 27, 50, 80, 500, 3'000},
+                                                             {"commercials", 18, 50, 75, 50, 500},
+                                                             {"television", 15, 55, 85, 200, 1'200},
+                                                             {"theatre", 10, 60, 85, 100, 700}}};
+        constexpr std::array<Origin, 4> kEditorOrigins = {{{"film_school", 35, 55, 80, 50, 400},
+                                                           {"television", 30, 55, 85, 100, 600},
+                                                           {"cutting_room", 20, 60, 90, 50, 400},
+                                                           {"commercials", 15, 50, 75, 50, 400}}};
+
         template <std::size_t N>
         const Origin& pick_origin(core::random::RandomEngine& rng, const std::array<Origin, N>& origins)
         {
@@ -433,6 +468,20 @@ namespace greenlight::application::career
                 roll -= o.weight;
             }
             return origins.front();
+        }
+
+        const Origin& origin_for(core::random::RandomEngine& rng, Craft craft)
+        {
+            switch (craft)
+            {
+            case Craft::Actor: return pick_origin(rng, kActorOrigins);
+            case Craft::Director: return pick_origin(rng, kDirectorOrigins);
+            case Craft::Cinematographer: return pick_origin(rng, kCinematographerOrigins);
+            case Craft::Composer: return pick_origin(rng, kComposerOrigins);
+            case Craft::Editor: return pick_origin(rng, kEditorOrigins);
+            case Craft::Writer:
+            default: return pick_origin(rng, kWriterOrigins);
+            }
         }
 
         std::int64_t bell(core::random::RandomEngine& rng)
@@ -459,7 +508,7 @@ namespace greenlight::application::career
             const std::int64_t youngest = craft == Craft::Actor ? 18 : (craft == Craft::Director ? 25 : 22), span = craft == Craft::Actor ? 10 : 15;
             const std::int64_t draw = uniform_i64(rng, 0, 10'000), age = youngest + draw * draw / 10'000 * span / 10'000;
             const std::int64_t born = cal::start_of_day(ctx.now()) - age * kYear - uniform_i64(rng, 0, 364) * kDay;
-            const Origin& origin = craft == Craft::Actor ? pick_origin(rng, kActorOrigins) : (craft == Craft::Director ? pick_origin(rng, kDirectorOrigins) : pick_origin(rng, kWriterOrigins));
+            const Origin& origin = origin_for(rng, craft);
             {
                 Sql ins(conn, "INSERT INTO person(name,home_market_id,born_at,debut_at,status) VALUES(?,?,?,NULL,'active');");
                 ins.t(name).i(market).i(cal::start_of_day(born));
@@ -468,7 +517,9 @@ namespace greenlight::application::career
             const std::int64_t id = pc::last_insert_id(conn);
             // A second profession is as common as among those who were there before.
             const std::int64_t extra = uniform_i64(rng, 0, 99);
-            const char* second = craft == Craft::Director ? (extra < 30 ? "writer" : nullptr) : (extra < (craft == Craft::Writer ? 12 : 4) ? "director" : nullptr);
+            const char* second = craft == Craft::Director ? (extra < 30 ? "writer" : nullptr)
+                                 : craft == Craft::Actor || craft == Craft::Writer ? (extra < (craft == Craft::Writer ? 12 : 4) ? "director" : nullptr)
+                                                                                   : nullptr;
             for (const char* profession : {craft_name(craft), second})
             {
                 if (profession == nullptr) continue;
@@ -512,7 +563,7 @@ namespace greenlight::application::career
                 const std::int64_t missing = countries.at(pool.market).grown(pool.base) - pool.have;
                 if (missing <= 0) continue;
                 const std::int64_t count = missing / 4 + (uniform_i64(ctx.rng(), 0, 3) < missing % 4 ? 1 : 0);
-                const Craft craft = pool.craft == "actor" ? Craft::Actor : (pool.craft == "director" ? Craft::Director : Craft::Writer);
+                const Craft craft = craft_of(pool.craft);
                 for (std::int64_t i = 0; i < count; ++i)
                 {
                     if (!new_person(ctx, craft, pool.market, e)) return false;

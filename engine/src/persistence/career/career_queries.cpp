@@ -320,7 +320,9 @@ namespace greenlight::persistence::career
                 q.select =
                     "co.id,co.name,mk.code AS market_code,mk.name AS market_name,co.reputation,co.founded_at,co.closed_at,co.is_player,co.status,"
                     "(SELECT group_concat(cr.role, ',' ORDER BY cr.role) FROM company_role cr WHERE cr.company_id=co.id) AS roles,"
-                    "(SELECT count(*) FROM project pr WHERE pr.lead_company_id=co.id) AS projects";
+                    "(SELECT count(*) FROM project pr WHERE pr.lead_company_id=co.id) AS projects,"
+                    "(SELECT count(*) FROM effects_contract k WHERE k.house_id=co.id AND k.status='delivered') AS effects_films,"
+                    "(SELECT count(*) FROM project pr WHERE pr.lead_company_id=co.id)+(SELECT count(*) FROM effects_contract k WHERE k.house_id=co.id AND k.status='delivered') AS films";
                 q.from = "company co JOIN market mk ON mk.id=co.home_market_id";
                 if (r.market_id > 0) add_int_filter(q, "co.home_market_id=?", r.market_id);
                 if (!r.role.empty())
@@ -331,7 +333,7 @@ namespace greenlight::persistence::career
                 else if (r.state == "closed") q.where.push_back("co.status<>'active'");
                 add_text_filter(q, "co.name", r.text);
                 q.sorts = {{"name", "co.name COLLATE NOCASE"}, {"reputation", "co.reputation"}, {"founded", "co.founded_at"}, {"closed", "co.closed_at"},
-                           {"projects", "projects"}};
+                           {"projects", "films"}};
                 q.default_sort = "reputation";
                 q.default_ascending = false;
                 q.tiebreak = "co.id";
@@ -479,7 +481,12 @@ namespace greenlight::persistence::career
                     "(SELECT COALESCE(bp.working_title,b.title) FROM franchise_film x JOIN franchise_film b ON b.id=x.follows_id LEFT JOIN project bp ON bp.id=b.project_id WHERE x.project_id=pr.id) AS follows_title,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.partner_id WHERE x.project_id=pr.id) AS partner_name,"
                     "(SELECT COALESCE(tp.working_title,t.title) FROM franchise_teaser z JOIN franchise_film t ON t.id=z.film_id LEFT JOIN project tp ON tp.id=t.project_id WHERE z.project_id=pr.id) AS teases_title,"
-                    "pl.logline,pl.revisions_requested,pl.draft_due,pl.incidents,pl.announced_at,pl.trailer_at,"
+                    "pl.logline,pl.revisions_requested,pl.draft_due,pl.incidents,pl.announced_at,pl.trailer_at,pl.effects_level,"
+                    "(SELECT k.status FROM effects_contract k WHERE k.project_id=pr.id AND k.status<>'cancelled') AS effects_status,"
+                    "EXISTS(SELECT 1 FROM effects_request x WHERE x.project_id=pr.id AND x.status='asked') AS effects_asked,"
+                    "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id AND ro.role_kind IN('cinematographer','composer','editor') AND (pr.stage='development' OR (pr.stage='preproduction' AND ro.role_kind IN('cinematographer','composer','editor')) OR (pr.stage='shooting' AND ro.role_kind IN('composer','editor'))) "
+                    "AND NOT EXISTS(SELECT 1 FROM talent_contract k WHERE k.project_role_id=ro.id AND k.status<>'terminated') AND NOT EXISTS(SELECT 1 FROM talent_offer o WHERE o.project_role_id=ro.id AND o.status='pending')) AS crew_open,"
+                    "(SELECT count(*) FROM effects_bid b JOIN effects_request x ON x.id=b.request_id JOIN career now ON now.id=1 WHERE x.project_id=pr.id AND b.status='open' AND b.valid_until>now.current_minute) AS effects_offers,"
                     "pl.suspended_reason,pl.pending_cost_minor,"
                     "(SELECT count(*) FROM script_revision sr WHERE sr.project_id=pr.id) AS drafts,"
                     "(SELECT sr.estimate_low FROM script_revision sr WHERE sr.project_id=pr.id ORDER BY sr.revision_no DESC LIMIT 1) AS script_low,"
@@ -549,7 +556,7 @@ namespace greenlight::persistence::career
                     "ro.id,ro.project_id,ro.role_kind,ro.billing_order,ro.required,"
                     "k.id AS contract_id,k.person_id,(SELECT p.name FROM person p WHERE p.id=k.person_id) AS person_name,k.fee_minor,k.status AS contract_status,"
                     "o.id AS offer_id,o.person_id AS offer_person_id,(SELECT p.name FROM person p WHERE p.id=o.person_id) AS offer_person_name,"
-                    "o.fee_minor AS offer_fee_minor,o.created_at AS offered_at,ch.character_id,sc.name AS character_name," +
+                    "o.fee_minor AS offer_fee_minor,o.created_at AS offered_at,ch.character_id,sc.name AS character_name,(pr.stage='development' OR (pr.stage='preproduction' AND ro.role_kind IN('cinematographer','composer','editor')) OR (pr.stage='shooting' AND ro.role_kind IN('composer','editor'))) AS can_fill," +
                     last_performer("ch.character_id", "a.person_id", "AND mv.project_id<>ro.project_id") + " AS performer_id," +
                     last_performer("ch.character_id", "p.name", "AND mv.project_id<>ro.project_id") + " AS performer_name";
                 q.from = "project_role ro JOIN project pr ON pr.id=ro.project_id "
@@ -561,6 +568,56 @@ namespace greenlight::persistence::career
                 q.sorts = {{"role", "ro.id"}};
                 q.default_sort = "role";
                 q.tiebreak = "ro.id";
+                return true;
+            }
+            // ---------------------------------------------------------------- T6.10 visual effects
+            if (r.kind == "effects_bids")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "effects_bids requires entity_id (project).");
+                q.select =
+                    "b.id,x.project_id,x.level,x.asked_at,b.made_at,b.house_id,c.name AS house_name,mk.code AS market_code,mk.name AS market_name,c.reputation,b.price_minor,b.first_price_minor,b.currency_code,"
+                    "b.work_days,b.valid_until,b.asked_minor,b.reply,b.status,(b.status='open' AND b.valid_until>now.current_minute) AS stands,"
+                    "(SELECT count(*) FROM effects_contract k WHERE k.house_id=b.house_id AND k.status='delivered') AS films,"
+                    "(SELECT count(*) FROM effects_contract k WHERE k.house_id=b.house_id AND k.status='delivered' AND k.late_days>0) AS late_films";
+                q.from = "effects_bid b JOIN effects_request x ON x.id=b.request_id JOIN project pr ON pr.id=x.project_id JOIN company c ON c.id=b.house_id JOIN market mk ON mk.id=c.home_market_id JOIN career now ON now.id=1";
+                q.where.push_back(own_project);
+                add_int_filter(q, "x.project_id=?", r.entity_id);
+                q.where.push_back("x.id=(SELECT max(y.id) FROM effects_request y WHERE y.project_id=x.project_id)");
+                q.sorts = {{"price", "b.price_minor"}, {"reputation", "c.reputation"}, {"days", "b.work_days"}};
+                q.default_sort = "price";
+                q.tiebreak = "b.id";
+                return true;
+            }
+            if (r.kind == "effects_contracts")
+            {
+                q.select =
+                    "k.id,k.project_id,pr.working_title AS project_title,k.house_id,c.name AS house_name,k.level,k.price_minor,k.currency_code,k.work_days,k.signed_at,k.status,k.started_at,k.due_at,k.late_days,k.ended_at,"
+                    "k.penalty_minor,k.paid_minor";
+                q.from = "effects_contract k JOIN project pr ON pr.id=k.project_id JOIN company c ON c.id=k.house_id";
+                q.where.push_back(own_project);
+                if (r.entity_id > 0) add_int_filter(q, "k.project_id=?", r.entity_id);
+                q.sorts = {{"signed", "k.signed_at"}, {"price", "k.price_minor"}};
+                q.default_sort = "signed";
+                q.default_ascending = false;
+                q.tiebreak = "k.id DESC";
+                return true;
+            }
+            if (r.kind == "effects_films")
+            {
+                // The past work of a company: films anybody can see, and the player's own.
+                if (r.entity_id <= 0) return fail(error_message, "effects_films requires entity_id (company).");
+                q.select =
+                    "mv.id,mv.title,g.name AS genre_name,k.level,co.id AS studio_id,co.name AS studio_name,k.late_days,k.ended_at AS delivered_at,h.released_at,h.audience_score,h.admissions,"
+                    "EXISTS(SELECT 1 FROM award_result ar JOIN award_category ac ON ac.id=ar.category_id AND ac.code='best_effects' JOIN award_nomination an ON an.id=ar.nomination_id WHERE an.movie_id=mv.id) AS awarded";
+                q.from = "effects_contract k JOIN project pr ON pr.id=k.project_id JOIN movie mv ON mv.project_id=pr.id JOIN genre g ON g.code=mv.genre_code JOIN company co ON co.id=pr.lead_company_id "
+                         "LEFT JOIN public_release h ON h.movie_id=mv.id";
+                q.where.push_back("k.status='delivered' AND (h.movie_id IS NOT NULL OR " + own_project + ")");
+                add_int_filter(q, "k.house_id=?", r.entity_id);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"released", "h.released_at"}, {"title", "mv.title COLLATE NOCASE"}, {"score", "h.audience_score"}, {"level", "k.level"}};
+                q.default_sort = "released";
+                q.default_ascending = false;
+                q.tiebreak = "mv.id DESC";
                 return true;
             }
             if (r.kind == "offers")
@@ -2191,7 +2248,12 @@ namespace greenlight::persistence::career
                     "(SELECT count(*) FROM project pr WHERE pr.lead_company_id=co.id AND pr.origin='career' AND pr.stage NOT IN('released','catalogue','cancelled')) AS in_the_works,"
                     "(SELECT min(y.place) FROM studio_year y WHERE y.company_id=co.id) AS best_place,"
                     "(SELECT i.person_id FROM industry_change i WHERE i.company_id=co.id AND i.kind='studio_founded') AS founder_id,"
-                    "(SELECT p.name FROM industry_change i JOIN person p ON p.id=i.person_id WHERE i.company_id=co.id AND i.kind='studio_founded') AS founder_name";
+                    "(SELECT p.name FROM industry_change i JOIN person p ON p.id=i.person_id WHERE i.company_id=co.id AND i.kind='studio_founded') AS founder_name,"
+                    "(SELECT h.teams FROM effects_house h WHERE h.company_id=co.id) AS effects_teams,"
+                    "(SELECT COALESCE(sum(CASE k.level WHEN 1 THEN 1 WHEN 2 THEN 2 ELSE 4 END),0) FROM effects_contract k WHERE k.house_id=co.id AND k.status IN('signed','working')) AS effects_busy,"
+                    "(SELECT count(*) FROM effects_contract k WHERE k.house_id=co.id AND k.status='delivered') AS effects_films,"
+                    "(SELECT count(*) FROM effects_contract k WHERE k.house_id=co.id AND k.status='delivered' AND k.late_days>0) AS effects_late,"
+                    "(SELECT CAST(round(avg(h.audience_score)) AS INTEGER) FROM effects_contract k JOIN movie mv ON mv.project_id=k.project_id JOIN public_release h ON h.movie_id=mv.id WHERE k.house_id=co.id AND k.status='delivered') AS effects_score";
                 q.from = "company co JOIN market mk ON mk.id=co.home_market_id";
                 add_int_filter(q, "co.id=?", r.entity_id);
                 q.sorts = {{"id", "co.id"}};
@@ -2245,7 +2307,7 @@ namespace greenlight::persistence::career
                 q.where.push_back("i.kind NOT IN('studio_growing','studio_shrinking')");
                 if (r.role == "leaving") q.where.push_back("i.kind IN('retiring','retired')");
                 else if (r.role == "arriving") q.where.push_back("i.kind IN('newcomer','new_profession')");
-                else if (r.role == "studios") q.where.push_back("i.kind IN('studio_founded','studio_closed')");
+                else if (r.role == "studios") q.where.push_back("i.kind IN('studio_founded','studio_closed','effects_founded','effects_closed')");
                 else if (!r.role.empty()) add_text_param_filter(q, "i.kind=?", r.role);
                 if (r.market_id > 0) add_int_filter(q, "i.market_id=?", r.market_id);
                 add_text_filter(q, "COALESCE(p.name,'')||' '||COALESCE(co.name,'')", r.text);
@@ -2285,6 +2347,8 @@ namespace greenlight::persistence::career
                     "hr.admissions,hr.audience_score,f.markets AS result_markets,f.total_admissions,f.completed_at," +
                     latest_run + " AS run_id,(SELECT r3.status FROM release_run r3 WHERE r3.id=" + latest_run + ") AS run_status,"
                     "(SELECT r3.release_at FROM release_run r3 WHERE r3.id=" + latest_run + ") AS release_at,"
+                    "(SELECT k.house_id FROM effects_contract k WHERE k.project_id=pr.id AND k.status='delivered') AS effects_id,"
+                    "(SELECT c.name FROM effects_contract k JOIN company c ON c.id=k.house_id WHERE k.project_id=pr.id AND k.status='delivered') AS effects_name,"
                     "(SELECT CAST(avg(v.score) AS INTEGER) FROM press_review v WHERE v.movie_id=mv.id) AS critics,(SELECT count(*) FROM press_review v WHERE v.movie_id=mv.id) AS reviews";
                 q.from =
                     "movie mv JOIN project pr ON pr.id=mv.project_id JOIN company co ON co.id=pr.lead_company_id "
@@ -2309,7 +2373,7 @@ namespace greenlight::persistence::career
                     " ORDER BY pp.at_minute DESC LIMIT 1) AS popularity";
                 q.from = "movie_credit mc JOIN person p ON p.id=mc.person_id JOIN market mk ON mk.id=p.home_market_id";
                 add_int_filter(q, "mc.movie_id=?", r.entity_id);
-                q.sorts = {{"billing", "CASE mc.role_kind WHEN 'director' THEN 0 WHEN 'lead_actor' THEN 1 WHEN 'writer' THEN 2 ELSE 3 END,mc.billing_order"}};
+                q.sorts = {{"billing", "CASE mc.role_kind WHEN 'director' THEN 0 WHEN 'lead_actor' THEN 1 WHEN 'writer' THEN 2 WHEN 'supporting_actor' THEN 3 WHEN 'cinematographer' THEN 4 WHEN 'composer' THEN 5 ELSE 6 END,mc.billing_order"}};
                 q.default_sort = "billing";
                 q.tiebreak = "mc.id";
                 return true;

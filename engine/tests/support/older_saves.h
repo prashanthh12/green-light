@@ -3,6 +3,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 /**
  * Upgrade tests copy a new career into the tables of an older schema. Games
@@ -14,6 +15,8 @@
  * And before T6.9 cinemas were sized by visits: the rule about real screens stays behind.
  * And before T6.7 nobody learned, retired or closed: the yearly and monthly
  * events of the industry stay behind, with what they changed in people and names.
+ * And before T6.10 nobody stood behind the camera and no company made visual
+ * effects: remove_crew takes them out of a closed career before it is copied.
  */
 namespace older_saves
 {
@@ -83,6 +86,93 @@ namespace older_saves
         const auto it = kLeftOut.find(table);
         return it == kLeftOut.end() ? std::string() : " WHERE " + it->second;
     }
+
+    /**
+     * Takes the people behind the camera and the effects companies out of a
+     * closed career, with everything that refers to them. What studios paid
+     * them stays paid.
+     */
+    template <class Connection>
+    bool remove_crew(Connection& c, std::string* why)
+    {
+        const auto text = [&](const std::string& sql) { std::string v; c.query_text(sql.c_str(), v); return v; };
+        const auto number = [&](const std::string& sql) { std::int64_t v = -1; c.query_int64(sql.c_str(), v); return v; };
+        const auto run = [&](const std::string& sql) {
+            if (c.execute(sql.c_str())) return true;
+            *why = "remove crew: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        };
+        if (!run("PRAGMA foreign_keys=OFF;") || !run("BEGIN IMMEDIATE;")) return false;
+        std::vector<std::string> triggers;
+        for (std::string name = text("SELECT name FROM sqlite_master WHERE type='trigger' LIMIT 1;"); !name.empty(); name = text("SELECT name FROM sqlite_master WHERE type='trigger' LIMIT 1;"))
+        {
+            triggers.push_back(text("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='" + name + "';"));
+            if (!run("DROP TRIGGER " + name + ";")) return false;
+        }
+        const char* first[] = {
+            "DELETE FROM commitment WHERE status='open' AND source_key LIKE 'effects:%';",
+            "DELETE FROM person WHERE id IN(SELECT person_id FROM person_profession WHERE is_primary=1 AND profession IN('cinematographer','composer','editor'));",
+            "DELETE FROM person_profession WHERE profession IN('cinematographer','composer','editor');",
+            "DELETE FROM company WHERE id IN(SELECT company_id FROM effects_house);",
+            "DELETE FROM project_role WHERE role_kind IN('cinematographer','composer','editor');",
+            "DELETE FROM movie_credit WHERE role_kind IN('cinematographer','composer','editor');",
+            "DELETE FROM award_category WHERE code IN('best_cinematography','best_music','best_editing','best_effects');",
+            "DELETE FROM quality_component WHERE component IN('cinematography','music','editing','effects');",
+            "DELETE FROM industry_base WHERE kind IN('cinematographer','composer','editor');",
+            "DELETE FROM industry_change WHERE kind LIKE 'effects%';",
+            "DELETE FROM inbox_item WHERE kind LIKE 'effects%';",
+            "DELETE FROM scheduled_event WHERE kind LIKE 'effects.%';",
+            "UPDATE quality_assessment SET rule_version_id=11 WHERE rule_version_id=31;",
+            "DELETE FROM rule_version WHERE id=31;",
+        };
+        for (const char* sql : first)
+        {
+            if (!run(sql)) return false;
+        }
+        // Then whatever pointed at something that is gone, until nothing does.
+        const std::string links = "FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f WHERE m.type='table'";
+        const std::int64_t count = number("SELECT count(*) " + links + ";");
+        for (int round = 0; round < 12 && number("SELECT count(*) FROM pragma_foreign_key_check;") != 0; ++round)
+        {
+            for (std::int64_t i = 0; i < count; ++i)
+            {
+                const std::string sql = text("SELECT 'DELETE FROM '||m.name||' WHERE '||f.\"from\"||' IS NOT NULL AND '||f.\"from\"||' NOT IN(SELECT '||COALESCE(f.\"to\",'id')||' FROM '||f.\"table\"||');' " + links +
+                                             " ORDER BY m.name,f.id,f.seq LIMIT 1 OFFSET " + std::to_string(i) + ";");
+                if (!run(sql)) return false;
+            }
+        }
+        // Numbers of contracts are used again, so what was set aside for the lost ones may not stay behind.
+        if (!run("DELETE FROM commitment WHERE source_key LIKE 'contract:%' AND CAST(substr(source_key,10) AS INTEGER) NOT IN(SELECT id FROM talent_contract);") ||
+            !run("UPDATE journal_entry SET source_key='gone:'||source_key WHERE source_key LIKE 'fee:%' AND CAST(substr(source_key,5) AS INTEGER) NOT IN(SELECT id FROM talent_contract);")) return false;
+        for (const std::string& sql : triggers)
+        {
+            if (!run(sql)) return false;
+        }
+        if (number("SELECT count(*) FROM pragma_foreign_key_check;") != 0)
+        {
+            *why = "remove crew: something still points at it";
+            return false;
+        }
+        return run("COMMIT;") && run("PRAGMA foreign_keys=ON;");
+    }
+
+    /** The same for the file of a closed career. */
+    template <class Connection>
+    bool remove_crew_from(const std::string& path, std::string* why)
+    {
+        Connection c;
+        if (!c.open(path))
+        {
+            *why = "remove crew: cannot open " + path;
+            return false;
+        }
+        return remove_crew(c, why);
+    }
+
+    /** What an upgrade adds in T6.10: people behind the camera, effects companies and the money these open with. A comparison of before and after leaves them out. */
+    inline constexpr const char* kPeople = "(SELECT * FROM person WHERE id NOT IN(SELECT person_id FROM person_profession WHERE is_primary=1 AND profession IN('cinematographer','composer','editor')))";
+    inline constexpr const char* kCompanies = "(SELECT * FROM company WHERE id NOT IN(SELECT company_id FROM company_role WHERE role='effects'))";
+    inline constexpr const char* kLines = "(SELECT * FROM journal_line WHERE entry_id NOT IN(SELECT id FROM journal_entry WHERE source_key IN(SELECT 'opening:'||company_id FROM company_role WHERE role='effects')))";
 
     /** Must be 0 before copying: money that a return already moved cannot be left out. */
     inline constexpr const char* kOpenedReturns = "SELECT count(*) FROM src.release_run WHERE kind='re_release' AND status NOT IN('planned','cancelled');";

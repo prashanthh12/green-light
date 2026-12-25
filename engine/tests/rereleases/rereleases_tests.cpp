@@ -746,7 +746,7 @@ namespace
 
     bool rr001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
         const fs::path root = fresh_dir("rr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -804,6 +804,7 @@ namespace
         CHECK(pc::migrate_career_database(c, t63, std::string(), nullptr, &e), "migrate to 11: " + e);
         std::string path = plat::utf8_from_path(from);
         for (std::size_t i = path.find('\''); i != std::string::npos; i = path.find('\'', i + 2)) path.insert(i, "'");
+        REQUIRE(older_saves::remove_crew_from<SqliteConnection>(path, &why));
         CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("ATTACH '" + path + "' AS src;").c_str()), "attach: " + c.last_error());
         CHECK(scalar(c, older_saves::kOpenedReturns) == 0, "no return has opened its bookings yet");
         CHECK(c.execute("BEGIN;"), "begin");
@@ -841,7 +842,7 @@ namespace
         const std::string digest =
             "SELECT (SELECT group_concat(id||status||kind||producer_receipts_minor||COALESCE(verdict,''),'|') FROM (SELECT * FROM release_run ORDER BY id))||'/'||(SELECT count(*)||':'||sum(admissions_total)||':'||sum(gross_total_minor) "
             "FROM release_market)||'/'||(SELECT group_concat(id||format||method||COALESCE(presentation,''),'|') FROM (SELECT * FROM movie_version ORDER BY id))||'/'||(SELECT count(*)||':'||sum(awareness)||':'||sum(anticipation) FROM audience_snapshot)||'/'||"
-            "(SELECT count(*)||':'||sum(debit_minor) FROM journal_line);";
+            "(SELECT count(*)||':'||sum(debit_minor) FROM " + std::string(older_saves::kLines) + ");";
         std::string before, first;
         {
             SqliteConnection c;
@@ -855,7 +856,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
         CHECK(text_scalar(c, digest) == before && run_digest(c, s->run) == first && !first.empty(), "every run, version, snapshot and entry is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM release_run WHERE kind<>'original' OR marathon_id IS NOT NULL;") == 0 && scalar(c, "SELECT count(*) FROM release_market WHERE interest_bp<>10000;") == 0, "all of them first runs");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='legacy.monthly' AND state='pending';") == 1, "old films are looked at from now on");

@@ -146,7 +146,10 @@ namespace greenlight::application::career
         PlanShowcase = 43,  // T6.6 news, rumours and showcases (media.h)
         CancelShowcase = 44,
         DenyRumour = 45,
-        AskExtraShows = 46 // T6.8 CineBook (cinebook.h)
+        AskExtraShows = 46, // T6.8 CineBook (cinebook.h)
+        AskEffects = 47,    // T6.10 crew and visual effects (crew.h)
+        AcceptEffects = 48,
+        BargainEffects = 49
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -209,6 +212,9 @@ namespace greenlight::application::career
         std::vector<std::pair<std::string, std::int64_t>> items; // (kind, project or planned film)
         std::int64_t showcase_id = 0;
         std::int64_t rumour_id = 0;
+        // T6.10 visual effects (project_id, and a lower price in amount_minor)
+        std::int64_t level = 0; // 0 none .. 3 huge
+        std::int64_t bid_id = 0;
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */
@@ -342,6 +348,10 @@ namespace greenlight::application::career
             std::int64_t contingency = 0;
             std::optional<std::int64_t> announced_at;
             std::optional<std::int64_t> trailer_at;
+            // The real dates of a film in production, filled by load_production_dates (crew.h); 0 while it is only planned.
+            std::int64_t shoot_from = 0;
+            std::int64_t shoot_until = 0;
+            std::int64_t post_until = 0;
         };
 
         bool load_company(persistence::sqlite::SqliteConnection& conn, std::int64_t id, CompanyInfo& out, std::string* error_message);

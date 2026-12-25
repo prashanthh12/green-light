@@ -775,7 +775,7 @@ namespace
 
     bool ot001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
         const fs::path root = fresh_dir("ot001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(platform_id||':'||market_id||':'||share_bp) FROM platform_market)||(SELECT group_concat(subscribers) FROM platform_subscribers)"
@@ -844,6 +844,7 @@ namespace
         CHECK(pc::migrate_career_database(c, t61, std::string(), nullptr, &e), "migrate to 8: " + e);
         std::string path = plat::utf8_from_path(from);
         for (std::size_t i = path.find('\''); i != std::string::npos; i = path.find('\'', i + 2)) path.insert(i, "'");
+        REQUIRE(older_saves::remove_crew_from<SqliteConnection>(path, &why));
         CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("ATTACH '" + path + "' AS src;").c_str()), "attach: " + c.last_error());
         CHECK(scalar(c, older_saves::kOpenedReturns) == 0, "no return has opened its bookings yet");
         CHECK(c.execute("BEGIN;"), "begin");
@@ -931,7 +932,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.1 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM platform_profile;") > 0 && scalar(c, "SELECT count(*) FROM platform_subscribers;") > 0, "platforms arrive with subscribers");
         REQUIRE(check_all(c, why));
@@ -1587,7 +1588,11 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM company co JOIN platform_profile f ON f.company_id=co.id WHERE co.status<>'active';") == 0, "no platform ruins itself");
         CHECK(scalar(c, "SELECT count(*) FROM license_negotiation k WHERE k.producer_id=" + kPlayer + ";") == 0 && inbox_count(c, "license.offer") == 0, "a studio without films hears nothing");
         const std::string budget = "FROM rights_grant g JOIN movie m ON m.id=g.movie_id JOIN project p ON p.id=m.project_id AND p.origin='career' JOIN project_plan pp ON pp.project_id=p.id";
-        const std::int64_t share = scalar(c, "SELECT sum(g.fee_minor*1.0/pp.production_budget_minor)*100/count(*) " + budget + ";");
+        // The middle one: a handful of tiny films that became hits earn many times their budget and carry any average.
+        const std::int64_t licences = scalar(c, "SELECT count(*) " + budget + ";"), average = scalar(c, "SELECT sum(g.fee_minor*1.0/pp.production_budget_minor)*100/count(*) " + budget + ";");
+        CHECK(licences > 0, "licences of new films");
+        const std::int64_t share = scalar(c, "SELECT g.fee_minor*100/pp.production_budget_minor " + budget + " ORDER BY g.fee_minor*1.0/pp.production_budget_minor,g.id LIMIT 1 OFFSET " + n(licences / 2) + ";");
+        std::printf("       %lld licences of new films: %lld%% of the budget in the middle, %lld%% on average\n", (long long)licences, (long long)share, (long long)average);
         CHECK(share >= 5 && share <= 90, "a licence is worth a plausible part of a film's budget: " + n(share) + "%");
         // Against all a film cost, its people included. Single small films may do well; making films for the premiere fee alone must not pay.
         const std::string cost = "(pp.production_budget_minor+COALESCE((SELECT sum(k.fee_minor) FROM talent_contract k WHERE k.project_id=p.id),0))";

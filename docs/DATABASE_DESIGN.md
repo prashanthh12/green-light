@@ -347,6 +347,15 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 - `is_player`, `visits` and `screens` in the read model `markets` are worked out from the tables above; nothing new is stored.
 - The career connection has settings of its own (`SqliteDatabaseConfig::career()`, ADR 0007): 48 MB of page cache, a checkpoint every 8,000 pages, and one query plan for each statement whatever its values. WAL and `synchronous=FULL` stay.
 
+**Implemented (T6.10, migration `018_crew_and_vfx.sql`, provisional rules `t6-crew-1`, ADR 0024):**
+- `project_role`, `movie_credit`, `person_profession`, `industry_base` and `industry_change` allow `cinematographer`, `composer` and `editor`; `award_category` allows `best_cinematography`, `best_music`, `best_editing` and `best_effects`; `company_role` allows `effects`. These tables were rebuilt to widen their checks; every row keeps its id.
+- `effects_house`: teams, hidden skill and hidden reliability of a company for visual effects. No read model of the player shows the last two.
+- `project_plan.effects_level`: how much of a film is effects, 0 to 3.
+- `effects_request`: a studio asks for prices. One open request for each film.
+- `effects_bid`: what one company named, the lower price it was asked for (once) and its answer.
+- `effects_contract`: price, days, first day, due day, days late, what was paid and what came back. A film has at most one that is not cancelled. A finished contract never changes and cannot be deleted.
+- `commitment` keys `effects:<contract>` hold the part of the price that is not paid yet.
+
 **Implemented (T6.4, migration `007_awards.sql`, provisional rules `t6-awards-1`, ADR 0010 and its addendum):**
 - `award_body`: scope `national` (one per market), `international` (exactly one, no market) or `festival` (three, hosted by the largest markets).
 - `award_event`: one edition per body and year. It holds:

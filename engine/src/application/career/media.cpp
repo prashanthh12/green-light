@@ -1,4 +1,5 @@
 #include "media.h"
+#include "crew.h"
 
 #include "film_facts.h"
 #include "long_term.h"
@@ -384,7 +385,7 @@ namespace greenlight::application::career
             {
                 const std::string sql = std::string("SELECT k.id,p.id,p.lead_company_id,co.home_market_id,co.name,p.working_title,k.person_id,pe.name,ro.role_kind FROM talent_contract k JOIN project p ON p.id=k.project_id "
                                                     "JOIN project_plan pl ON pl.project_id=p.id JOIN project_role ro ON ro.id=k.project_role_id JOIN person pe ON pe.id=k.person_id JOIN company co ON co.id=p.lead_company_id "
-                                                    "WHERE k.signed_at BETWEEN ? AND ? AND k.status<>'terminated' AND ro.role_kind IN('director','lead_actor') AND ") + kPublicSince + "<=k.signed_at ORDER BY k.id;";
+                                                    "WHERE k.signed_at BETWEEN ? AND ? AND k.status<>'terminated' AND ro.role_kind IN('director','lead_actor','composer') AND ") + kPublicSince + "<=k.signed_at ORDER BY k.id;";
                 Sql q(d.conn, sql.c_str());
                 q.i(d.from).i(d.now);
                 while (q.next())
@@ -410,8 +411,9 @@ namespace greenlight::application::career
                 if (pop < kRumourMinPopularity && x.r.company != d.player) continue;
                 Story s = film_story(x.r, "casting", "official", "casting.signed", "talent_contract", 25 + pop / 200);
                 s.person = x.person;
-                s.headline = x.name + (x.role == "director" ? " will direct " : " joins ") + quoted(x.r.title);
-                s.body = x.r.studio + " has signed " + x.name + (x.role == "director" ? " to direct " : " for a leading part in ") + quoted(x.r.title) + ".";
+                const bool music = x.role == "composer";
+                s.headline = x.name + (x.role == "director" ? " will direct " : (music ? " will write the music for " : " joins ")) + quoted(x.r.title);
+                s.body = x.r.studio + " has signed " + x.name + (x.role == "director" ? " to direct " : (music ? " as music director of " : " for a leading part in ")) + quoted(x.r.title) + ".";
                 if (!d.publish(s, e)) return false;
             }
             return true;
@@ -1120,7 +1122,7 @@ namespace greenlight::application::career
         /** Where somebody new comes from, as the press puts it. */
         const char* origin_text(const std::string& origin)
         {
-            constexpr std::array<std::pair<const char*, const char*>, 9> kOrigins = {{{"acting_school", "acting school"},
+            constexpr std::array<std::pair<const char*, const char*>, 14> kOrigins = {{{"acting_school", "acting school"},
                                                                                       {"theatre", "the stage"},
                                                                                       {"short_films", "short films"},
                                                                                       {"television", "television"},
@@ -1128,12 +1130,23 @@ namespace greenlight::application::career
                                                                                       {"modelling", "modelling"},
                                                                                       {"film_school", "film school"},
                                                                                       {"commercials", "commercials"},
-                                                                                      {"novels", "novels"}}};
+                                                                                      {"novels", "novels"},
+                                                                                      {"camera_crew", "work on camera crews"},
+                                                                                      {"photography", "photography"},
+                                                                                      {"music_school", "music school"},
+                                                                                      {"bands", "bands"},
+                                                                                      {"cutting_room", "work as an assistant editor"}}};
             for (const auto& [code, text] : kOrigins)
             {
                 if (origin == code) return text;
             }
             return "journalism";
+        }
+
+        std::string with_article(const std::string& profession)
+        {
+            const std::string words = role_words(profession);
+            return (words.front() == 'a' || words.front() == 'e' ? "an " : "a ") + words;
         }
 
         /** T6.7: who stops and who begins, which studios open and close, and where more or fewer people go to the cinema. */
@@ -1196,7 +1209,7 @@ namespace greenlight::application::career
                     s.key = "industry.retiring";
                     s.weight = 40 + x.fame / 400;
                     s.headline = x.name + " will stop after this year";
-                    s.body = "The " + x.craft + " from " + x.where + ", " + num(x.age) + " years old, takes on new work until " + date_text(x.value) + ". What is signed by then will be finished." + best;
+                    s.body = std::string("The ") + role_words(x.craft) + " from " + x.where + ", " + num(x.age) + " years old, takes on new work until " + date_text(x.value) + ". What is signed by then will be finished." + best;
                     if (x.ours) d.write(d.player, "industry.people", s.headline, s.body, "{\"person_id\":" + num(x.person) + "}");
                 }
                 else if (x.kind == "retired")
@@ -1205,7 +1218,7 @@ namespace greenlight::application::career
                     s.key = "industry.retired";
                     s.weight = 25 + x.fame / 250;
                     s.headline = x.name + " has retired";
-                    s.body = "The " + x.craft + " from " + x.where + " leaves film at the age of " + num(x.age) + " after " + films(x.value) + "." + best;
+                    s.body = std::string("The ") + role_words(x.craft) + " from " + x.where + " leaves film at the age of " + num(x.age) + " after " + films(x.value) + "." + best;
                     if (x.ours) d.write(d.player, "industry.people", s.headline, s.body, "{\"person_id\":" + num(x.person) + "}");
                 }
                 else if (x.kind == "newcomer")
@@ -1215,21 +1228,35 @@ namespace greenlight::application::career
                     s.reliability = "reported";
                     s.weight = 15 + x.fame / 250;
                     s.headline = x.name + " wants to work in film";
-                    s.body = "People in " + x.where + " may know the name from " + origin_text(x.detail) + ". The " + num(x.age) + "-year-old is looking for a first film as " + (x.craft == "actor" ? "an actor" : "a " + x.craft) + ".";
+                    s.body = "People in " + x.where + " may know the name from " + origin_text(x.detail) + ". The " + num(x.age) + "-year-old is looking for a first film as " + with_article(x.craft) + ".";
                 }
                 else if (x.kind == "new_profession")
                 {
                     s.key = "industry.new_profession";
                     s.weight = 20 + x.fame / 250;
                     s.headline = x.name + " wants to direct";
-                    s.body = "After " + films(x.value) + " as " + (x.craft == "actor" ? "an actor" : "a " + x.craft) + ", the " + num(x.age) + "-year-old from " + x.where + " is looking for a film to direct." + best;
+                    s.body = "After " + films(x.value) + " as " + with_article(x.craft) + ", the " + num(x.age) + "-year-old from " + x.where + " is looking for a film to direct." + best;
                 }
                 else if (x.kind == "studio_founded")
                 {
                     s.key = "industry.studio_founded";
                     s.weight = 40;
                     s.headline = x.person != 0 ? x.name + " founds " + x.studio : x.studio + " opens in " + x.where;
-                    s.body = x.person != 0 ? "The " + x.craft + " has started a film studio in " + x.where + ". " + x.studio + " is looking for its first project." : "A new film studio has started work in " + x.where + " and is looking for its first project.";
+                    s.body = x.person != 0 ? std::string("The ") + role_words(x.craft) + " has started a film studio in " + x.where + ". " + x.studio + " is looking for its first project." : "A new film studio has started work in " + x.where + " and is looking for its first project.";
+                }
+                else if (x.kind == "effects_founded")
+                {
+                    s.key = "industry.effects_founded";
+                    s.weight = 25;
+                    s.headline = x.studio + " opens in " + x.where;
+                    s.body = "The new company makes visual effects and is looking for its first film.";
+                }
+                else if (x.kind == "effects_closed")
+                {
+                    s.key = "industry.effects_closed";
+                    s.weight = 25;
+                    s.headline = x.studio + " closes";
+                    s.body = "The effects company from " + x.where + " has had no work for years" + (x.value > 0 ? ". It worked on " + films(x.value) + "." : ".");
                 }
                 else
                 {
@@ -1370,6 +1397,10 @@ namespace greenlight::application::career
             if (focus == "screenplay") return good ? "The story holds until the last minute." : "The story never finds its feet.";
             if (focus == "direction") return good ? "The director is in full control." : "The director loses the thread.";
             if (focus == "acting") return good ? "The cast is a joy to watch." : "The cast never convinces.";
+            if (focus == "cinematography") return good ? "Every picture could hang on a wall." : "The camera shows little worth seeing.";
+            if (focus == "music") return good ? "The music stays with you for days." : "The music does nothing for the film.";
+            if (focus == "editing") return good ? "Not a minute is wasted." : "It is far too long for what it tells.";
+            if (focus == "effects") return good ? "The effects are a sight to see." : "The effects fool nobody.";
             return good ? "It looks and sounds wonderful." : "It looks unfinished.";
         }
 
@@ -1426,9 +1457,28 @@ namespace greenlight::application::career
                 for (Outlet& o : outlets)
                 {
                     const auto part = parts.find(o.focus);
-                    const std::int64_t focus = part == parts.end() ? overall : part->second;
+                    std::int64_t focus = part == parts.end() ? overall : part->second;
+                    std::string talks_about = o.focus;
+                    if (o.focus == "technical" && parts.count("cinematography") != 0U)
+                    {
+                        // Who writes about how a film looks and sounds writes about what stands out most.
+                        std::int64_t total = 0, count = 0, most = -1;
+                        for (const char* craft : {"technical", "cinematography", "music", "editing", "effects"})
+                        {
+                            const auto at = parts.find(craft);
+                            if (at == parts.end()) continue;
+                            total += at->second;
+                            ++count;
+                            const std::int64_t apart = at->second > kNeutral ? at->second - kNeutral : kNeutral - at->second;
+                            if (apart <= most) continue;
+                            most = apart;
+                            talks_about = craft;
+                        }
+                        focus = total / count;
+                    }
+                    const std::int64_t judged = talks_about == o.focus ? focus : parts[talks_about];
                     o.score = review_score(overall, focus, o.strictness, uniform_i64(d.ctx.rng(), -kReviewNoise, kReviewNoise));
-                    o.line = std::string(verdict_words(o.score, o.id + x.r.movie)) + " " + praise(o.focus, focus >= kNeutral);
+                    o.line = std::string(verdict_words(o.score, o.id + x.r.movie)) + " " + praise(talks_about, judged >= kNeutral);
                     sum += o.score;
                     if (best == nullptr || o.score > best->score) best = &o;
                     if (worst == nullptr || o.score < worst->score) worst = &o;

@@ -42,10 +42,14 @@ namespace greenlight::application::career
     {
         Actor = 0,
         Director = 1,
-        Writer = 2
+        Writer = 2,
+        Cinematographer = 3, // T6.10
+        Composer = 4,
+        Editor = 5
     };
-    inline constexpr Craft kAllCrafts[] = {Craft::Actor, Craft::Director, Craft::Writer};
+    inline constexpr Craft kAllCrafts[] = {Craft::Actor, Craft::Director, Craft::Writer, Craft::Cinematographer, Craft::Composer, Craft::Editor};
     const char* craft_name(Craft craft) noexcept;
+    Craft craft_of(const std::string& profession) noexcept;
 
     // ------------------------------------------------------------ people
     inline constexpr std::int64_t kLearnBp = 300, kLearnPerFilmBp = 500, kLearnFilmsMost = 2; // of what is left to learn, a year
@@ -58,7 +62,10 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kNewDirectorAge = 32, kNewDirectorFilms = 6, kNewDirectorBp = 100;
 
     /** The age from which a craft slowly fades and people start to think of stopping. */
-    inline constexpr std::int64_t best_until(Craft c) noexcept { return c == Craft::Actor ? 60 : (c == Craft::Director ? 66 : 68); }
+    inline constexpr std::int64_t best_until(Craft c) noexcept
+    {
+        return c == Craft::Actor ? 60 : (c == Craft::Cinematographer ? 64 : (c == Craft::Director || c == Craft::Editor ? 66 : 68));
+    }
 
     /** Craft after a year: closer to the potential, faster for the young and for those who work; past the best age it fades. */
     std::int64_t craft_after_year(Craft craft, std::int64_t value, std::int64_t potential, std::int64_t age, std::int64_t films) noexcept;

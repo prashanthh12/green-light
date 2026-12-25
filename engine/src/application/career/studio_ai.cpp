@@ -1,3 +1,4 @@
+#include "crew.h"
 #include "studio_operations.h"
 
 #include "exchange_rates.h"
@@ -308,6 +309,7 @@ namespace greenlight::application::career
             std::vector<std::int64_t> actors;
             std::vector<std::int64_t> directors;
             std::vector<std::int64_t> writers;
+            std::map<std::string, std::vector<std::int64_t>> crew;     // by profession (T6.10)
             std::unordered_map<std::int64_t, std::int64_t> popularity; // key person * 4096 + market
             std::unordered_map<std::int64_t, std::int64_t> track;      // person -> public track record
             std::unordered_map<std::int64_t, std::int64_t> home;       // person -> market they live in
@@ -318,6 +320,8 @@ namespace greenlight::application::career
 
             const std::vector<std::int64_t>& of(const std::string& profession) const
             {
+                const auto it = crew.find(profession);
+                if (it != crew.end()) return it->second;
                 return profession == "director" ? directors : profession == "writer" ? writers : actors;
             }
             std::int64_t pop(std::int64_t person, std::int64_t market) const
@@ -353,6 +357,7 @@ namespace greenlight::application::career
         bool load_talent_market(SqliteConnection& conn, std::int64_t now, TalentMarket& m, std::string* e)
         {
             bool by_country = false;
+            for (const char* profession : kCrewRoles) m.crew[profession];
             if (!load_market_money(conn, m.money, e) || !money_scale(conn, m.scale, e) || !real_countries(conn, by_country, e)) return false;
             {
                 Sql q(conn,
@@ -377,6 +382,7 @@ namespace greenlight::application::career
                     if (prof == "actor") m.actors.push_back(q.col_i(0));
                     else if (prof == "director") m.directors.push_back(q.col_i(0));
                     else if (prof == "writer") m.writers.push_back(q.col_i(0));
+                    else if (const auto at = m.crew.find(prof); at != m.crew.end()) at->second.push_back(q.col_i(0));
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
@@ -411,7 +417,7 @@ namespace greenlight::application::career
             std::int64_t start = 0, end = 0;
             role_window(p, role_kind, plan_anchor(p, ctx.now()), ctx.now(), start, end);
             const bool exclusive = role_is_exclusive(role_kind);
-            const bool acting = role_kind == "lead_actor" || role_kind == "supporting_actor";
+            const bool acting = role_kind == "lead_actor" || role_kind == "supporting_actor", crew = is_crew_role(role_kind);
 
             // Audiences want to see the face they know in a part, so a studio asks that person first, even for more money.
             std::int64_t returning = 0;
@@ -429,7 +435,7 @@ namespace greenlight::application::career
             for (std::int64_t person : market.of(role_profession(role_kind)))
             {
                 const std::int64_t pop = market.pop(person, c.home_market_id);
-                const std::int64_t track = acting || role_kind == "director" ? market.record(person) : 0;
+                const std::int64_t track = acting || crew || role_kind == "director" ? market.record(person) : 0;
                 const std::int64_t fee = market.asks(role_kind, person, acting ? track : 0, c.home_market_id, price);
                 if (fee > (person == returning ? fee_cap / 2 * 3 : fee_cap) || fee < kMinFeeMinor) continue;
                 // Quality-focused studios weigh track record; others chase popularity. Cost always weighs in.
@@ -451,6 +457,9 @@ namespace greenlight::application::career
                 std::int64_t busy = 0;
                 if (!q.one(busy, e)) return false;
                 if (busy != 0) continue;
+                bool full = false;
+                if (role_kind == "composer" && !composer_is_full(conn, k.id, full, e)) return false;
+                if (full) continue;
                 top.push_back(k);
                 if (top.size() == 3U) break;
             }
@@ -529,18 +538,48 @@ namespace greenlight::application::career
                 if (!pc::available_cash(conn, c.id, c.currency, available, e)) return false;
                 const std::int64_t share = role.kind == "director" || role.kind == "lead_actor" ? 4 : 8;
                 std::int64_t cap = std::max<std::int64_t>(0, available) / 10000 * prof.risk / share;
-                if (realistic(market.scale)) cap = std::min(cap, p.production_budget / 100 * (share == 4 ? kNpcStarPayPct : kNpcOtherPayPct));
+                if (realistic(market.scale)) cap = std::min(cap, p.production_budget / 100 * (share == 4 ? kNpcStarPayPct : (is_crew_role(role.kind) ? kNpcCrewPayPct : kNpcOtherPayPct)));
                 if (!cast_role(ctx, market, c, prof, p, role.id, role.kind, cap, price, e)) return false;
             }
             if (!required_open && estimate.has_value() && !rewriting)
             {
                 if (apply_studio_action(ctx, c.id, StudioAction::Greenlight, args).ok &&
-                    !npc_order_capture(ctx, c.id, p.id, prof.risk, e))
+                    (!npc_order_capture(ctx, c.id, p.id, prof.risk, e) || !npc_ask_effects(ctx, c.id, p, e)))
                 {
                     return false;
                 }
             }
             return true;
+        }
+
+        /** T6.10: a film in production still looks for people behind the camera and for a company that makes its effects. */
+        bool complete_team(StudioContext& ctx, const TalentMarket& market, const CompanyInfo& c, const Profile& prof, ProjectInfo& p, std::int64_t price, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            if (!load_production_dates(conn, p, e)) return false;
+            std::vector<std::pair<std::int64_t, std::string>> open;
+            {
+                Sql q(conn,
+                    "SELECT r.id,r.role_kind FROM project_role r WHERE r.project_id=? AND r.role_kind IN('cinematographer','composer','editor') "
+                    "AND NOT EXISTS(SELECT 1 FROM talent_contract k WHERE k.project_role_id=r.id AND k.status<>'terminated') "
+                    "AND NOT EXISTS(SELECT 1 FROM talent_offer o WHERE o.project_role_id=r.id AND o.status='pending') ORDER BY r.id;");
+                q.i(p.id);
+                while (q.next()) open.emplace_back(q.col_i(0), q.col_t(1));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            for (const auto& [role, kind] : open)
+            {
+                if (!role_can_be_filled(p.stage, kind)) continue;
+                std::int64_t available = 0;
+                if (!pc::available_cash(conn, c.id, c.currency, available, e)) return false;
+                std::int64_t cap = std::max<std::int64_t>(0, available) / 10000 * prof.risk / 8;
+                if (realistic(market.scale)) cap = std::min(cap, p.production_budget / 100 * kNpcCrewPayPct);
+                if (!cast_role(ctx, market, c, prof, p, role, kind, cap, price, e)) return false;
+            }
+            std::int64_t signed_effects = 0;
+            Sql q(conn, "SELECT EXISTS(SELECT 1 FROM effects_contract WHERE project_id=?1 AND status<>'cancelled') OR EXISTS(SELECT 1 FROM effects_request WHERE project_id=?1 AND status='asked');");
+            q.i(p.id);
+            return q.one(signed_effects, e) && (signed_effects != 0 || npc_ask_effects(ctx, c.id, p, e));
         }
 
         /** Whether a studio with this much to spend makes films of this size. A home audience has to be able to carry them. */
@@ -707,7 +746,8 @@ namespace greenlight::application::career
         {
             Sql q(conn,
                 "SELECT id FROM project WHERE lead_company_id=? AND origin='career' "
-                "AND stage IN('development','suspended','release_ready') ORDER BY id;");
+                "AND (stage IN('development','suspended','release_ready') OR (stage IN('preproduction','shooting') "
+                "AND EXISTS(SELECT 1 FROM project_role r WHERE r.project_id=project.id AND r.role_kind='editor'))) ORDER BY id;");
             q.i(company_id);
             while (q.next()) projects.push_back(q.col_i(0));
             if (!q.ok()) return q.fail_into(e);
@@ -722,6 +762,10 @@ namespace greenlight::application::career
             if (p.stage == "development")
             {
                 if (!develop_project(ctx, market, c, *prof, p, price, e)) return false;
+            }
+            else if (p.stage == "preproduction" || p.stage == "shooting")
+            {
+                if (!complete_team(ctx, market, c, *prof, p, price, e)) return false;
             }
             else if (p.stage == "suspended")
             {

@@ -7,6 +7,7 @@ extends Node
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
+# --career-part=countries or crew runs only that part, which starts a career of its own.
 # Exit code = number of failed checks.
 
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
@@ -26,6 +27,7 @@ var _failed: int = 0
 var _result: Dictionary = {}
 var _done: bool = false
 var _shots_dir: String = ""
+var _part: String = ""
 # A world in which a rival owns a series from the start and the first film sells out in advance.
 const USUAL_SEED := 2036
 var _seed: int = USUAL_SEED
@@ -40,6 +42,8 @@ func run(p_app) -> void:
 			DirAccess.make_dir_recursive_absolute(_shots_dir)
 		elif a.begins_with("--career-seed="):
 			_seed = int(a.split("=", true, 1)[1])
+		elif a.begins_with("--career-part="):
+			_part = a.split("=", true, 1)[1]
 	var started := Time.get_ticks_msec()
 	await _run_all()
 	print("\n%d/%d career smoke checks passed (%d ms)" % [_passed, _passed + _failed, Time.get_ticks_msec() - started])
@@ -115,6 +119,13 @@ func _run_all() -> void:
 		ClassDB.class_exists("GreenlightCareer") and client.available and client.use_careers_dir(SMOKE_DIR))
 	if not client.available:
 		return
+	if _part != "":
+		if _part == "crew":
+			await _run_crew()
+		else:
+			await _run_countries()
+		_remove_tree(smoke_abs)
+		return
 
 	var native = client.native
 	var choices: Array = native.get_home_market_choices(2026)
@@ -185,7 +196,9 @@ func _run_all() -> void:
 				hidden_leak = String(k)
 	_check("GD-T2-006", "paginated read models, no hidden attributes",
 		int(markets.get("total", 0)) == 5 and int(movies.get("total", 0)) == 40 and (movies.get("rows", []) as Array).size() == 10
-		and int(people.get("total", 0)) == 52 and hidden_leak == ""
+		and int(people.get("total", 0)) == 52 + int(client.query({"kind": "people", "role": "cinematographer", "limit": 1}).get("total", 0))
+			+ int(client.query({"kind": "people", "role": "composer", "limit": 1}).get("total", 0)) + int(client.query({"kind": "people", "role": "editor", "limit": 1}).get("total", 0))
+		and hidden_leak == ""
 		and int(history.get("total", 0)) == 2 and String(history_rows[0].get("snapshot_at_date", "")) != "",
 		"leak=%s history=%s" % [hidden_leak, history.get("error", "")])
 
@@ -273,6 +286,7 @@ func _run_all() -> void:
 	await _run_franchises(uuid)
 	UiSettings.forget_career(uuid)
 	await _run_countries()
+	await _run_crew()
 
 	_remove_tree(smoke_abs)
 	_remove_tree(ProjectSettings.globalize_path(EXPORT_PATH.get_base_dir()))
@@ -297,7 +311,7 @@ func _run_t3(uuid: String) -> void:
 	var rows: Array = mine.get("rows", [])
 	_check("GD-T3-002", "player project created through a studio command",
 		bool(r.get("ok", false)) and project > 0 and rows.size() == 1 and String(rows[0].get("stage", "")) == "development"
-		and int(rows[0].get("roles_total", 0)) == 6, str(r))
+		and int(rows[0].get("roles_total", 0)) == 9, str(r))
 
 	var early := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
 	_check("GD-T3-003", "rules enforced: no greenlight without team and script",
@@ -1162,17 +1176,21 @@ func _run_t5(uuid: String) -> void:
 		idle and bool(r.get("ok", false)) and second > 0 and cast_step, "idle=%s second=%d cast_step=%s" % [idle, second, cast_step])
 
 	# The player's film can be the first of its world: then the others need a few weeks more.
+	# A first run moves its studio's reputation; a return to cinemas does not.
 	var rivals := 0
+	var silent_runs: PackedStringArray = []
 	for _i in 12:
 		for row in client.query({"kind": "releases", "role": "completed", "limit": 200}).get("rows", []):
-			if int(row.get("is_mine", 0)) == 0:
+			if int(row.get("is_mine", 0)) == 0 and String(row.get("run_kind", "original")) == "original":
 				rivals += 1
+				var moves: Array = client.query({"kind": "reputation_history", "entity_id": int(row.get("producer_id", 0)), "limit": 200}).get("rows", [])
+				if not moves.any(func(m: Dictionary) -> bool: return m.get("run_id") != null and int(m.get("run_id", 0)) == int(row.get("id", 0))):
+					silent_runs.append(str(row))
 		if rivals > 0:
 			break
 		await _advance_days(14)
-	var rival_rep: Array = client.query({"kind": "reputation_history", "entity_id": int(client.query({"kind": "releases", "role": "completed", "limit": 200}).get("rows", [{}])[0].get("producer_id", 0)), "limit": 5}).get("rows", [])
-	_check("GD-T5-004", "rival studios keep releasing films under the same outcome rules", rivals > 0 and not rival_rep.is_empty(),
-		"rival completed runs=%d history=%d" % [rivals, rival_rep.size()])
+	_check("GD-T5-004", "rival studios keep releasing films under the same outcome rules", rivals > 0 and silent_runs.is_empty(),
+		"rival completed runs=%d without a record=%s" % [rivals, ", ".join(silent_runs)])
 
 	hq.show_page_named("Film Library")
 	await _frames(3)
@@ -1411,12 +1429,12 @@ func _run_t6(uuid: String) -> void:
 	var per_cat := {}
 	for n in noms.get("rows", []):
 		per_cat[int(n.get("category_id", 0))] = int(per_cat.get(int(n.get("category_id", 0)), 0)) + 1
-	var cats_ok := per_cat.size() == 5
+	var cats_ok := per_cat.size() >= 5 and per_cat.size() <= 9 # one for every job with somebody to name
 	for c in per_cat.values():
 		cats_ok = cats_ok and c >= 1 and c <= 5
 	var winners := _winner_ids(eid)
-	_check("GD-T6-002", "nominations and a ceremony on the calendar: five categories, one stored winner each",
-		eid > 0 and cats_ok and winners.size() == 5 and int(noms.get("total", 0)) == int(held.get("nominations", -1)) and _award_leak(noms) == "",
+	_check("GD-T6-002", "nominations and a ceremony on the calendar: five to nine categories, one stored winner each",
+		eid > 0 and cats_ok and winners.size() == per_cat.size() and int(noms.get("total", 0)) == int(held.get("nominations", -1)) and _award_leak(noms) == "",
 		"edition=%s cats=%s winners=%d leak=%s %s" % [str(held.get("body_name", "")), str(per_cat), winners.size(), _award_leak(noms), str(r)])
 	if eid <= 0:
 		await _wait(client.close_career(_cb))
@@ -3460,3 +3478,194 @@ func _run_countries() -> void:
 	_check("GD-T6-060", "every page holds nineteen countries at 100% and 130% with no figure cut", bool(r.get("ok", false)) and crowded.is_empty(), ", ".join(crowded))
 	await _wait(client.close_career(_cb))
 	UiSettings.forget_career(uuid)
+
+# ------------------------------------------- T6.10 people behind the camera and visual effects
+
+# Hires a DOP, a music director and an editor and buys visual effects for a film the way a player does, through the page.
+func _run_crew() -> void:
+	var native = client.native
+	var r := await _wait(client.create_career({"studio_name": "Copper Lamp Films", "founder_name": "Ira Quill", "home_market_code": "IND",
+		"start_year": 2026, "capital_tier": "major", "world_size": "tiny", "seed": 2036}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T6-062", "career created for crew and visual effects", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	r = await _wait(client.studio_command("create_project", {"title": "Comet Season", "genre": "science_fiction", "budget_tier": "mid",
+		"logline": "A village decides who may watch the last comet."}, _cb))
+	var project := int(r.get("entity_id", 0))
+	var asked := {}
+	for _i in 12:
+		await _offer_team(project, asked)
+		await _advance_days(8)
+		if int(_project_row(project).get("required_open", 1)) == 0:
+			break
+	hq.open_project(project)
+	await _frames(3)
+	var prod = hq._productions
+	var shown: bool = _says(prod._detail, "DOP") and _says(prod._detail, "Music Director") and _says(prod._detail, "Editor") and _says(prod._detail, "Your studio's own people") == false
+
+	# Hiring, one job after another, in the same dialog as the cast.
+	var hired: PackedStringArray = []
+	var fits := true
+	for kind in ["cinematographer", "composer", "editor"]:
+		for _try in 6:
+			var role: Dictionary = {}
+			for x in client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []):
+				if String(x.get("role_kind", "")) == kind:
+					role = x
+			if role.get("contract_id") != null:
+				hired.append(kind)
+				break
+			prod._open_cast(role, "Comet Season")
+			await _frames(3)
+			var only := true
+			for x in prod._cast_table._rows:
+				only = only and String(x.get("primary_profession", "")) == kind
+			fits = fits and only and not prod._cast_audition_btn.visible and prod._cast_table._rows.size() > 0
+			for x in prod._cast_table._rows:
+				if not asked.has(int(x.get("id", 0))):
+					asked[int(x.get("id", 0))] = 1
+					prod._on_cast_pick(x)
+					break
+			prod._cast_pct.value = 130
+			await _frames(2)
+			if _try == 0:
+				await _shot("180_hire_%s" % kind)
+				fits = fits and _dialog_fits(prod._cast_dialog)
+			prod._make_offer()
+			await _until(func() -> bool: return not client.is_busy())
+			prod._cast_dialog.hide()
+			await _advance_days(8)
+	_check("GD-T6-062", "a DOP, a music director and an editor are hired from the same dialog as the cast, without an audition",
+		shown and fits and hired.size() == 3, "shown=%s fits=%s hired=%s" % [shown, fits, ", ".join(hired)])
+
+	# Visual effects: ask, compare, bargain, sign.
+	hq.open_project(project)
+	await _frames(3)
+	prod = hq._productions
+	var fx = prod._effects
+	var expected: bool = fx != null and int(fx.options.get("expected", 0)) == 2 and _says(fx, "a lot of effects") and fx._level.item_count == 3 and fx._level.get_item_text(fx._level.selected) == "A lot"
+	await _to_section(prod, fx)
+	await _shot("181_effects_order")
+	_press(prod._detail, "Ask for Prices")
+	await _until(func() -> bool: return int(_project_row(project).get("effects_asked", 0)) == 1)
+	await _frames(2)
+	expected = expected and prod._effects != null and _says(prod._effects, "Companies are working on their prices")
+	await _advance_days(7)
+	var letters: Array = client.query({"kind": "inbox", "limit": 20}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")) == "effects_bids")
+	hq.show_page_named("Home")
+	await _frames(3)
+	var step: bool = _says(hq, "the visual effects of Comet Season")
+	var sizes_ok := true
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		await _to_section(hq._productions, hq._productions._effects)
+		await _shot("182_effects_prices_%d" % int(scale * 100.0))
+		sizes_ok = sizes_ok and hq.layout_fits() and _cut_values(hq).is_empty()
+		for b in hq._productions._effects.find_children("*", "Button", true, false):
+			sizes_ok = sizes_ok and b.size.y <= 48.0 # a text squeezed beside a button makes it tall
+	prod = hq._productions
+	fx = prod._effects
+	var bids: Array = fx.bids if fx != null else []
+	_check("GD-T6-063", "effects companies name their prices; the page, the inbox and the Home page say so",
+		expected and letters.size() == 1 and step and not bids.is_empty() and bids.size() <= 4 and sizes_ok and _leaks({"rows": bids}) == "",
+		"expected=%s letters=%d step=%s bids=%d fits=%s" % [expected, letters.size(), step, bids.size(), sizes_ok])
+	if bids.is_empty():
+		await _wait(client.close_career(_cb))
+		UiSettings.forget_career(uuid)
+		return
+	var bid := int(bids[0].get("id", 0))
+	var first_price := int(bids[0].get("price_minor", 0))
+	fx.open_bargain(bids[0])
+	fx._bargain_pct.value = 96
+	await _frames(2)
+	await _shot("183_effects_bargain")
+	var dialogs: bool = _dialog_fits(fx._bargain) and fx.bargain_amount() == first_price * 96 / 100
+	fx._bargain.confirmed.emit()
+	fx._bargain.hide()
+	await _until(func() -> bool: return not client.is_busy())
+	await _advance_days(4)
+	hq.open_project(project)
+	await _frames(3)
+	prod = hq._productions
+	fx = prod._effects
+	var now_bid: Dictionary = {}
+	for b in fx.bids:
+		if int(b.get("id", 0)) == bid:
+			now_bid = b
+	var cash := int(client.summary().get("available_minor", 0))
+	var price := int(now_bid.get("price_minor", 0))
+	fx.open_sign(now_bid)
+	await _frames(2)
+	await _shot("184_effects_sign")
+	dialogs = dialogs and _dialog_fits(fx._sign) and _says(fx._sign, "On delivery")
+	fx._sign.confirmed.emit()
+	fx._sign.hide()
+	await _until(func() -> bool: return _project_row(project).get("effects_status") != null)
+	await _frames(3)
+	var held := cash - int(client.summary().get("available_minor", 0))
+	var house := int(now_bid.get("house_id", 0))
+	_check("GD-T6-064", "one lower price is answered, the contract is signed at the price on screen, and all of it is set aside",
+		dialogs and now_bid.get("reply") != null and price > 0 and price <= first_price and held == price and String(_project_row(project).get("effects_status", "")) == "signed" and _says(hq._productions._effects, "It begins with the first day of shooting"),
+		"dialogs=%s reply=%s price=%d of %d held=%d" % [dialogs, str(now_bid.get("reply")), price, first_price, held])
+
+	# The film is made; its page, the company and the lists show who did what.
+	var made := await _finish_film(project, asked)
+	hq.open_project(project)
+	await _frames(3)
+	await _to_section(hq._productions, hq._productions._effects)
+	await _shot("185_effects_delivered")
+	var done: bool = hq._productions._effects != null and _says(hq._productions._effects, "delivered")
+	var movie := int(_project_row(project).get("movie_id", 0) if _project_row(project).get("movie_id") != null else 0)
+	var names := {}
+	for x in client.query({"kind": "movie_credits", "entity_id": movie, "limit": 30}).get("rows", []):
+		names[String(x.get("role_kind", ""))] = int(x.get("person_id", 0))
+	var crowded: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		for stop in [["film", movie], ["house", house], ["composer", int(names.get("composer", 0))]]:
+			match String(stop[0]):
+				"film": hq.show_movie(int(stop[1]))
+				"house": hq.show_company(int(stop[1]))
+				_: hq.show_person(int(stop[1]))
+			await _frames(3)
+			if String(stop[0]) == "film":
+				done = done and hq.profile().find_children("*", "Button", true, false).any(func(b: Button) -> bool: return b.text.begins_with("Visual effects by ") and b.is_visible_in_tree())
+			elif String(stop[0]) == "house":
+				done = done and _says(hq.profile(), "Its work") and hq.profile().tables().size() == 1 and hq.profile().tables()[0].total() >= 1
+			else:
+				done = done and _says(hq.profile(), "Music Director")
+			for v in _cut_values(hq.profile()):
+				crowded.append("%s at %d%% cuts %s" % [stop[0], int(scale * 100.0), v])
+			for t in hq.profile().tables():
+				if _scrolls_sideways(t) > 0:
+					crowded.append("%s at %d%% has a table too wide" % [stop[0], int(scale * 100.0)])
+			await _shot("186_%s_%d" % [stop[0], int(scale * 100.0)])
+			hq.profile().hide()
+		for name in ["Companies", "Talent"]:
+			hq.show_page_named(name)
+			hq._tables[0].set_filter("role", "effects" if name == "Companies" else "composer")
+			await _frames(3)
+			done = done and hq._tables[0].total() > 0
+			if not hq.layout_fits() or not _cut_values(hq).is_empty() or _scrolls_sideways(hq._tables[0]) > 0:
+				crowded.append("%s at %d%%" % [name, int(scale * 100.0)])
+			await _shot("187_%s_%d" % [name.to_lower(), int(scale * 100.0)])
+	UiSettings.apply_scale(get_tree(), 1.0)
+	_check("GD-T6-065", "the finished film names its crew and its effects company, and both have pages with their work",
+		String(made["stage"]) == "release_ready" and done and names.has("cinematographer") and names.has("composer") and names.has("editor") and crowded.is_empty(),
+		"made=%s done=%s credits=%s %s" % [str(made), done, str(names.keys()), ", ".join(crowded)])
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)
+
+
+# Scrolls the film's page until a section is in view.
+func _to_section(prod, section) -> void:
+	if section == null:
+		return
+	(prod._detail.get_parent() as ScrollContainer).scroll_vertical = int(section.position.y) - 220
+	await _frames(2)

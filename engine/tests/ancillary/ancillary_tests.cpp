@@ -790,7 +790,7 @@ namespace
 
     bool ar001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
         const fs::path root = fresh_dir("ar001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(company_id||kind||executive||genre1||genre2||COALESCE(market_id,'')||strength_bp) FROM ancillary_buyer)||'/'||"
@@ -872,6 +872,7 @@ namespace
         CHECK(pc::migrate_career_database(c, t62, std::string(), nullptr, &e), "migrate to 9: " + e);
         std::string path = plat::utf8_from_path(from);
         for (std::size_t i = path.find('\''); i != std::string::npos; i = path.find('\'', i + 2)) path.insert(i, "'");
+        REQUIRE(older_saves::remove_crew_from<SqliteConnection>(path, &why));
         CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("ATTACH '" + path + "' AS src;").c_str()), "attach: " + c.last_error());
         CHECK(scalar(c, older_saves::kOpenedReturns) == 0, "no return has opened its bookings yet");
         CHECK(c.execute("BEGIN;"), "begin");
@@ -945,8 +946,8 @@ namespace
         fs::create_directories(root9 / uuid);
         REQUIRE(downgrade_to_9(root10 / uuid / "career.sqlite3", root9 / uuid / "career.sqlite3", why));
         const std::string digest = "SELECT (SELECT count(*)||':'||sum(gross_minor)||':'||sum(sold) FROM show_day)||'/'||(SELECT count(*)||':'||COALESCE(sum(fee_minor),0) FROM license_offer)||'/'||"
-                                   "(SELECT count(*) FROM rights_grant)||'/'||(SELECT count(*) FROM person)||'/'||(SELECT count(*)||':'||COALESCE(sum(awareness),0) FROM audience_snapshot)||'/'||"
-                                   "(SELECT group_concat(role) FROM (SELECT role FROM company_role WHERE role NOT IN('television','music','merchandise') ORDER BY company_id,role));";
+                                   "(SELECT count(*) FROM rights_grant)||'/'||(SELECT count(*) FROM " + std::string(older_saves::kPeople) + ")||'/'||(SELECT count(*)||':'||COALESCE(sum(awareness),0) FROM audience_snapshot)||'/'||"
+                                   "(SELECT group_concat(role) FROM (SELECT role FROM company_role WHERE role NOT IN('television','music','merchandise','effects') ORDER BY company_id,role));";
         std::string before;
         {
             SqliteConnection c;
@@ -958,7 +959,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_buyer;") > 0, "networks, labels and goods companies arrive");
         REQUIRE(check_all(c, why));

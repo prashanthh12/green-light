@@ -571,7 +571,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+            CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 14 AND 17;") == 4, "four T4 rule versions");
             CHECK(text_scalar(c, "SELECT status FROM rule_version WHERE id=16;") == "test_only", "settlement rule is TEST-ONLY");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17) AND status='provisional';") == 3, "other T4 rules provisional");
@@ -616,7 +616,7 @@ namespace
         }
         ac::CareerService svc3(root3);
         CHECK(svc3.open_career(uuid3, &e), "open T3 save: " + e);
-        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 18, "upgraded to schema 18");
         CHECK(scalar(svc3.writer(), "SELECT count(*) FROM cinema_circuit;") > 0, "circuits added on upgrade");
         return true;
     }

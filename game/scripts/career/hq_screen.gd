@@ -71,6 +71,10 @@ const EVENT_LABELS := {
 	"legacy.edition_due": "A new edition is finished",
 	"legacy.proposal_lapse": "A distributor's proposal lapses",
 	"legacy.monthly": "News about old films",
+	"effects.bids": "Prices for visual effects",
+	"effects.reply": "An effects company answers",
+	"effects.delivery": "Visual effects are due",
+	"effects.year": "Effects companies open and close",
 	"media.showcase": "Showcase",
 	"media.daily": "The newspapers come out",
 }
@@ -78,7 +82,7 @@ const STAGE_LABELS := ProductionsPage.STAGE_LABELS
 const WORLD_TABS := ["Countries", "Year by Year", "Month by Month"]
 const COURSE_LABELS := {"growing": "Growing", "steady": "Steady", "shrinking": "Shrinking"}
 const COURSE_TONES := {"growing": CareerTheme.ICE_PASS, "shrinking": CareerTheme.AMBER_WARN}
-const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology", "television": "Television", "music": "Music", "merchandise": "Merchandise"}
+const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology", "television": "Television", "music": "Music", "merchandise": "Merchandise", "effects": "Visual effects"}
 
 var app = null
 var client = null
@@ -895,8 +899,10 @@ func next_steps() -> Array:
 						"page": "Productions", "button": "Greenlight", "project_id": pid})
 			"preproduction", "shooting", "postproduction":
 				in_works += 1
-				steps.append({"text": "%s is in %s until %s." % [title, ProductionsPage.STAGE_LABELS.get(stage, stage).to_lower(), String(p.get("stage_ends_at_date", "-"))],
-					"page": "Productions", "button": "Open", "project_id": pid})
+				var crew := int(p.get("crew_open", 0))
+				steps.append({"text": "%s is in %s until %s.%s" % [title, ProductionsPage.STAGE_LABELS.get(stage, stage).to_lower(), String(p.get("stage_ends_at_date", "-")),
+					"" if crew == 0 else " %s behind the camera can still be hired." % ("One person" if crew == 1 else "%d people" % crew)],
+					"page": "Productions", "button": "Open" if crew == 0 else "Hire", "project_id": pid})
 			"suspended":
 				in_works += 1
 				steps.append({"text": "%s is suspended: it needs funds to resume." % title, "page": "Productions", "button": "Open", "project_id": pid, "warn": true})
@@ -908,6 +914,10 @@ func next_steps() -> Array:
 					if premium != "":
 						steps.append({"text": "%s could also play in %s if you order the masters." % [title, premium],
 							"page": "Productions", "button": "See Formats", "project_id": pid})
+	for p in projects:
+		if int(p.get("effects_offers", 0)) > 0:
+			steps.append({"text": "%s would make the visual effects of %s: compare price, time and past work." % ["One company" if int(p.get("effects_offers", 0)) == 1 else "%d companies" % int(p.get("effects_offers", 0)), p.get("title", "")],
+				"page": "Productions", "button": "See Prices", "project_id": int(p.get("id", 0))})
 	if in_works == 0 and runs.is_empty():
 		steps.append({"text": "Nothing is in production. Start a new project or develop a director's pitch.", "page": "Productions", "button": "New Project"})
 	# Platforms waiting for an answer, then one film that has left cinemas and streams nowhere.
@@ -1210,6 +1220,13 @@ func _show_mail(r: Dictionary) -> void:
 			profile_btn.text = "Film Profile"
 			profile_btn.pressed.connect(func() -> void: show_movie(film))
 			_inbox_actions.add_child(profile_btn)
+	elif kind.begins_with("effects_"):
+		var work = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var work_id := int(work.get("project_id", 0)) if work is Dictionary else 0
+		var see_work := Button.new()
+		see_work.text = "See Prices" if kind in ["effects_bids", "effects_reply"] else "Open Project"
+		see_work.pressed.connect(func() -> void: open_project(work_id))
+		_inbox_actions.add_child(see_work)
 	elif kind.begins_with("legacy."):
 		var old = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var old_id := int(old.get("movie_id", 0)) if old is Dictionary else 0
@@ -1580,10 +1597,10 @@ func _page_companies(page: VBoxContainer) -> void:
 		{"key": "reputation", "title": "Reputation", "fmt": "rating", "sort": "reputation", "width": 100, "bar": true},
 		{"key": "founded_at", "title": "Founded", "fmt": "date", "sort": "founded", "width": 110, "expand": false, "spare": 1},
 		{"key": "closed_at", "title": "Closed", "fmt": "date", "sort": "closed", "width": 110, "expand": false, "blank": true, "spare": 2},
-		{"key": "projects", "title": "Films", "fmt": "int", "sort": "projects", "width": 70},
+		{"key": "films", "title": "Films", "fmt": "int", "sort": "projects", "width": 70},
 	], "reputation", false)
 	_option(filters, [["All businesses", ""], ["Studios", "studio"], ["Distributors", "distributor"],
-		["Cinema chains", "exhibitor"], ["Streaming", "ott"], ["Television", "television"], ["Music", "music"], ["Merchandise", "merchandise"], ["Technology", "technology"]], func(v) -> void: table.set_filter("role", v))
+		["Cinema chains", "exhibitor"], ["Streaming", "ott"], ["Television", "television"], ["Music", "music"], ["Merchandise", "merchandise"], ["Visual effects", "effects"], ["Technology", "technology"]], func(v) -> void: table.set_filter("role", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_option(filters, [["In business", "active"], ["Closed", "closed"], ["All companies", ""]], func(v) -> void: table.set_filter("state", v))
 	_search(filters, table)
@@ -1597,14 +1614,15 @@ func _page_talent(page: VBoxContainer) -> void:
 	var table = _table(page, {"kind": "people", "state": "working"}, [
 		{"key": "name", "title": "Name", "sort": "name", "width": 184},
 		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
-		{"key": "primary_profession", "title": "Known for", "width": 100, "labels": {"actor": "Actor", "director": "Director", "writer": "Writer"}},
+		{"key": "primary_profession", "title": "Known for", "width": 124, "labels": IndustryPage.PROFESSION_LABELS, "whole": true},
 		{"key": "age", "title": "Age", "fmt": "int", "sort": "born", "width": 60},
 		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100, "bar": true},
 		{"key": "credits", "title": "Credits", "fmt": "int", "sort": "credits", "width": 80},
 		{"key": "debut_at", "title": "Debut", "fmt": "date", "sort": "debut", "width": 110, "expand": false},
 		{"key": "stops_at", "title": "Stops on", "fmt": "date", "width": 110, "expand": false, "blank": true, "spare": 1},
 	], "popularity", false)
-	_option(filters, [["Everyone", ""], ["Actors", "actor"], ["Directors", "director"], ["Writers", "writer"]],
+	_option(filters, [["Everyone", ""], ["Actors", "actor"], ["Directors", "director"], ["Writers", "writer"],
+		["DOPs", "cinematographer"], ["Music directors", "composer"], ["Editors", "editor"]],
 		func(v) -> void: table.set_filter("role", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_option(filters, [["Working", "working"], ["Saying goodbye", "leaving"], ["Retired", "retired"], ["Everybody", ""]], func(v) -> void: table.set_filter("state", v))

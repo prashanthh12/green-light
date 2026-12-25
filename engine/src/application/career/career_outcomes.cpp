@@ -146,15 +146,15 @@ namespace greenlight::application::career
         {
             std::int64_t person;
             std::string name, role;
-            std::int64_t billing;
+            std::int64_t billing, home;
         };
         std::vector<Credit> credits;
         {
             Sql q(conn,
-                "SELECT mc.person_id,p.name,mc.role_kind,mc.billing_order FROM movie_credit mc JOIN person p ON p.id=mc.person_id "
+                "SELECT mc.person_id,p.name,mc.role_kind,mc.billing_order,p.home_market_id FROM movie_credit mc JOIN person p ON p.id=mc.person_id "
                 "WHERE mc.movie_id=? ORDER BY mc.role_kind,mc.billing_order,mc.person_id;");
             q.i(movie);
-            while (q.next()) credits.push_back({q.col_i(0), q.col_t(1), q.col_t(2), q.col_i(3)});
+            while (q.next()) credits.push_back({q.col_i(0), q.col_t(1), q.col_t(2), q.col_i(3), q.col_i(4)});
             if (!q.ok()) return q.fail_into(e);
         }
         const std::int64_t reception = liked * kPopularityPerScorePoint;
@@ -167,6 +167,8 @@ namespace greenlight::application::career
             const std::int64_t seen_pct = clampv(reach_bp * 100 / kReachFullBp, kReceptionMinSeenPct, 100);
             for (const Credit& c : credits)
             {
+                // Those who are never seen or heard become known where they work, not wherever a film plays.
+                if ((c.role == "cinematographer" || c.role == "editor") && m.market_id != home && m.market_id != c.home) continue;
                 std::int64_t before = 0;
                 {
                     Sql q(conn, "SELECT rating FROM person_popularity WHERE person_id=? AND market_id=? ORDER BY at_minute DESC LIMIT 1;");
