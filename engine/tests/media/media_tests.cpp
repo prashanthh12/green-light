@@ -550,7 +550,7 @@ namespace
         static const std::map<std::string, std::string> kSources = {
             {"project_plan", "SELECT project_id FROM project_plan"}, {"campaign", "SELECT id FROM campaign"}, {"talent_contract", "SELECT id FROM talent_contract"}, {"release_run", "SELECT id FROM release_run"},
             {"marathon", "SELECT id FROM marathon"}, {"industry_record", "SELECT id FROM industry_record"}, {"milestone", "SELECT id FROM milestone"}, {"award_event", "SELECT id FROM award_event"},
-            {"rights_grant", "SELECT id FROM rights_grant"}, {"ancillary_grant", "SELECT id FROM ancillary_grant"}, {"franchise_film", "SELECT id FROM franchise_film"}, {"viral_moment", "SELECT id FROM viral_moment"},
+            {"rights_grant", "SELECT id FROM rights_grant"}, {"ancillary_grant", "SELECT id FROM ancillary_grant"}, {"franchise_film", "SELECT id FROM franchise_film"}, {"publicity_item", "SELECT id FROM publicity_item WHERE status='released'"}, {"viral_moment", "SELECT id FROM viral_moment"},
             {"showcase", "SELECT id FROM showcase"}, {"showcase_item", "SELECT id FROM showcase_item"}, {"press_review", "SELECT id FROM press_review"}, {"rumour", "SELECT id FROM rumour"},
             {"social_summary", "SELECT week_start FROM social_summary"}, {"industry_change", "SELECT id FROM industry_change"}, {"market_year", "SELECT market_id*10000+year FROM market_year"},
         };
@@ -758,7 +758,7 @@ namespace
 
     bool md001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
+        CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
         const fs::path root = fresh_dir("md001");
         std::string uuid, outlets;
         std::uint64_t print = 0;
@@ -888,7 +888,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
+        CHECK(scalar(c, "PRAGMA user_version;") == 19, "upgraded to schema 19");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='media.daily' AND state='pending';") == 1 && c.execute("SAVEPOINT x;") && c.execute("DELETE FROM scheduled_event WHERE kind IN('media.daily','industry.generations','industry.screens','effects.year');"), "the press starts work");
         CHECK(text_scalar(c, digest) == before, "every snapshot, entry, plan, run, event and letter is as it was");
         CHECK(c.execute("ROLLBACK TO x;") && c.execute("RELEASE x;"), "put back");

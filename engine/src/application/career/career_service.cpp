@@ -3,6 +3,7 @@
 #include "awards.h"
 #include "cinebook.h"
 #include "crew.h"
+#include "publicity.h"
 #include "premium_formats.h"
 #include "ancillary_rights.h"
 #include "franchises.h"
@@ -137,6 +138,7 @@ namespace greenlight::application::career
         register_media_handlers(calendar_);
         register_long_term_handlers(calendar_);
         register_crew_handlers(calendar_);
+        register_publicity_handlers(calendar_);
     }
 
     CareerService::~CareerService() { close_career(); }
@@ -288,6 +290,7 @@ namespace greenlight::application::career
             if (!ensure_long_term(conn, &e)) return e;
             if (!ensure_cinebook(conn, &e)) return e;
             if (!ensure_crew(conn, &e)) return e;
+            if (!ensure_publicity(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -410,6 +413,11 @@ namespace greenlight::application::career
         }
         // Careers that predate T6.10 gain people behind the camera and effects companies once.
         if (!ensure_crew(writer_, &e))
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_publicity(writer_, &e)) // careers that predate T6.11
         {
             close_career();
             return fail(error_message, e);

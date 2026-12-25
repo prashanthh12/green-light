@@ -2,12 +2,12 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-061): drives the real
+# GD-T6-070): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
-# --career-part=countries or crew runs only that part, which starts a career of its own.
+# --career-part=countries, crew or publicity runs only that part, which starts a career of its own.
 # Exit code = number of failed checks.
 
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
@@ -122,6 +122,8 @@ func _run_all() -> void:
 	if _part != "":
 		if _part == "crew":
 			await _run_crew()
+		elif _part == "publicity":
+			await _run_publicity()
 		else:
 			await _run_countries()
 		_remove_tree(smoke_abs)
@@ -287,6 +289,7 @@ func _run_all() -> void:
 	UiSettings.forget_career(uuid)
 	await _run_countries()
 	await _run_crew()
+	await _run_publicity()
 
 	_remove_tree(smoke_abs)
 	_remove_tree(ProjectSettings.globalize_path(EXPORT_PATH.get_base_dir()))
@@ -3669,3 +3672,287 @@ func _to_section(prod, section) -> void:
 		return
 	(prod._detail.get_parent() as ScrollContainer).scroll_vertical = int(section.position.y) - 220
 	await _frames(2)
+
+
+# ------------------------------------------------ posters, teasers, songs and trailers (T6.11)
+
+func _shown_item(project: int, kind: String, number: int = 1) -> Dictionary:
+	for i in client.native.get_publicity_options(project).get("items", []):
+		if String(i.get("kind", "")) == kind and int(i.get("number", 1)) == number:
+			return i
+	return {}
+
+
+# Opens the dialog of one item from its button on the page. The day is moved with the buttons beside it.
+func _open_item(hq, project: int, kind: String, number: int = 1):
+	hq.open_project(project)
+	await _frames(3)
+	var section = hq._productions._publicity
+	if section == null:
+		return null
+	for i in section.rows():
+		if String(i.get("kind", "")) == kind and int(i.get("number", 1)) == number and String(i.get("status", "")) in ["open", "waiting", "planned"]:
+			section.open_plan(i)
+			await _frames(3)
+			return section
+	return null
+
+
+func _settled() -> void:
+	await _until(func() -> bool: return not client.is_busy())
+	await _frames(3)
+
+
+func _run_publicity() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Paper Boat Pictures", "founder_name": "Ira Quill", "home_market_code": "IND",
+		"start_year": 2026, "capital_tier": "major", "world_size": "tiny", "seed": 2036}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T6-066", "career created for posters, songs and trailers", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	r = await _wait(client.studio_command("create_project", {"title": "Paper Boats", "genre": "romance", "budget_tier": "mid",
+		"logline": "Two letter writers fall for each other's customers."}, _cb))
+	var project := int(r.get("entity_id", 0))
+	hq.open_project(project)
+	await _frames(3)
+	var hidden: bool = hq._productions._publicity == null # nothing to show of a script
+	var asked := {}
+	var greenlit := false
+	for _i in 40:
+		await _offer_team(project, asked)
+		for x in client.query({"kind": "project_roles", "entity_id": project, "limit": 20}).get("rows", []):
+			if String(x.get("role_kind", "")) == "composer" and x.get("contract_id") == null and x.get("offer_id") == null:
+				for person in client.query({"kind": "people", "role": "composer", "sort": "popularity", "ascending": false, "limit": 60}).get("rows", []):
+					if not asked.has(int(person.get("id", 0))):
+						asked[int(person.get("id", 0))] = 1
+						var q: Dictionary = client.native.get_talent_quote(int(person.get("id", 0)), "composer")
+						await _wait(client.studio_command("make_offer", {"role_id": int(x.get("id", 0)), "person_id": int(person.get("id", 0)), "amount_minor": int(q.get("fee_minor", 0)) * 3 / 2}, _cb))
+						break
+		await _advance_days(10)
+		var p := _project_row(project)
+		if int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
+			greenlit = bool((await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))).get("ok", false))
+			if greenlit:
+				break
+	hq.open_project(project)
+	await _frames(3)
+	var section = hq._productions._publicity
+	var told: bool = section != null and _says(section, "After that you can show posters") and not _press(section, "Choose a Day…")
+	await _wait(client.studio_command("announce", {"project_id": project}, _cb))
+
+	# The first look poster, at once.
+	hq.show_page_named("Home")
+	await _frames(3)
+	var step: bool = _says(hq, "The first look poster") and _says(hq, "of Paper Boats")
+	section = await _open_item(hq, project, "poster")
+	var fits: bool = section != null and _dialog_fits(section._dialog) and section._now_btn.visible and not section._off_btn.visible and not section._title_row.visible
+	await _shot("190_poster_dialog")
+	var cost := int(_shown_item(project, "poster").get("cost_minor", 0))
+	var cash := int(client.summary().get("cash_minor", 0))
+	if section != null:
+		section._dialog.custom_action.emit(&"now")
+		await _settled()
+		await _cash_moves_from(cash)
+	hq.open_project(project)
+	await _frames(3)
+	section = hq._productions._publicity
+	var poster := _shown_item(project, "poster")
+	_check("GD-T6-066", "a film has posters, teasers, songs and trailers once it is announced; the poster is shown at once, at the price on screen",
+		hidden and greenlit and told and step and fits and cost > 0 and String(poster.get("status", "")) == "released" and cash - int(client.summary().get("cash_minor", 0)) == cost
+		and _says(section, "Out since"),
+		"hidden=%s greenlit=%s told=%s step=%s fits=%s cost=%d paid=%d poster=%s" % [hidden, greenlit, told, step, fits, cost, cash - int(client.summary().get("cash_minor", 0)), str(poster)])
+
+	# A teaser needs scenes: its day is chosen, moved, called off and chosen again.
+	section = await _open_item(hq, project, "teaser")
+	var teaser := _shown_item(project, "teaser")
+	var waits: bool = section != null and String(teaser.get("status", "")) == "waiting" and not section._now_btn.visible
+	var first := int(section.chosen_day) if section != null else 0
+	if section != null:
+		for _i in 80:
+			section.move(-7)
+	var earliest: bool = section != null and section.chosen_day >= int(teaser.get("earliest", 0)) and section.chosen_day - int(teaser.get("earliest", 0)) < 1440 and section._steps[0][0].disabled and section._steps[1][0].disabled and not section._steps[3][0].disabled
+	if section != null:
+		section.move(7)
+		section.move(1)
+		await _frames(2)
+		await _shot("191_teaser_dialog")
+		section._dialog.confirmed.emit()
+		section._dialog.hide()
+		await _settled()
+	teaser = _shown_item(project, "teaser")
+	var day := int(teaser.get("release_at", 0)) if teaser.get("release_at") != null else 0
+	var planned := String(teaser.get("status", "")) == "planned" and day - int(teaser.get("earliest", 0)) >= 7 * 1440
+	var in_calendar: Array = client.query({"kind": "events", "limit": 200}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")) == "publicity.release")
+	planned = planned and in_calendar.size() == 1 and String(in_calendar[0].get("detail", "")) == "Teaser: Paper Boats" and int(in_calendar[0].get("due_minute", 0)) == day
+	hq.show_page_named("Calendar")
+	await _frames(3)
+	await _shot("192_calendar_publicity")
+	section = await _open_item(hq, project, "teaser")
+	var changed := false
+	if section != null:
+		changed = section._off_btn.visible and section._dialog.ok_button_text == "Change the Day"
+		section.move(1)
+		section._dialog.confirmed.emit()
+		section._dialog.hide()
+		await _settled()
+		changed = changed and int(_shown_item(project, "teaser").get("release_at", 0)) == day + 1440
+	section = await _open_item(hq, project, "teaser")
+	if section != null:
+		section._dialog.custom_action.emit(&"off")
+		await _settled()
+	var off: bool = String(_shown_item(project, "teaser").get("status", "")) == "waiting" and client.query({"kind": "events", "limit": 200}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")) == "publicity.release").is_empty()
+	section = await _open_item(hq, project, "teaser")
+	if section != null:
+		section._dialog.confirmed.emit()
+		section._dialog.hide()
+		await _settled()
+	_check("GD-T6-067", "the day of a teaser is chosen in steps of a day or a week, not before there are scenes to show; it stands in the calendar, can be moved and called off",
+		waits and first > 0 and earliest and planned and changed and off and String(_shown_item(project, "teaser").get("status", "")) == "planned",
+		"waits=%s earliest=%s planned=%s changed=%s off=%s teaser=%s" % [waits, earliest, planned, changed, off, str(_shown_item(project, "teaser"))])
+
+	# Songs, named by the player.
+	var song := _shown_item(project, "song")
+	var named := String(song.get("title", "")) != ""
+	for _i in 30:
+		song = _shown_item(project, "song")
+		if String(song.get("status", "")) == "open":
+			break
+		await _advance_days(7)
+	section = await _open_item(hq, project, "song")
+	if section != null:
+		fits = _dialog_fits(section._dialog) and section._title_row.visible and _says(section._dialog, "Songs count")
+		section._title.text = "Ink on the River"
+		await _frames(2)
+		await _shot("193_song_dialog")
+		section._dialog.custom_action.emit(&"now")
+		await _settled()
+	for _i in 60:
+		await _advance_days(7)
+		for n in [2, 3, 4, 5]:
+			var s := _shown_item(project, "song", n)
+			if String(s.get("status", "")) == "open":
+				await _wait(client.studio_command("plan_publicity", {"project_id": project, "material": "song", "release_at": 0}, _cb))
+				break
+		if String(_project_row(project).get("stage", "")) in ["postproduction", "release_ready"]:
+			break
+	var songs: Array = client.query({"kind": "publicity", "entity_id": project, "limit": 40}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")) == "song" and String(x.get("status", "")) == "released")
+	var composer := int(songs[0].get("person_id", 0)) if not songs.is_empty() and songs[0].get("person_id") != null else 0
+	var heard := songs.all(func(x: Dictionary) -> bool: return int(x.get("listeners", 0)) > 0 and x.get("reception") != null)
+	hq.open_project(project)
+	await _frames(3)
+	section = hq._productions._publicity
+	_check("GD-T6-068", "songs are named by the player and heard by many; the page says how people like them",
+		named and fits and section != null and _says(section, "\"Ink on the River\"") and _says(section, "Heard by about") and songs.size() >= 2 and heard and composer > 0 and _leaks({"rows": songs}) == "",
+		"named=%s fits=%s songs=%s" % [named, fits, str(songs)])
+
+	# The trailer during the edit, the opening, and the final trailer before it.
+	var early := _shown_item(project, "trailer")
+	for _i in 30:
+		if String(_shown_item(project, "trailer").get("status", "")) == "open":
+			break
+		await _advance_days(5)
+	var stage := String(_project_row(project).get("stage", ""))
+	hq.show_page_named("Home")
+	await _frames(3)
+	step = _says(hq, "The trailer of Paper Boats is ready") or _says(hq, "the trailer of Paper Boats are ready")
+	section = await _open_item(hq, project, "trailer")
+	if section != null:
+		await _shot("194_trailer_dialog")
+		section._dialog.custom_action.emit(&"now")
+		await _settled()
+	var out_early := String(_shown_item(project, "trailer").get("status", "")) == "released" and stage == "postproduction"
+	var needs := _shown_item(project, "final_trailer")
+	for _i in 30:
+		if String(_project_row(project).get("stage", "")) == "release_ready":
+			break
+		await _advance_days(5)
+	hq.open_project(project)
+	await _frames(3)
+	var prod = hq._productions
+	var sizes_ok := true
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		await _to_section(hq._productions, hq._productions._publicity)
+		await _shot("195_publicity_%d" % int(scale * 100.0))
+		sizes_ok = sizes_ok and hq.layout_fits() and _cut_values(hq).is_empty()
+		for b in hq._productions._publicity.find_children("*", "Button", true, false):
+			sizes_ok = sizes_ok and b.size.y <= 48.0
+	prod = hq._productions
+	prod._open_release(_project_row(project))
+	await _frames(3)
+	for entry in prod._release_lines:
+		if int(entry["market_id"]) == hq._home_market_id():
+			entry["check"].button_pressed = true
+	for i in prod._release_date.item_count:
+		if int(prod._release_date.get_item_metadata(i)) > client.native.add_days(int(client.summary().get("current_minute", 0)), 28):
+			prod._release_date.select(i)
+			prod._release_date.item_selected.emit(i)
+			break
+	await _frames(2)
+	prod._plan_release()
+	prod._release_dialog.hide()
+	await _until(func() -> bool: return int(client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("total", 0)) == 1)
+	await _settled()
+	var last := _shown_item(project, "final_trailer")
+	section = await _open_item(hq, project, "final_trailer")
+	var before := false
+	if section != null:
+		before = _says(section._dialog, "The film opens ")
+		fits = _dialog_fits(section._dialog)
+		await _shot("196_final_trailer_dialog")
+		section._dialog.confirmed.emit()
+		section._dialog.hide()
+		await _settled()
+	_check("GD-T6-069", "the trailer comes out while the film is edited; the final trailer waits for the opening and is planned shortly before it",
+		String(early.get("status", "")) == "waiting" and step and out_early and String(needs.get("status", "")) == "blocked" and String(needs.get("problem", "")) != ""
+		and before and fits and String(_shown_item(project, "final_trailer").get("status", "")) == "planned",
+		"early=%s step=%s stage=%s needs=%s last=%s before=%s fits=%s" % [str(early), step, stage, str(needs), str(last), before, fits])
+
+	for _i in 12:
+		await _advance_days(7)
+		if String(_project_row(project).get("stage", "")) == "released":
+			break
+	var row := _project_row(project)
+	var movie := int(row.get("movie_id", 0)) if row.get("movie_id") != null else 0
+	var all_out := String(_shown_item(project, "final_trailer").get("status", "")) == "released"
+	var crowded: PackedStringArray = []
+	var listed := true
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		await _to_section(hq._productions, hq._productions._publicity)
+		await _shot("197_publicity_released_%d" % int(scale * 100.0))
+		listed = listed and hq._productions._publicity != null and _says(hq._productions._publicity, "Out since") and not _press(hq._productions._publicity, "Choose a Day…")
+		for stop in [["film", movie], ["composer", composer]]:
+			if String(stop[0]) == "film":
+				hq.show_movie(int(stop[1]))
+			else:
+				hq.show_person(int(stop[1]))
+			await _frames(3)
+			listed = listed and _says(hq.profile(), "Posters, trailers and songs" if String(stop[0]) == "film" else "Songs")
+			for v in _cut_values(hq.profile()):
+				crowded.append("%s at %d%% cuts %s" % [stop[0], int(scale * 100.0), v])
+			for t in hq.profile().tables():
+				if _scrolls_sideways(t) > 0:
+					crowded.append("%s at %d%% has a table too wide: %s" % [stop[0], int(scale * 100.0), _about_table(t)])
+			await _shot("198_%s_%d" % [stop[0], int(scale * 100.0)])
+			hq.profile().hide()
+	UiSettings.apply_scale(get_tree(), 1.0)
+	var stories := int(client.query({"kind": "news", "role": "movie", "entity_id": movie, "limit": 60}).get("total", 0))
+	var letters: Array = client.query({"kind": "inbox", "limit": 200}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")).begins_with("publicity."))
+	var by_mail := false
+	if not letters.is_empty():
+		hq.show_page_named("Inbox")
+		await _frames(3)
+		by_mail = true
+	_check("GD-T6-070", "after the opening the film's page, its profile and the music director's profile list what was shown; it all fits at 100% and 130%",
+		sizes_ok and all_out and listed and crowded.is_empty() and stories > 0 and by_mail,
+		"stage=%s sizes=%s out=%s listed=%s stories=%d letters=%d %s" % [row.get("stage", ""), sizes_ok, all_out, listed, stories, letters.size(), ", ".join(crowded)])
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)

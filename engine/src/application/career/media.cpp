@@ -1,5 +1,6 @@
 #include "media.h"
 #include "crew.h"
+#include "publicity.h"
 
 #include "film_facts.h"
 #include "long_term.h"
@@ -303,6 +304,67 @@ namespace greenlight::application::career
 
         // ---- films on their way
 
+        /** Posters, teasers and songs (ADR 0025). Everybody writes about a hit; a song few people heard is no news. */
+        bool cover_publicity(Desk& d, std::string* e)
+        {
+            struct Shown
+            {
+                std::int64_t item, reaction, listeners, person;
+                std::string kind, title, name;
+            };
+            std::vector<Shown> shown;
+            {
+                Sql q(d.conn,
+                    "SELECT i.id,i.kind,i.title,i.reaction,COALESCE(i.listeners,0),COALESCE(i.person_id,0),COALESCE(pe.name,'') FROM publicity_item i LEFT JOIN person pe ON pe.id=i.person_id "
+                    "WHERE i.status='released' AND i.release_at BETWEEN ? AND ? AND i.kind IN('poster','teaser','song') ORDER BY i.release_at,i.id;");
+                q.i(d.from).i(d.now);
+                while (q.next()) shown.push_back(Shown{q.col_i(0), q.col_i(3), q.col_i(4), q.col_i(5), q.col_t(1), q.col_t(2), q.col_t(6)});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            std::int64_t home = 0; // where the player lives
+            if (!shown.empty())
+            {
+                Sql q(d.conn, "SELECT home_market_id FROM company WHERE id=?;");
+                q.i(d.player);
+                if (!q.one(home, e)) return false;
+            }
+            for (const Shown& x : shown)
+            {
+                std::vector<ProjectRow> rows;
+                if (!project_rows(d, "i.id", "publicity_item i JOIN project p ON p.id=i.project_id JOIN project_plan pl ON pl.project_id=p.id", "i.release_at BETWEEN ?1 AND ?2 AND i.id=" + num(x.item), rows, e)) return false;
+                if (rows.empty()) continue;
+                const ProjectRow& r = rows.front();
+                const bool own = r.company == d.player, loved = x.reaction >= kHitSong, liked = x.reaction >= 6'000, weak = x.reaction < kWeakSong;
+                if (x.kind == "song" && !loved && !own && (r.home != home || x.reaction < 5'000)) continue;
+                Story s = film_story(r, "trailer", "official", x.kind == "poster" ? "publicity.poster" : (x.kind == "teaser" ? "publicity.teaser" : "publicity.song"), "publicity_item",
+                                     x.kind == "poster" ? 18 + x.reaction / 500 : (x.kind == "teaser" ? 25 + x.reaction / 400 : (loved ? 55 : 22 + x.reaction / 500)));
+                if (x.kind == "poster")
+                {
+                    Faces f;
+                    if (!faces_of(d.conn, r.project, r.home, f, e)) return false;
+                    s.headline = pick_line(std::array<const char*, 3>{"First look at ", "The first poster of ", "This is "}, r.source) + quoted(r.title);
+                    s.body = r.studio + " shows the poster of " + quoted(r.title) + (f.leads.empty() ? std::string() : " with " + joined(f.leads)) + ". " +
+                             (loved ? "Fans hang it on their walls." : (liked ? "People like what they see." : (weak ? "Hardly anybody stops to look." : "It gives a first idea of the film.")));
+                }
+                else if (x.kind == "teaser")
+                {
+                    s.headline = "The teaser of " + quoted(r.title) + (loved ? " makes everybody curious" : (weak ? " says little" : " is out"));
+                    s.body = r.studio + " shows a few seconds of " + quoted(r.title) + (x.name.empty() ? std::string() : ", filmed by " + x.name) + ". " +
+                             (loved ? "People watch it again and again." : (liked ? "People want to see more." : (weak ? "Few people pass it on." : "It shows a mood, not the story.")));
+                }
+                else
+                {
+                    s.person = x.person;
+                    s.headline = loved ? quoted(x.title) + " is a hit" : "New song from " + quoted(r.title) + ": " + quoted(x.title);
+                    s.body = x.name + " wrote " + quoted(x.title) + " for " + r.studio + "'s " + quoted(r.title) + ". " +
+                             (loved ? "About " + grouped(round_price(std::max<std::int64_t>(1, x.listeners), 1)) + " people hear it in its first weeks. Now they all know the film." :
+                                      (liked ? "It is played a lot." : (weak ? "It is soon forgotten." : "Some people sing along.")));
+                }
+                if (!d.publish(s, e)) return false;
+            }
+            return true;
+        }
+
         bool cover_projects(Desk& d, std::string* e)
         {
             const std::string plan_join = "project_plan pl JOIN project p ON p.id=pl.project_id";
@@ -353,12 +415,30 @@ namespace greenlight::application::career
                     if (q.next()) change = q.col_i(0);
                     if (!q.ok()) return q.fail_into(e);
                 }
+                std::int64_t last = 0;
+                std::string rival;
+                {
+                    Sql q(d.conn,
+                        "SELECT i.kind='final_trailer',COALESCE(p.working_title,'') FROM publicity_item i LEFT JOIN publicity_item o ON o.id=i.rival_item_id LEFT JOIN project p ON p.id=o.project_id "
+                        "WHERE i.project_id=? AND i.campaign_id=?;");
+                    q.i(r.project).i(r.source);
+                    if (q.next())
+                    {
+                        last = q.col_i(0);
+                        rival = q.col_t(1);
+                    }
+                    if (!q.ok()) return q.fail_into(e);
+                }
+                const std::string the = last != 0 ? "The final trailer of " : "The trailer of ";
+                const std::int64_t much = last != 0 ? 180 : 300;
                 Story s = film_story(r, "trailer", "official", "project.trailer", "campaign", 35 + std::min<std::int64_t>(25, std::abs(change) / 40));
-                s.headline = change >= 300 ? "The trailer of " + quoted(r.title) + " excites people" : (change <= -300 ? "The trailer of " + quoted(r.title) + " leaves people cold" : "The trailer of " + quoted(r.title) + " is out");
-                s.body = r.studio + " shows the first scenes of " + quoted(r.title) + ". " +
-                         (change >= 300 ? "More people look forward to the film now." : (change <= -300 ? "Fewer people look forward to the film now." : "People take note, no more and no less."));
+                s.headline = change >= much ? the + quoted(r.title) + " excites people" : (change <= -much ? the + quoted(r.title) + " leaves people cold" : the + quoted(r.title) + " is out");
+                s.body = r.studio + (last != 0 ? " shows " + quoted(r.title) + " one last time before it opens. " : " shows the first scenes of " + quoted(r.title) + ". ") +
+                         (rival.empty() ? std::string() : "It had to share the day with " + quoted(rival) + ". ") +
+                         (change >= much ? "More people look forward to the film now." : (change <= -much ? "Fewer people look forward to the film now." : "People take note, no more and no less."));
                 if (!d.publish(s, e)) return false;
             }
+            if (!cover_publicity(d, e)) return false;
 
             rows.clear();
             if (!project_rows(d, "p.id", plan_join, "pl.cancelled_at BETWEEN ?1 AND ?2 AND " + kPublicProject, rows, e)) return false;
@@ -2004,8 +2084,15 @@ namespace greenlight::application::career
                 const std::int64_t mood = clampv(4'200 + f.anticipation / 2 + uniform_i64(d.ctx.rng(), -250, 250), 0, 10'000);
                 talk.push_back(Talk{f.project, f.market, round_price(scaled(people, 40 + 60 * std::min<std::int64_t>(4, fresh), 100'000), 1), mood, "waiting"});
                 std::int64_t awareness = f.awareness, anticipation = f.anticipation;
-                if (latest > 0 && d.now - latest <= kFreshNewsDays * kDay) awareness += kTalkAwareness * mood / kNeutral;
-                if (latest > 0 && d.now - latest > kStaleNewsDays * kDay && anticipation > kSilenceFloor) anticipation = std::max(kSilenceFloor, anticipation - kSilenceCost);
+                bool forgotten = false; // what was shown too early
+                if (!hype_fades(conn, f.project, d.now, forgotten, e)) return false;
+                if (forgotten)
+                {
+                    awareness = std::max(std::min(awareness, kForgetFloor), awareness - std::max<std::int64_t>(1, awareness * kForgetAwarenessBp / 10'000));
+                    anticipation = std::max(std::min(anticipation, kForgetHopesFloor), anticipation - kForgetHopes);
+                }
+                else if (latest > 0 && d.now - latest <= kFreshNewsDays * kDay) awareness += kTalkAwareness * mood / kNeutral;
+                if (!forgotten && latest > 0 && d.now - latest > kStaleNewsDays * kDay && anticipation > kSilenceFloor) anticipation = std::max(kSilenceFloor, anticipation - kSilenceCost);
                 if ((awareness != f.awareness || anticipation != f.anticipation) && !add_snapshot(conn, f.project, f.market, d.now, awareness, anticipation, "talk", e)) return false;
             }
             {

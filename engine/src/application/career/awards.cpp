@@ -733,6 +733,62 @@ namespace greenlight::application::career
                                                num(campaign_minor) + "}");
     }
 
+    bool npc_premiere(StudioContext& ctx, std::int64_t company_id, std::int64_t project_id, std::int64_t& not_before, std::string* e)
+    {
+        SqliteConnection& conn = ctx.conn();
+        not_before = 0;
+        std::int64_t movie = 0, focus = 5000;
+        {
+            Sql q(conn, "SELECT COALESCE((SELECT id FROM movie WHERE project_id=?1),0),COALESCE((SELECT quality_focus FROM studio_profile WHERE company_id=?2),5000);");
+            q.i(project_id).i(company_id);
+            if (q.next())
+            {
+                movie = q.col_i(0);
+                focus = q.col_i(1);
+            }
+            if (!q.ok()) return q.fail_into(e);
+        }
+        if (movie == 0) return true;
+        std::int64_t entered = 0;
+        {
+            Sql q(conn,
+                "SELECT count(*),COALESCE(max(CASE WHEN ev.status IN('open','nominated') THEN ev.ceremony_at END),0) FROM award_entry ae "
+                "JOIN award_event ev ON ev.id=ae.award_event_id JOIN award_body b ON b.id=ev.body_id WHERE ae.movie_id=? AND b.scope='festival';");
+            q.i(movie);
+            if (q.next())
+            {
+                entered = q.col_i(0);
+                not_before = q.col_i(1);
+            }
+            if (!q.ok()) return q.fail_into(e);
+        }
+        if (entered > 0) return true; // a film premieres once
+        std::vector<std::int64_t> soon;
+        {
+            Sql q(conn,
+                "SELECT ev.id FROM award_event ev JOIN award_body b ON b.id=ev.body_id WHERE b.scope='festival' AND ev.status='open' "
+                "AND ev.entries_close_at>=?1 AND ev.eligible_until>?1 AND ev.opens_at<=?2 ORDER BY ev.opens_at,ev.id;");
+            q.i(ctx.now()).i(ctx.now() + kNpcFestivalWaitDays * kDay);
+            while (q.next()) soon.push_back(q.col_i(0));
+            if (!q.ok()) return q.fail_into(e);
+        }
+        if (soon.empty() || uniform_i64(ctx.rng(), 0, 9999) >= focus) return true;
+        for (std::int64_t id : soon)
+        {
+            EventInfo ev;
+            if (!load_event(conn, id, ev, e)) return false;
+            StudioArgs args;
+            args.award_event_id = id;
+            args.movie_id = movie;
+            const OpResult r = apply_studio_action(ctx, company_id, StudioAction::EnterAward, args);
+            if (!r.ok && r.code == "failed") return fail(e, r.message);
+            if (!r.ok) continue;
+            not_before = ev.ceremony_at;
+            return true;
+        }
+        return true;
+    }
+
     bool award_entry_options(SqliteConnection& conn, std::int64_t player, std::int64_t now, std::int64_t award_event_id, AwardEntryOptions& out,
                              std::string* e)
     {

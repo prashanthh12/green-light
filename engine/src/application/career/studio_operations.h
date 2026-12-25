@@ -149,7 +149,9 @@ namespace greenlight::application::career
         AskExtraShows = 46, // T6.8 CineBook (cinebook.h)
         AskEffects = 47,    // T6.10 crew and visual effects (crew.h)
         AcceptEffects = 48,
-        BargainEffects = 49
+        BargainEffects = 49,
+        PlanPublicity = 50, // T6.11 posters, teasers, songs and trailers (publicity.h)
+        CancelPublicity = 51
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -215,6 +217,9 @@ namespace greenlight::application::career
         // T6.10 visual effects (project_id, and a lower price in amount_minor)
         std::int64_t level = 0; // 0 none .. 3 huge
         std::int64_t bid_id = 0;
+        // T6.11 publicity (project_id, a day in release_at or 0 for now, a song's name in title)
+        std::string material;     // poster, teaser, song, trailer, final_trailer
+        std::int64_t item_id = 0; // something already planned
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */
@@ -383,6 +388,8 @@ namespace greenlight::application::career
         bool role_is_filled(persistence::sqlite::SqliteConnection& conn, std::int64_t role_id, bool& out, std::string* error_message);
         bool role_has_pending_offer(persistence::sqlite::SqliteConnection& conn, std::int64_t role_id, bool& out,
                                     std::string* error_message);
+        /** How good a film is as it stands (0..10000, hidden): judged like the finished film, without the luck of the last cut; the finished film itself once there is one. */
+        bool film_so_far(persistence::sqlite::SqliteConnection& conn, const ProjectInfo& project, std::int64_t& out, std::string* error_message);
         bool person_on_project(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t project_id,
                                bool& out, std::string* error_message);
 

@@ -72,6 +72,7 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kFestivalReminderDaysBefore = 21;
     inline constexpr std::int64_t kFestivalDays = 9;
     inline constexpr std::int64_t kFestivalEligibleDays = 365; // finished within the year before entries close
+    inline constexpr std::int64_t kNpcFestivalWaitDays = 91;   // T6.11: a rival holds a finished film this long for a festival's opening
 
     // ---------------------------------------------------------------- judging
     inline constexpr std::int64_t kMaxNominees = 5;
@@ -162,6 +163,14 @@ namespace greenlight::application::career
      */
     OpResult op_enter_award(StudioContext& ctx, std::int64_t actor, std::int64_t award_event_id, std::int64_t movie_id,
                             std::int64_t campaign_minor);
+
+    /**
+     * T6.11: before a rival plans the opening of a finished film. A film entered at a
+     * festival, or one its studio enters now (the more it cares about quality, the more
+     * often), opens in cinemas only after closing night: `not_before` is that evening,
+     * 0 when no festival is in the way.
+     */
+    bool npc_premiere(StudioContext& ctx, std::int64_t company_id, std::int64_t project_id, std::int64_t& not_before, std::string* error_message);
 
     struct AwardEntryOption
     {

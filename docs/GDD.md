@@ -210,6 +210,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | New talent, ageing, retirement, studios that open and close, countries that change | Implemented with provisional rules (T6.7, ADR 0021); numbers await approval |
 | Nineteen countries with real cinema screens; a film never gets all screens | Confirmed by the owner (T6.9, ADR 0023); pay, taste and taxes of each country are provisional |
 | DOP, music director and editor hired like the cast; visual effects by contract from companies | Implemented with provisional rules (T6.10, ADR 0024); numbers await approval |
+| First look poster, teaser, songs and two trailers, each on a day the studio chooses | Approved by the owner; implemented with provisional numbers (T6.11, ADR 0025) |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |
 | Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |

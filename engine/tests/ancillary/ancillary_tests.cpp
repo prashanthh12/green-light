@@ -790,7 +790,7 @@ namespace
 
     bool ar001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
+        CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
         const fs::path root = fresh_dir("ar001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(company_id||kind||executive||genre1||genre2||COALESCE(market_id,'')||strength_bp) FROM ancillary_buyer)||'/'||"
@@ -959,7 +959,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
+        CHECK(scalar(c, "PRAGMA user_version;") == 19, "upgraded to schema 19");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_buyer;") > 0, "networks, labels and goods companies arrive");
         REQUIRE(check_all(c, why));

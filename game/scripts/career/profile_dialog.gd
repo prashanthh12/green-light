@@ -17,6 +17,7 @@ const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const RightsPage = preload("res://scripts/career/rights_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
+const PublicitySection = preload("res://scripts/career/publicity_section.gd")
 
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting",
 	"cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
@@ -266,7 +267,7 @@ func _render_movie(movie_id: int) -> void:
 	_body.add_child(CareerTheme.heading("Credits", 18))
 	var credits = _table({"kind": "movie_credits", "entity_id": movie_id}, [
 		{"key": "name", "title": "Name", "width": 220},
-		{"key": "role_kind", "title": "Role", "width": 110, "labels": ROLE_LABELS},
+		{"key": "role_kind", "title": "Role", "width": 124, "labels": ROLE_LABELS},
 	] + ([{"key": "character_name", "title": "Character", "width": 130}] if m.get("franchise_id") != null else []) + [
 		{"key": "market_code", "title": "From", "width": 60, "expand": false},
 		{"key": "popularity", "title": "Popularity", "fmt": "rating", "width": 100},
@@ -314,6 +315,7 @@ func _render_movie(movie_id: int) -> void:
 			{"key": "starts_at", "title": "From", "fmt": "date", "width": 105, "expand": false},
 			{"key": "ends_at", "title": "Until", "fmt": "date", "width": 105, "expand": false},
 		], "starts", false, 130)
+	_publicity_table(movie_id)
 	_awards_section("movie_awards", movie_id, false)
 	if m.get("critics") != null:
 		_body.add_child(CareerTheme.heading("What the critics wrote", 18))
@@ -389,7 +391,7 @@ func _render_person(person_id: int) -> void:
 	var fl = _table({"kind": "filmography", "entity_id": person_id}, [
 		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 105, "expand": false},
 		{"key": "title", "title": "Title", "sort": "title", "width": 220, "art": "poster"},
-		{"key": "role_kind", "title": "Role", "width": 100, "labels": ROLE_LABELS},
+		{"key": "role_kind", "title": "Role", "width": 124, "labels": ROLE_LABELS},
 	] + ([{"key": "character_name", "title": "Character", "width": 120}] if plays_known else []) + [
 		{"key": "studio_name", "title": "Studio", "width": 170},
 		{"key": "gross_minor", "title": "Gross", "fmt": "money", "width": 130},
@@ -397,6 +399,8 @@ func _render_person(person_id: int) -> void:
 	], "released", false, 190)
 	fl.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
 	_body.add_child(CareerTheme.muted("Double-click a film for its profile.", 12))
+	if primary == "composer":
+		_songs_table(person_id)
 	_awards_section("person_awards", person_id, true)
 
 	if not pops.is_empty():
@@ -528,6 +532,37 @@ func _effects_company(c: Dictionary, grid: GridContainer, closed: bool) -> void:
 	], "released", false, 190)
 	t.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
 	_body.add_child(CareerTheme.muted("Double-click a film for its profile. Films that are not out yet are shown only if they are yours.", 12))
+
+
+# What the public saw of a film before it opened.
+func _publicity_table(movie_id: int) -> void:
+	if int(client.query({"kind": "publicity", "role": "movie", "entity_id": movie_id, "limit": 1}).get("total", 0)) == 0:
+		return
+	_body.add_child(CareerTheme.heading("Posters, trailers and songs", 18))
+	_table({"kind": "publicity", "role": "movie", "entity_id": movie_id}, [
+		{"key": "release_at", "title": "Day", "fmt": "date", "sort": "day", "width": 105, "expand": false},
+		{"key": "kind", "title": "Shown", "width": 130, "labels": PublicitySection.NAMES},
+		{"key": "title", "title": "Song", "width": 190, "blank": true},
+		{"key": "person_name", "title": "Made by", "width": 150, "blank": true},
+		{"key": "reception", "title": "Reception", "width": 100, "labels": PublicitySection.RECEPTION_LABELS, "blank": true},
+		{"key": "listeners", "title": "Listeners", "fmt": "int", "sort": "listeners", "width": 110, "blank": true},
+	], "day", true, 170)
+
+
+# The songs a music director wrote, the most heard first.
+func _songs_table(person_id: int) -> void:
+	if int(client.query({"kind": "publicity", "role": "person", "entity_id": person_id, "limit": 1}).get("total", 0)) == 0:
+		return
+	_body.add_child(CareerTheme.heading("Songs", 18))
+	var t = _table({"kind": "publicity", "role": "person", "entity_id": person_id}, [
+		{"key": "title", "title": "Song", "width": 200},
+		{"key": "film_title", "title": "Film", "width": 200, "art": "poster"},
+		{"key": "studio_name", "title": "Studio", "width": 160},
+		{"key": "release_at", "title": "Out since", "fmt": "date", "sort": "day", "width": 105, "expand": false},
+		{"key": "reception", "title": "Reception", "width": 100, "labels": PublicitySection.RECEPTION_LABELS},
+		{"key": "listeners", "title": "Listeners", "fmt": "int", "sort": "listeners", "width": 120},
+	], "listeners", false, 190)
+	t.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("movie_id", 0)) if r.get("movie_id") != null else 0))
 
 
 # Nominations and wins at the national awards; a result shows once its ceremony is held.

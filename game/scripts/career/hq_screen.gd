@@ -8,6 +8,7 @@ extends Control
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const ProductionsPage = preload("res://scripts/career/productions_page.gd")
+const PublicitySection = preload("res://scripts/career/publicity_section.gd")
 const BoxOfficePage = preload("res://scripts/career/box_office_page.gd")
 const CineBookPage = preload("res://scripts/career/cinebook_page.gd")
 const ProfileDialog = preload("res://scripts/career/profile_dialog.gd")
@@ -75,6 +76,7 @@ const EVENT_LABELS := {
 	"effects.reply": "An effects company answers",
 	"effects.delivery": "Visual effects are due",
 	"effects.year": "Effects companies open and close",
+	"publicity.release": "A film is shown to the public",
 	"media.showcase": "Showcase",
 	"media.daily": "The newspapers come out",
 }
@@ -908,13 +910,16 @@ func next_steps() -> Array:
 				steps.append({"text": "%s is suspended: it needs funds to resume." % title, "page": "Productions", "button": "Open", "project_id": pid, "warn": true})
 			"release_ready":
 				if not releasing.has(pid):
-					steps.append({"text": "%s is finished: plan its release%s." % [title, "" if p.get("trailer_at") != null else " (a trailer first builds interest)"],
+					steps.append({"text": "%s is finished: plan its release." % title,
 						"page": "Productions", "button": "Plan Release", "project_id": pid})
 					var premium := _format_names(pid, "can_order", 80)
 					if premium != "":
 						steps.append({"text": "%s could also play in %s if you order the masters." % [title, premium],
 							"page": "Productions", "button": "See Formats", "project_id": pid})
 	for p in projects:
+		var show_next := _next_publicity(p)
+		if show_next != "":
+			steps.append({"text": show_next, "page": "Productions", "button": "Choose a Day", "project_id": int(p.get("id", 0))})
 		if int(p.get("effects_offers", 0)) > 0:
 			steps.append({"text": "%s would make the visual effects of %s: compare price, time and past work." % ["One company" if int(p.get("effects_offers", 0)) == 1 else "%d companies" % int(p.get("effects_offers", 0)), p.get("title", "")],
 				"page": "Productions", "button": "See Prices", "project_id": int(p.get("id", 0))})
@@ -1030,6 +1035,23 @@ func _catalogue_steps(steps: Array) -> void:
 
 
 # Up to two premium formats that suit a film, have home screens and are affordable; "" once any is ordered.
+# What a film on its way could show next, or that people begin to forget it; empty when there is nothing to do.
+func _next_publicity(p: Dictionary) -> String:
+	if p.get("announced_at") == null or String(p.get("stage", "")) not in ["preproduction", "shooting", "postproduction", "release_ready"]:
+		return ""
+	var opts: Dictionary = client.native.get_publicity_options(int(p.get("id", 0)))
+	if bool(opts.get("forgetting", false)):
+		return "People are beginning to forget %s: show them something new." % p.get("title", "")
+	var ready: PackedStringArray = []
+	for kind in PublicitySection.NAMES:
+		if opts.get("items", []).any(func(i: Dictionary) -> bool: return String(i.get("kind", "")) == kind and String(i.get("status", "")) == "open"):
+			ready.append("a song" if kind == "song" else "the %s" % PublicitySection.NAMES[kind].to_lower())
+	if ready.is_empty():
+		return ""
+	var both := " and ".join(ready) if ready.size() < 3 else "%s and %s" % [", ".join(ready.slice(0, -1)), ready[-1]]
+	return "%s of %s %s ready: choose the day %s out." % [both.substr(0, 1).to_upper() + both.substr(1), p.get("title", ""), "is" if ready.size() == 1 else "are", "it comes" if ready.size() == 1 else "each comes"]
+
+
 func _format_names(project_id: int, allowed_key: String, min_fit: int) -> String:
 	var opts: Dictionary = client.native.get_format_options(project_id)
 	var names: PackedStringArray = []
@@ -1227,6 +1249,13 @@ func _show_mail(r: Dictionary) -> void:
 		see_work.text = "See Prices" if kind in ["effects_bids", "effects_reply"] else "Open Project"
 		see_work.pressed.connect(func() -> void: open_project(work_id))
 		_inbox_actions.add_child(see_work)
+	elif kind.begins_with("publicity."):
+		var shown = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var shown_id := int(shown.get("project_id", 0)) if shown is Dictionary else 0
+		var see_film := Button.new()
+		see_film.text = "Open Project"
+		see_film.pressed.connect(func() -> void: open_project(shown_id))
+		_inbox_actions.add_child(see_film)
 	elif kind.begins_with("legacy."):
 		var old = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var old_id := int(old.get("movie_id", 0)) if old is Dictionary else 0

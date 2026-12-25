@@ -40,7 +40,9 @@ namespace greenlight::persistence::career
                    " AND (e.kind NOT LIKE 'legacy.%' OR CASE e.kind WHEN 'legacy.edition_due' THEN EXISTS(SELECT 1 FROM edition_job j WHERE j.id=e.subject_id AND j.company_id=" + player +
                    ") WHEN 'legacy.proposal_lapse' THEN EXISTS(SELECT 1 FROM rerelease_proposal p WHERE p.id=e.subject_id AND p.status='open' AND p.owner_id=" + player + ") ELSE 0 END)"
                    // Every studio invites the public to its showcases; the daily news desk is nothing to wait for.
-                   " AND (e.kind NOT LIKE 'media.%' OR (e.kind='media.showcase' AND EXISTS(SELECT 1 FROM showcase s WHERE s.id=e.subject_id AND s.status='planned')))";
+                   " AND (e.kind NOT LIKE 'media.%' OR (e.kind='media.showcase' AND EXISTS(SELECT 1 FROM showcase s WHERE s.id=e.subject_id AND s.status='planned')))"
+                   // Posters, teasers, songs and trailers the player has planned; what was moved or called off leaves an old entry behind.
+                   " AND (e.kind<>'publicity.release' OR EXISTS(SELECT 1 FROM publicity_item i WHERE i.id=e.subject_id AND i.status='planned' AND i.release_at=e.due_minute AND i.company_id=" + player + "))";
         }
 
         bool fail(std::string* error_message, std::string msg)
@@ -431,7 +433,8 @@ namespace greenlight::persistence::career
             if (r.kind == "events")
             {
                 q.select = "e.id,e.due_minute,e.kind,e.priority,e.sequence,CASE WHEN e.kind='media.showcase' THEN (SELECT co.name||': '||s.name FROM showcase s JOIN company co ON co.id=s.company_id "
-                           "WHERE s.id=e.subject_id) END AS detail";
+                           "WHERE s.id=e.subject_id) WHEN e.kind='publicity.release' THEN (SELECT CASE i.kind WHEN 'poster' THEN 'Poster' WHEN 'teaser' THEN 'Teaser' WHEN 'song' THEN 'Song \"'||i.title||'\"' "
+                           "WHEN 'trailer' THEN 'Trailer' ELSE 'Final trailer' END||': '||p.working_title FROM publicity_item i JOIN project p ON p.id=i.project_id WHERE i.id=e.subject_id) END AS detail";
                 q.from = "scheduled_event e";
                 q.where.push_back("e.state='pending'");
                 q.where.push_back(visible_event(player));
@@ -600,6 +603,36 @@ namespace greenlight::persistence::career
                 q.default_sort = "signed";
                 q.default_ascending = false;
                 q.tiebreak = "k.id DESC";
+                return true;
+            }
+            // ---------------------------------------------------------------- T6.11 posters, teasers, songs and trailers
+            if (r.kind == "publicity")
+            {
+                // What was shown of a film; plans only of the player's own. With `person`: the songs somebody wrote.
+                if (r.entity_id <= 0) return fail(error_message, "publicity requires entity_id (project, or with role 'movie' or 'person' one of those).");
+                q.select =
+                    "i.id,i.project_id,COALESCE(mv.title,pr.working_title) AS film_title,mv.id AS movie_id,co.name AS studio_name,i.kind,i.number,i.title,i.person_id,pe.name AS person_name,i.status,i.release_at,i.moved_days,"
+                    "CASE WHEN " + own_project + " THEN i.cost_minor END AS cost_minor,i.currency_code,CASE WHEN " + own_project + " THEN i.reaction END AS reaction,"
+                    "CASE WHEN " + own_project + " THEN i.attention_bp END AS attention_bp,CASE WHEN " + own_project + " THEN i.awareness_gain END AS awareness_gain,"
+                    "CASE WHEN " + own_project + " THEN i.anticipation_gain END AS anticipation_gain,i.listeners,i.note,"
+                    "CASE WHEN i.reaction>=7500 THEN 'loved' WHEN i.reaction>=6000 THEN 'liked' WHEN i.reaction>=4500 THEN 'noticed' WHEN i.reaction>=3000 THEN 'ignored' WHEN i.reaction IS NOT NULL THEN 'mocked' END AS reception,"
+                    "(SELECT rp.working_title FROM publicity_item ri JOIN project rp ON rp.id=ri.project_id WHERE ri.id=i.rival_item_id) AS rival_title";
+                q.from = "publicity_item i JOIN project pr ON pr.id=i.project_id JOIN company co ON co.id=i.company_id LEFT JOIN movie mv ON mv.project_id=pr.id LEFT JOIN person pe ON pe.id=i.person_id";
+                q.where.push_back("(i.status='released' OR " + own_project + ")");
+                if (r.role == "person")
+                {
+                    add_int_filter(q, "i.person_id=?", r.entity_id);
+                    q.where.push_back("i.kind='song' AND i.status='released'");
+                }
+                else if (r.role == "movie")
+                {
+                    add_int_filter(q, "mv.id=?", r.entity_id);
+                    q.where.push_back("i.status='released'");
+                }
+                else add_int_filter(q, "i.project_id=?", r.entity_id);
+                q.sorts = {{"day", "i.release_at"}, {"listeners", "i.listeners"}};
+                q.default_sort = "day";
+                q.tiebreak = "i.id";
                 return true;
             }
             if (r.kind == "effects_films")

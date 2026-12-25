@@ -70,7 +70,7 @@ const EVENTS := {
 	"ancillary.turn": "handshake", "ancillary.lapse": "other_rights", "ancillary.starts": "other_rights", "ancillary.ends": "other_rights",
 	"ancillary.payment": "money", "ancillary.airing": "television", "ancillary.remake": "productions", "ancillary.monthly": "other_rights",
 	"legacy.edition_due": "screen", "legacy.proposal_lapse": "back_catalogue", "legacy.monthly": "back_catalogue",
-	"media.showcase": "megaphone", "media.daily": "news",
+	"media.showcase": "megaphone", "media.daily": "news", "publicity.release": "megaphone",
 	"franchise.turn": "handshake", "franchise.lapse": "franchises", "franchise.permit_end": "franchises",
 }
 
@@ -103,7 +103,7 @@ static func news_icon(topic: String) -> String:
 
 ## Inbox kinds are named after what they report ("format.approved", "award_ceremony", "release_opened"...).
 static func mail_icon(kind: String) -> String:
-	for pair in [["industry.people", "talent"], ["industry_outlook", "world"], ["media.rumour", "rumour"], ["media.showcase", "megaphone"], ["media.milestone", "star"], ["media.record", "gauge"], ["media", "news"], ["legacy", "back_catalogue"], ["franchise", "franchises"], ["rights.royalty", "money"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
+	for pair in [["industry.people", "talent"], ["industry_outlook", "world"], ["media.rumour", "rumour"], ["media.showcase", "megaphone"], ["publicity", "megaphone"], ["media.milestone", "star"], ["media.record", "gauge"], ["media", "news"], ["legacy", "back_catalogue"], ["franchise", "franchises"], ["rights.royalty", "money"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
 			["script", "script"], ["release.extra_shows", "cinebook"], ["release.seats_short", "cinebook"], ["release.advance_milestone", "star"], ["release", "box_office"], ["box_office", "box_office"], ["settle", "money"], ["production", "productions"],
 			["stage", "productions"], ["campaign", "megaphone"], ["market", "world"], ["world", "world"], ["year", "world"]]:
 		if kind.find(pair[0]) >= 0:

@@ -17,6 +17,9 @@
  * events of the industry stay behind, with what they changed in people and names.
  * And before T6.10 nobody stood behind the camera and no company made visual
  * effects: remove_crew takes them out of a closed career before it is copied.
+ * And before T6.11 a film had one trailer and nothing else to show:
+ * remove_publicity takes the rest out. What it cost stays paid, and people
+ * who know a film because of it still know it.
  */
 namespace older_saves
 {
@@ -87,6 +90,67 @@ namespace older_saves
         return it == kLeftOut.end() ? std::string() : " WHERE " + it->second;
     }
 
+    /** Takes all triggers away and gives them back, for changes to rows that are otherwise final. */
+    template <class Connection>
+    bool take_triggers(Connection& c, std::vector<std::string>& out)
+    {
+        for (;;)
+        {
+            std::string name, sql;
+            c.query_text("SELECT name FROM sqlite_master WHERE type='trigger' LIMIT 1;", name);
+            if (name.empty()) return true;
+            c.query_text(("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='" + name + "';").c_str(), sql);
+            out.push_back(sql);
+            if (!c.execute(("DROP TRIGGER " + name + ";").c_str())) return false;
+        }
+    }
+
+    /** Takes posters, teasers, songs and planned trailers out of a closed career. */
+    template <class Connection>
+    bool remove_publicity(Connection& c, std::string* why)
+    {
+        std::vector<std::string> steps = {
+            "PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;",
+            "DELETE FROM publicity_item;",
+            "UPDATE journal_entry SET source_key='gone:'||source_key WHERE source_key LIKE 'publicity:%';", // numbers of items are used again
+            "DELETE FROM audience_snapshot WHERE source IN('poster','teaser','song');",
+            "DELETE FROM news_item WHERE template_key LIKE 'publicity.%';",
+            "DELETE FROM inbox_item WHERE kind LIKE 'publicity.%';",
+            "DELETE FROM scheduled_event WHERE kind LIKE 'publicity.%';",
+            "DELETE FROM rule_version WHERE id=32;",
+        };
+        std::vector<std::string> triggers;
+        const auto run = [&](const std::string& sql) {
+            if (c.execute(sql.c_str())) return true;
+            *why = "remove publicity: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        };
+        if (!take_triggers(c, triggers)) { *why = "remove publicity: triggers"; return false; }
+        steps.insert(steps.end(), triggers.begin(), triggers.end());
+        steps.insert(steps.end(), {"COMMIT;", "PRAGMA foreign_keys=ON;"});
+        for (const std::string& sql : steps)
+        {
+            if (!run(sql)) return false;
+        }
+        std::int64_t lost = -1;
+        c.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", lost);
+        if (lost != 0) *why = "remove publicity: " + std::to_string(lost) + " rows still point at it";
+        return lost == 0;
+    }
+
+    /** The same for the file of a closed career. */
+    template <class Connection>
+    bool remove_publicity_from(const std::string& path, std::string* why)
+    {
+        Connection c;
+        if (!c.open(path))
+        {
+            *why = "remove publicity: cannot open " + path;
+            return false;
+        }
+        return remove_publicity(c, why);
+    }
+
     /**
      * Takes the people behind the camera and the effects companies out of a
      * closed career, with everything that refers to them. What studios paid
@@ -102,13 +166,10 @@ namespace older_saves
             *why = "remove crew: " + std::string(c.last_error()) + " in " + sql;
             return false;
         };
+        if (!remove_publicity(c, why)) return false;
         if (!run("PRAGMA foreign_keys=OFF;") || !run("BEGIN IMMEDIATE;")) return false;
         std::vector<std::string> triggers;
-        for (std::string name = text("SELECT name FROM sqlite_master WHERE type='trigger' LIMIT 1;"); !name.empty(); name = text("SELECT name FROM sqlite_master WHERE type='trigger' LIMIT 1;"))
-        {
-            triggers.push_back(text("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='" + name + "';"));
-            if (!run("DROP TRIGGER " + name + ";")) return false;
-        }
+        if (!take_triggers(c, triggers)) return false;
         const char* first[] = {
             "DELETE FROM commitment WHERE status='open' AND source_key LIKE 'effects:%';",
             "DELETE FROM person WHERE id IN(SELECT person_id FROM person_profession WHERE is_primary=1 AND profession IN('cinematographer','composer','editor'));",

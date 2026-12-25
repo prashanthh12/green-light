@@ -1,5 +1,7 @@
 #include "film_facts.h"
 
+#include "publicity.h"
+
 #include "streaming_rights.h"
 #include "studio_operations.h"
 
@@ -201,6 +203,7 @@ namespace greenlight::application::career::rights_detail
             while (q.next()) f.composer[q.col_i(0)] = q.col_i(1);
             if (!q.ok()) return q.fail_into(e);
         }
+        if (!songs_value_bp(conn, f.project_id, f.songs_bp, e)) return false;
         std::int64_t scored = 0, score_sum = 0;
         {
             Sql q(conn,

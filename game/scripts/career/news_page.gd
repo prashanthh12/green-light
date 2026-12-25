@@ -102,7 +102,7 @@ func _build() -> void:
 	_news_box = panes[1]
 	var filters: HBoxContainer = hq._filters(panes[0])
 	hq._option(filters, [["Front page", "front"], ["About your studio", "mine"], ["All stories", ""], ["Announced", "official"], ["Reported", "reported"], ["Rumours", "rumour"],
-		["Box office", "box_office"], ["Reviews", "reviews"], ["Trailers", "trailer"], ["Awards", "awards"], ["Deals", "deal"], ["Series", "franchise"], ["Showcases", "showcase"], ["Records", "record"], ["Milestones", "milestone"], ["People and studios", "industry"]],
+		["Box office", "box_office"], ["Reviews", "reviews"], ["Trailers and songs", "trailer"], ["Awards", "awards"], ["Deals", "deal"], ["Series", "franchise"], ["Showcases", "showcase"], ["Records", "record"], ["Milestones", "milestone"], ["People and studios", "industry"]],
 		func(v) -> void: _news_table.set_filter("role", v))
 	_news_table = _table(panes[0], {"kind": "news", "role": "front"}, [
 		{"key": "published_at", "title": "Date", "fmt": "date", "sort": "published", "width": 95, "expand": false},
@@ -290,7 +290,7 @@ func _render_story() -> void:
 	_forget_tables_in(_news_box)
 	if _story.is_empty():
 		_news_box.add_child(CareerTheme.heading("The presses are ready", 20))
-		_news_box.add_child(CareerTheme.muted("Announcements, trailers, openings, reviews, awards and deals all make the news on the day they happen. Rumours do too, and they are always marked as rumours.", 14))
+		_news_box.add_child(CareerTheme.muted("Announcements, posters, songs, trailers, openings, reviews, awards and deals all make the news on the day they happen. Rumours do too, and they are always marked as rumours.", 14))
 		return
 	var s := _story
 	var sure := String(s.get("reliability", ""))

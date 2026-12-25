@@ -10,6 +10,7 @@
 #include "media.h"
 #include "rereleases.h"
 #include "premium_formats.h"
+#include "publicity.h"
 #include "ancillary_rights.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
@@ -1426,6 +1427,63 @@ namespace greenlight::application::career
 
     namespace
     {
+        /** What one of its people gives to a film. */
+        bool add_person(SqliteConnection& conn, const ContractRow& k, QualityInputs& in, std::string* e)
+        {
+            std::int64_t craft = 0;
+            if (!person_attr(conn, k.person_id, "craft", craft, e)) return false;
+            if (k.role_kind == "director")
+            {
+                in.director_craft = craft;
+                return person_attr(conn, k.person_id, "reliability", in.director_reliability, e);
+            }
+            if (k.role_kind == "lead_actor")
+            {
+                std::int64_t presence = 0;
+                if (!person_attr(conn, k.person_id, "screen_presence", presence, e)) return false;
+                const std::int64_t w = k.billing == 1 ? 2 : 1;
+                in.lead_weighted_sum += w * ((craft * 60 + presence * 40) / 100);
+                in.lead_weight += w;
+            }
+            else if (k.role_kind == "supporting_actor")
+            {
+                in.supporting_craft_sum += craft;
+                ++in.supporting_count;
+            }
+            return true;
+        }
+
+        /** What the script, the money and the mishaps give to it. */
+        bool add_film(SqliteConnection& conn, const ProjectInfo& p, QualityInputs& in, std::string* e)
+        {
+            {
+                Sql q(conn, "SELECT hidden_quality FROM script_revision WHERE project_id=? ORDER BY revision_no DESC LIMIT 1;");
+                q.i(p.id);
+                if (q.next()) in.screenplay = q.col_i(0);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (!cost_worth(conn, p.company_id, kGenreNormTickets, in.genre_norm_minor, e)) return false;
+            if (genre_is_effects_heavy(p.genre)) in.genre_norm_minor = in.genre_norm_minor * 3 / 2;
+            in.budget_minor = p.production_budget;
+            in.incidents = p.incidents;
+            return true;
+        }
+
+        CrewQuality judge(const ProjectInfo& p, const QualityInputs& in, const CrewWork& crew, std::int64_t scale)
+        {
+            BudgetTier tier = BudgetTier::Mid;
+            parse_budget_tier(p.budget_tier, tier);
+            CrewQuality made;
+            if (crew.applies) made = compute_crew_quality(in, crew, p.genre, tier);
+            else made.film = compute_quality(in);
+            if (realistic(scale))
+            {
+                widen(made.film);
+                for (std::int64_t* score : {&made.cinematography, &made.editing, &made.music, &made.effects}) *score = wide_rating(*score);
+            }
+            return made;
+        }
+
         /** Movie, credits, hidden quality, screening estimate, final fees, releases. */
         bool complete_project(StudioContext& ctx, const ProjectInfo& p, std::string* e)
         {
@@ -1447,55 +1505,17 @@ namespace greenlight::application::career
             {
                 Sql cr(conn, "INSERT INTO movie_credit(movie_id,person_id,role_kind,billing_order) VALUES(?,?,?,?);");
                 cr.i(movie_id).i(k.person_id).t(k.role_kind).i(k.billing);
-                if (!cr.exec(e)) return false;
-                std::int64_t craft = 0;
-                if (!person_attr(conn, k.person_id, "craft", craft, e)) return false;
-                if (k.role_kind == "director")
-                {
-                    in.director_craft = craft;
-                    if (!person_attr(conn, k.person_id, "reliability", in.director_reliability, e)) return false;
-                }
-                else if (k.role_kind == "lead_actor")
-                {
-                    std::int64_t presence = 0;
-                    if (!person_attr(conn, k.person_id, "screen_presence", presence, e)) return false;
-                    const std::int64_t w = k.billing == 1 ? 2 : 1;
-                    in.lead_weighted_sum += w * ((craft * 60 + presence * 40) / 100);
-                    in.lead_weight += w;
-                }
-                else if (k.role_kind == "supporting_actor")
-                {
-                    in.supporting_craft_sum += craft;
-                    ++in.supporting_count;
-                }
+                if (!cr.exec(e) || !add_person(conn, k, in, e)) return false;
             }
-            {
-                Sql q(conn, "SELECT hidden_quality FROM script_revision WHERE project_id=? ORDER BY revision_no DESC LIMIT 1;");
-                q.i(p.id);
-                if (q.next()) in.screenplay = q.col_i(0);
-                if (!q.ok()) return q.fail_into(e);
-            }
-            if (!cost_worth(conn, p.company_id, kGenreNormTickets, in.genre_norm_minor, e)) return false;
-            if (genre_is_effects_heavy(p.genre)) in.genre_norm_minor = in.genre_norm_minor * 3 / 2;
-            in.budget_minor = p.production_budget;
-            in.incidents = p.incidents;
+            if (!add_film(conn, p, in, e)) return false;
             in.noise = uniform_i64(ctx.rng(), -kQualityNoise, kQualityNoise);
             if (!franchise_film_finished(ctx, p.id, movie_id, e)) return false;
             std::int64_t scale = 1;
             if (!money_scale(conn, scale, e)) return false;
             CrewWork crew;
             if (!load_crew_work(conn, p.id, crew, e)) return false;
-            BudgetTier tier = BudgetTier::Mid;
-            parse_budget_tier(p.budget_tier, tier);
-            CrewQuality made;
-            if (crew.applies) made = compute_crew_quality(in, crew, p.genre, tier);
-            else made.film = compute_quality(in);
-            QualityResult& q = made.film;
-            if (realistic(scale))
-            {
-                widen(q);
-                for (std::int64_t* score : {&made.cinematography, &made.editing, &made.music, &made.effects}) *score = wide_rating(*score);
-            }
+            const CrewQuality made = judge(p, in, crew, scale);
+            const QualityResult& q = made.film;
             const std::int64_t overall = q.overall;
             const std::int64_t screenplay = q.screenplay;
             const std::int64_t direction = q.direction;
@@ -1755,6 +1775,32 @@ namespace greenlight::application::career
                             error_message);
     }
 
+    bool studio_detail::film_so_far(SqliteConnection& conn, const ProjectInfo& p, std::int64_t& out, std::string* e)
+    {
+        {
+            Sql q(conn, "SELECT a.overall_score FROM quality_assessment a JOIN movie m ON m.id=a.movie_id WHERE m.project_id=? ORDER BY a.assessed_at DESC,a.id DESC LIMIT 1;");
+            q.i(p.id);
+            if (q.next())
+            {
+                out = q.col_i(0);
+                return true;
+            }
+            if (!q.ok()) return q.fail_into(e);
+        }
+        QualityInputs in;
+        std::vector<ContractRow> contracts;
+        CrewWork crew;
+        std::int64_t scale = 1;
+        if (!active_contracts(conn, p.id, contracts, e)) return false;
+        for (const ContractRow& k : contracts)
+        {
+            if (!add_person(conn, k, in, e)) return false;
+        }
+        if (!add_film(conn, p, in, e) || !money_scale(conn, scale, e) || !load_crew_work(conn, p.id, crew, e)) return false;
+        out = judge(p, in, crew, scale).film.overall;
+        return true;
+    }
+
     bool handle_stage_end(EventContext& ectx, std::string* error_message)
     {
         StudioContext ctx = StudioContext::for_event(ectx);
@@ -1937,7 +1983,7 @@ namespace greenlight::application::career
         Sql st(conn, "UPDATE project SET stage='cancelled' WHERE id=?;");
         st.i(p.id);
         if (!st.exec(&e)) return from_error(e);
-        if (!franchise_cancelled(ctx, p.id, &e) || !effects_cancelled(ctx, p.id, &e)) return from_error(e);
+        if (!franchise_cancelled(ctx, p.id, &e) || !effects_cancelled(ctx, p.id, &e) || !publicity_cancelled(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id, "{\"pay_or_play_minor\":" + num(paid_out) + "}");
     }
 
@@ -2002,48 +2048,10 @@ namespace greenlight::application::career
 
     OpResult op_release_trailer(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
     {
-        SqliteConnection& conn = ctx.conn();
-        CompanyInfo c;
-        ProjectInfo p;
-        OpResult r = load_owned(ctx, actor, project_id, c, p);
-        if (!r.ok) return r;
-        if (p.stage != "release_ready") return OpResult::error("invalid_stage", "A trailer is cut from the finished film.");
-        if (!p.announced_at.has_value()) return OpResult::error("invalid_stage", "Announce the project before releasing a trailer.");
-        if (p.trailer_at.has_value()) return OpResult::error("invalid_command", "The trailer is already out.");
-        std::string e;
-        std::int64_t floor = 0;
-        if (!cost_worth(conn, actor, kTrailerMinTickets, floor, &e)) return from_error(e);
-        const std::int64_t cost = std::max(floor, p.production_budget * kTrailerPctOfBudget / 100);
-        if (!pc::pay_expense(conn, actor, c.currency, pc::kAccountMarketing, cost, "trailer:" + num(p.id), group_of(p.id),
-                             "Trailer: " + p.title, ctx.now(), std::nullopt, nullptr, &e))
-        {
-            return from_error(e);
-        }
-        std::int64_t quality = 5000;
-        {
-            Sql q(conn,
-                "SELECT a.overall_score FROM quality_assessment a JOIN movie m ON m.id=a.movie_id WHERE m.project_id=? "
-                "ORDER BY a.assessed_at DESC,a.id DESC LIMIT 1;");
-            q.i(p.id);
-            if (q.next()) quality = q.col_i(0);
-            if (!q.ok()) return from_error(q.error());
-        }
-        const std::int64_t now = ctx.now();
-        Sql camp(conn,
-            "INSERT INTO campaign(project_id,company_id,market_id,kind,budget_minor,spent_minor,currency_code,weeks,started_at,ends_at,status) "
-            "VALUES(?,?,?,'trailer',?,?,?,0,?,?,'completed');");
-        camp.i(p.id).i(actor).i(c.home_market_id).i(cost).i(cost).t(c.currency).i(now).i(now);
-        if (!camp.exec(&e)) return from_error(e);
-        const std::int64_t campaign_id = pc::last_insert_id(conn);
-        std::int64_t aw = 0, an = 0;
-        if (!latest_audience(conn, p.id, c.home_market_id, aw, an, &e)) return from_error(e);
-        const std::int64_t noise = uniform_i64(ctx.rng(), -kTrailerNoise, kTrailerNoise);
-        const std::int64_t delta = (quality - 5000) / 5 + noise;
-        if (!insert_snapshot(conn, p.id, c.home_market_id, now, aw + 500, an + delta, campaign_id, "trailer", &e)) return from_error(e);
-        Sql upd(conn, "UPDATE project_plan SET trailer_at=? WHERE project_id=?;");
-        upd.i(now).i(p.id);
-        if (!upd.exec(&e)) return from_error(e);
-        return OpResult::success(p.id, "{\"cost_minor\":" + num(cost) + ",\"anticipation_change\":" + num(delta) + "}");
+        StudioArgs args; // since ADR 0025 the first of two trailers, shown at once
+        args.project_id = project_id;
+        args.material = "trailer";
+        return op_plan_publicity(ctx, actor, args);
     }
 
     OpResult op_start_campaign(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, std::int64_t market_id,
@@ -2277,6 +2285,7 @@ namespace greenlight::application::career
             {StudioAction::DenyRumour, "deny_rumour"}, {StudioAction::AskExtraShows, "ask_extra_shows"},
             {StudioAction::AskEffects, "ask_effects"}, {StudioAction::AcceptEffects, "accept_effects"},
             {StudioAction::BargainEffects, "bargain_effects"},
+            {StudioAction::PlanPublicity, "plan_publicity"}, {StudioAction::CancelPublicity, "cancel_publicity"},
         };
     }
 
@@ -2353,6 +2362,7 @@ namespace greenlight::application::career
                 for (const auto& [kind, id] : a.items) s += "|i" + num(static_cast<std::int64_t>(kind.size())) + ":" + kind + ":" + num(id);
             }
             if (a.level != 0 || a.bid_id != 0) s += "|e" + num(a.level) + ":" + num(a.bid_id);
+            if (!a.material.empty() || a.item_id != 0) s += "|p" + num(static_cast<std::int64_t>(a.material.size())) + ":" + a.material + ":" + num(a.item_id);
             return s;
         }
     }
@@ -2451,6 +2461,8 @@ namespace greenlight::application::career
         case StudioAction::CancelShowcase: r = op_cancel_showcase(ctx, actor, a.showcase_id); break;
         case StudioAction::DenyRumour: r = op_deny_rumour(ctx, actor, a.rumour_id); break;
         case StudioAction::AskExtraShows: r = op_ask_extra_shows(ctx, actor, a.project_id, a.market_id); break;
+        case StudioAction::PlanPublicity: r = op_plan_publicity(ctx, actor, a); break;
+        case StudioAction::CancelPublicity: r = op_cancel_publicity(ctx, actor, a.item_id); break;
         case StudioAction::AskEffects: r = op_ask_effects(ctx, actor, a.project_id, a.level); break;
         case StudioAction::AcceptEffects: r = op_accept_effects(ctx, actor, a.bid_id); break;
         case StudioAction::BargainEffects: r = op_bargain_effects(ctx, actor, a.bid_id, a.amount_minor); break;
