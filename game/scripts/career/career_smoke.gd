@@ -11,6 +11,7 @@ extends Node
 # Exit code = number of failed checks.
 
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
+const LoadScreen = preload("res://scripts/career/load_screen.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const CareerTheme = preload("res://themes/career_theme.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
@@ -271,13 +272,18 @@ func _run_all() -> void:
 	await _shot("04_load_career")
 	# The save was written moments ago, so the time shown must be close to this device's own clock.
 	var played := ""
+	var takes := ""
 	for l in app.find_children("*", "Label", true, false):
 		if l.text.find("Last played ") >= 0:
-			played = l.text.get_slice("Last played ", 1).trim_suffix(".")
+			played = l.text.get_slice("Last played ", 1).get_slice(". Takes ", 0)
+			takes = l.text.get_slice(". Takes ", 1)
 	var clock := Time.get_datetime_string_from_system(false, true)
 	_check("GD-T2-013", "Load Career shows when a career was last played on this device's clock",
 		played != "" and absi(Time.get_unix_time_from_datetime_string(clock) - Time.get_unix_time_from_datetime_string(played)) < 900,
 		"shown='%s' clock='%s'" % [played, clock])
+	var size := int(client.list_careers()[0].get("size_bytes", 0))
+	_check("GD-T7-001", "Load Career says how much room a save takes", size > 500_000 and takes == LoadScreen.size_text(size) + "."
+		and LoadScreen.size_text(300_000_000) == "286 MB" and LoadScreen.size_text(3_000_000_000) == "2.8 GB", "%s for %d bytes" % [takes, size])
 
 	await _run_t3(uuid)
 	await _run_t4(uuid)
@@ -1993,13 +1999,14 @@ func _run_rights(uuid: String) -> void:
 	await _frames(2)
 	await _shot("87b_rights_royalties")
 	# Dates and periods are written out: the next showing, and the months of the sales chart.
+	# A film can be on television in several countries, and each agreement has its next showing.
 	var dated := 0
 	for l in page._detail.find_children("*", "Label", true, false):
 		if l.text.begins_with("Next on 20"):
-			dated += 1
+			dated |= 1
 	for c in page._detail.find_children("*", "Control", true, false):
 		if c is BarStrip and not c.is_queued_for_deletion() and c.caption.begins_with("20") and c.caption.find(" to 20") > 0:
-			dated += 1
+			dated |= 2
 	var viewers := 0
 	var shown := 0
 	for a in client.query({"kind": "rights_airings", "entity_id": int(tv.get("id", 0)) if not tv.is_empty() else -1, "limit": 50}).get("rows", []):
@@ -2024,7 +2031,7 @@ func _run_rights(uuid: String) -> void:
 	hq.profile().hide()
 	_check("GD-T6-026", "the network shows the film and counts its viewers; the label reports monthly sales; the film's profile lists who holds its rights",
 		shown > 0 and viewers > 0 and viewers == int(now_tv.get("units", 0)) and int(now_tv.get("paid_minor", 0)) == int(now_tv.get("fee_minor", -1)) and statements.size() >= 2 and albums > 0
-		and albums == int(now_music.get("units", 0)) and on_profile >= 2 and dated == 2,
+		and albums == int(now_music.get("units", 0)) and on_profile >= 2 and dated == 3,
 		"talk=%s tv=%s shown=%d viewers=%d music=%s months=%d albums=%d profile=%d dated=%d" % [str(tv_talk), str(now_tv), shown, viewers, str(now_music), statements.size(), albums, on_profile, dated])
 
 	# A remake: bid for the cheapest foreign success, sign, and start the new film from the page.

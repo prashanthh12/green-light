@@ -331,7 +331,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
+            CHECK(pc::latest_career_schema_version() == 20, "migration 020 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -373,7 +373,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 19, "upgraded to schema 19");
+        CHECK(scalar(c, "PRAGMA user_version;") == 20, "upgraded to schema 20");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");

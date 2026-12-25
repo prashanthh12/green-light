@@ -588,7 +588,7 @@ namespace
 
     bool pb001_rules(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
+        CHECK(pc::latest_career_schema_version() == 20, "migration 020 is the latest");
         // Songs: many where film music is loved, more for a musical.
         CHECK(ac::songs_of_film("IND", "romance") == 5 && ac::songs_of_film("IND", "musical") == 6 && ac::songs_of_film("USA", "drama") == 2, "how many songs a film has: " + n(ac::songs_of_film("USA", "drama")));
         for (const char* market : {"IND", "USA", "GBR", "JPN", "NGA", "FRA", "CHN", "BRA"})
@@ -676,7 +676,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = old.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 19 && state_of(old).current_minute == now, "upgraded to schema 19, at the same minute");
+        CHECK(scalar(c, "PRAGMA user_version;") == 20 && state_of(old).current_minute == now, "upgraded to schema 20, at the same minute");
         CHECK(text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=32;") == "t6-publicity-1/provisional" && scalar(c, "SELECT count(*) FROM publicity_item;") == 0, "the rules are there, and nothing has been shown");
         CHECK(option(old, project, "teaser").status == "open" && option(old, project, "trailer").status == "waiting" && option(old, project, "song").status == "open", "a film in the making can use all of it");
@@ -1034,6 +1034,7 @@ namespace
         ac::CareerService svc(fresh_dir(name));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, seed), why));
         SqliteConnection& c = svc.writer();
+        CHECK(c.execute("UPDATE archive_rule SET keep_years=0 WHERE id=1;"), "every payment of these years stays, to be checked"); // the world is the same (LC-002)
         const std::int64_t begin = state_of(svc).current_minute;
         for (int y = 1; y <= years; ++y)
         {

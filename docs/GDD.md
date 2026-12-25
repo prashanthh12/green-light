@@ -56,7 +56,7 @@ Proposed cadence: hourly booking and live release updates; daily project progres
 
 Each market has population, cinema demand, income, inflation, ticket prices, screen capacity, exchange rates, taxes, OTT adoption and technology availability. Markets evolve over time. Studio accounts track cash, committed costs, receivables, liabilities, production spending, marketing and contractual revenues. Separate cash received, accrued earnings, gross revenue and profit. Model local currency settlements and conversion consistently.
 
-Implemented in T6.7 with provisional rules (ADR 0021): population grows at a rate for each country, cinema-going grows, holds or shrinks for some years at a time within limits, inflation and demand return to the country's own level, and cinemas build or close screens. Income, taxes and technology availability are not modelled.
+Implemented in T6.7 with provisional rules (ADR 0021): population grows at a rate for each country, cinema-going grows, holds or shrinks for some years at a time within limits, inflation and demand return to the country's own level, that level of inflation slowly nears 3% (T7.1, provisional), and cinemas build or close screens. Income, taxes and technology availability are not modelled.
 
 Implemented in T6.9 with provisional rules (ADR 0023): a normal world has nineteen countries with their real number of cinema screens, 198,168 of about 220,000 in the world. No single film gets all of them: at most half of a chain's standard screens. People ask for what the cinemas of their country can pay, and countries differ in how much they like films from abroad.
 
@@ -211,6 +211,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Nineteen countries with real cinema screens; a film never gets all screens | Confirmed by the owner (T6.9, ADR 0023); pay, taste and taxes of each country are provisional |
 | DOP, music director and editor hired like the cast; visual effects by contract from companies | Implemented with provisional rules (T6.10, ADR 0024); numbers await approval |
 | First look poster, teaser, songs and two trailers, each on a day the studio chooses | Approved by the owner; implemented with provisional numbers (T6.11, ADR 0025) |
+| Careers of a hundred years: rivals' old details become weekly and yearly sums, the player's studio keeps everything | Implemented with a provisional rule (T7.1, ADR 0026); how long details stay awaits approval |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |
 | Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |

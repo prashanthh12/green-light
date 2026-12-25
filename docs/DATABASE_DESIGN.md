@@ -345,7 +345,7 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 - A `rule_version` with id 30 marks a career whose countries have their real number of screens. Careers without it keep the cinemas, pay and taste they were made with.
 - Several markets may share a row of `currency`, and therefore one row of `exchange_rate` per month. Nothing identifies a market by its currency.
 - `is_player`, `visits` and `screens` in the read model `markets` are worked out from the tables above; nothing new is stored.
-- The career connection has settings of its own (`SqliteDatabaseConfig::career()`, ADR 0007): 48 MB of page cache, a checkpoint every 8,000 pages, and one query plan for each statement whatever its values. WAL and `synchronous=FULL` stay.
+- The career connection has settings of its own (`SqliteDatabaseConfig::career()`, ADR 0007): 96 MB of page cache, a log that is copied into the save on a thread of its own every 8,000 pages (`WalCheckpointer`, T7.1), and one query plan for each statement whatever its values. WAL and `synchronous=FULL` stay.
 
 **Implemented (T6.10, migration `018_crew_and_vfx.sql`, provisional rules `t6-crew-1`, ADR 0024):**
 - `project_role`, `movie_credit`, `person_profession`, `industry_base` and `industry_change` allow `cinematographer`, `composer` and `editor`; `award_category` allows `best_cinematography`, `best_music`, `best_editing` and `best_effects`; `company_role` allows `effects`. These tables were rebuilt to widen their checks; every row keeps its id.
@@ -488,6 +488,15 @@ Use aggregates rather than a row per audience member or seat. Minute booking buc
 
 The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 screen records and one million financial records in a large-world test. Use incremental dataset sizes and fixed seeds. Measure median/p95 query latency, write throughput, database growth, peak memory, frame time and sustained Android battery/thermal behaviour. MVP targets from TDD: p95 search <=100 ms Windows / <=200 ms Android; career load <=3 s / <=5 s; peak memory aspirational <=1 GB / <=500 MB. These targets are not achieved measurements. Avoid one connection/thread per company; one writer, bounded readers. Batch writes and index only demonstrated access paths. Test real low/mid-range devices before committing maximum world size.
 
+**Implemented (T7.1, migration `020_archive.sql`, ADR 0026):** the retention rule this section asks for. Only details of rival companies older than a full calendar year are condensed; how long they stay is provisional.
+- `archive_rule`: one row. `keep_years` (1; 0 means for ever) and `detail_from`, the first minute whose details are complete. The line only moves forward.
+- `release_week`: one row for each run, country, week from Friday and format, with the sums of its days. Never changed or deleted.
+- `archived_run`, `archived_licence` (with the minute until which its weeks became one row for each country) and `closed_books` (company, currency, minute): what has been condensed. Triggers accept only what lies before `detail_from`, and never the player's studio.
+- The settlements of a contract become one with the source key `archive:<contract>`; the entries of a company become one closing entry a year in the group `archive`, dated the last minute of that year, with what is left on every account. A second entry (source key ending in `:result`) moves income, costs and the exchange of currencies to the owner's equity `3000`, so these accounts do not grow for a hundred years. A payment or audition that named one of them names the closing entry now.
+- The triggers that keep days, settlements, reports and entries from being deleted still do. They let a row go only when what it belongs to is marked as condensed, and `line_condensed` takes the line off `account_total`, so a balance is the sum of its lines at every moment.
+- New indexes answer "who points to this row" for the rows that are deleted (`journal_reversal`, `obligation_entry`, `audition_entry`, `inbox_event`, `extra_show_request_shows`) and questions about one film or buyer (`release_run_by_project`, `rights_grant_by_spending`, `ancillary_grant_by_spending`).
+- Freed pages are used again; the file does not shrink.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |
@@ -521,7 +530,7 @@ The reference SQL has been smoke-tested in the local Python SQLite runtime for s
 | Tax, expense and fee ordering | Explicit policy snapshot and allocation trace | Financial settlement implementation |
 | OTT valuation | Versioned offers, grants and performance metrics | OTT implementation |
 | Award scoring | Versioned eligibility and persisted results | Awards implementation |
-| Maximum world size / archive policy | Indexed aggregate model; benchmark first | Production scale release |
+| Maximum world size / archive policy | Implemented with a provisional rule (T7.1, ADR 0026) | Owner approval of how long details stay; measurements on the Pixel 7 |
 | Brand names, UI, cloud sync | Separate assets/settings, no hardcoded brands | Relevant future modules |
 
 Do not store 70%/50% as defaults; no such final rule was approved. Future changes require GDD/TDD/DDD updates and migrations where necessary. The proposed shared-company model, singleton career, minor-unit amounts, allocation weights, separate correction records and consolidated SQL are technical design choices for review, not new confirmed gameplay mechanics.

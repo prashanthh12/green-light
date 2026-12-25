@@ -128,19 +128,24 @@ namespace greenlight::application::career
         return q.ok() ? true : q.fail_into(e);
     }
 
+    std::int64_t usual_inflation_bp(std::int64_t at_start_bp, std::int64_t years) noexcept
+    {
+        return kNormalInflationBp + (at_start_bp - kNormalInflationBp) * kInflationHalfYears / (kInflationHalfYears + std::max<std::int64_t>(0, years));
+    }
+
     bool load_market_drift(SqliteConnection& conn, std::int64_t at, std::map<std::int64_t, MarketDrift>& out, std::string* e)
     {
         out.clear();
         const cal::CivilDate date = cal::date_from_minute(at);
         Sql q(conn,
-            "SELECT m.id,m.code,f.inflation_bp,f.demand_index,f.admissions_per_capita_milli,c.from_minute,c.yearly_bp,c.from_admissions_milli FROM market m "
+            "SELECT m.id,m.code,f.inflation_bp,f.demand_index,f.admissions_per_capita_milli,c.from_minute,c.yearly_bp,c.from_admissions_milli,f.at_minute FROM market m "
             "JOIN market_snapshot f ON f.market_id=m.id AND f.at_minute=(SELECT min(x.at_minute) FROM market_snapshot x WHERE x.market_id=m.id) "
             "LEFT JOIN market_course c ON c.market_id=m.id AND c.from_minute=(SELECT max(y.from_minute) FROM market_course y WHERE y.market_id=m.id AND y.from_minute<?) ORDER BY m.id;");
         q.i(at);
         while (q.next())
         {
             MarketDrift d;
-            d.inflation_bp = q.col_i(2);
+            d.inflation_bp = usual_inflation_bp(q.col_i(2), date.year - cal::date_from_minute(q.col_i(8)).year);
             d.demand_index = q.col_i(3);
             d.growth_bp = population_growth_bp(q.col_t(1), date.year);
             const std::int64_t first = q.col_i(4);
@@ -310,7 +315,9 @@ namespace greenlight::application::career
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
-            Sql q(conn, "SELECT person_id,market_id,rating,max(at_minute) FROM person_popularity GROUP BY person_id,market_id;");
+            Sql q(conn,
+                "SELECT p.id,m.id,r.rating FROM person p CROSS JOIN market m CROSS JOIN person_popularity r ON r.person_id=p.id AND r.market_id=m.id "
+                "AND r.at_minute=(SELECT max(x.at_minute) FROM person_popularity x WHERE x.person_id=p.id AND x.market_id=m.id);");
             while (q.next())
             {
                 const auto it = at.find(q.col_i(0));
@@ -1122,7 +1129,7 @@ namespace greenlight::application::career
             num(kNewStudioReputationHi) + "],\"plans\":[" + num(kGrowFilms) + "," + num(kShrinkFilms) + "," + num(kMostSlate) + "],\"bolder\":[" + num(kBolder) + "," + num(kBoldest) + "],\"reputation_loss_pct\":[" + num(kPassingYearPct) + "," + num(kQuietYearPct) + "," + num(kReputationKept) + "]" +
             ",\"player_closes\":\"never\"},\"countries\":{\"course_years\":[" + num(kCourseYearsLo) + "," + num(kCourseYearsHi) + "],\"grow_bp\":[" + num(kGrowLoBp) + "," + num(kGrowHiBp) + "],\"shrink_bp\":[" + num(kShrinkLoBp) + "," +
             num(kShrinkHiBp) + "],\"steady_bp\":" + num(kSteadyBp) + ",\"limits_pct\":[" + num(kLeastAdmissionsPct) + "," + num(kMostAdmissionsPct) + "],\"return_months\":{\"inflation\":" + num(kInflationReturnMonths) + ",\"demand\":" +
-            num(kDemandReturnMonths) + "},\"population\":\"growth of 2026, " + num(kPopulationSlowdownPct) + "% less every year\",\"screens_step_pct\":" + num(kScreensStepPct) + "},\"size_of_the_industry\":\"with the square root of cinema-going\",\"news\":[" + num(kNotedPerson) + "," + num(kNotedNewcomer) + "," + num(kNotedTurnBp) + "]}";
+            num(kDemandReturnMonths) + "},\"usual_inflation\":{\"nears_bp\":" + num(kNormalInflationBp) + ",\"half_the_way_years\":" + num(kInflationHalfYears) + "},\"population\":\"growth of 2026, " + num(kPopulationSlowdownPct) + "% less every year\",\"screens_step_pct\":" + num(kScreensStepPct) + "},\"size_of_the_industry\":\"with the square root of cinema-going\",\"news\":[" + num(kNotedPerson) + "," + num(kNotedNewcomer) + "," + num(kNotedTurnBp) + "]}";
         Sql ins(conn, "INSERT OR IGNORE INTO rule_version(id,module,version,status,config_hash,config_json) VALUES(?,?,?,?,?,?);");
         ins.i(kRuleLongTerm).t("long_term").t(kLongTermVersion).t("provisional").t(core::hash::to_hex64(core::hash::fnv1a64(config))).t(config);
         if (!ins.exec(&e)) return abort(e);

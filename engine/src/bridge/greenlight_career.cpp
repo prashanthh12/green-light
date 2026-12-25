@@ -343,6 +343,7 @@ Array GreenlightCareer::list_careers() const
         d["current_minute"] = l.current_minute;
         d["current_date"] = to_godot(l.current_date);
         d["modified_unix"] = l.modified_unix;
+        d["size_bytes"] = l.size_bytes;
         d["readable"] = l.readable;
         d["error"] = to_godot(l.error);
         out.push_back(d);

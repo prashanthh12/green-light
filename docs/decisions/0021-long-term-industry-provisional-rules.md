@@ -44,7 +44,7 @@ Once a month newcomers arrive. A quarter of the missing places in each country a
 
 - **Population** follows a yearly rate for each country, which slows down a little every year.
 - **Cinema-going** follows a course for three to seven years: growing (1 to 3.5% a year), steady (±0.4%) or shrinking (0.8 to 2.8%). Then a new course is taken. The further a country is from its start, the more likely it comes back. Visits per person stay between 60% and 160% of the start.
-- **Inflation and demand** still move at random every month, but are now drawn back to the country's own level. Before, nothing held them.
+- **Inflation and demand** still move at random every month, but are now drawn back to the country's own level. Before, nothing held them. (Since T7.1 a country's own level of inflation nears 3%, half of the way in ten years; see ADR 0026.)
 - **Cinemas** build or close screens on the first Friday of a year, 6% of a chain at most, towards what the audience can fill. Premium screens stay. (Since ADR 0023 the target is the real number of screens, times how many visits there are compared with the start.)
 - The player sees the course a country is on, but not how long it lasts.
 

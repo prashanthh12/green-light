@@ -65,8 +65,8 @@ func _populate() -> void:
 			# File times are UTC; the player reads this device's clock.
 			var local := int(c.get("modified_unix", 0)) + int(Time.get_time_zone_from_system().get("bias", 0)) * 60
 			var played := Time.get_datetime_string_from_unix_time(local, true)
-			info.add_child(CareerTheme.muted("Founded by %s. In-game date %s, %s world. Last played %s." % [
-				c.get("founder_name", ""), c.get("current_date", ""), c.get("world_preset", ""), played], 13))
+			info.add_child(CareerTheme.muted("Founded by %s. In-game date %s, %s world. Last played %s. Takes %s." % [
+				c.get("founder_name", ""), c.get("current_date", ""), c.get("world_preset", ""), played, size_text(int(c.get("size_bytes", 0)))], 13))
 		else:
 			info.add_child(CareerTheme.heading("Unreadable save", 19, CareerTheme.CORAL_ERR))
 			info.add_child(CareerTheme.muted("%s · %s" % [c.get("uuid", ""), c.get("error", "")], 12))
@@ -79,6 +79,13 @@ func _populate() -> void:
 		open.pressed.connect(func() -> void: _open(uuid, open))
 		row.add_child(open)
 		_list.add_child(card)
+
+
+## What a save takes on this device, in words: "48 MB".
+static func size_text(bytes: int) -> String:
+	if bytes >= 1024 * 1024 * 1024:
+		return "%.1f GB" % (float(bytes) / (1024.0 * 1024.0 * 1024.0))
+	return "%d MB" % maxi(1, roundi(float(bytes) / (1024.0 * 1024.0)))
 
 
 func _open(uuid: String, button: Button) -> void:

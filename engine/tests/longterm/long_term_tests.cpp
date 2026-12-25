@@ -24,6 +24,7 @@
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
 #include "../support/exchange_checks.h"
+#include "../support/archive_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -326,33 +327,35 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM settlement WHERE gross_minor<>tax_minor+net_minor OR net_minor<>exhibitor_minor+distributor_minor+producer_minor;") == 0,
               "every settlement adds up");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
                   "OR s.admissions<>(SELECT COALESCE(sum(d.admissions),0) FROM show_day d WHERE d.settlement_id=s.id) "
-                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id);") == 0,
+                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id));") == 0,
               "settlements equal the show days they cover");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.gross_minor<>(SELECT COALESCE(sum(gross_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.tax_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='tax') "
                   "OR s.distributor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='distributor') "
-                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer');") == 0,
+                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer'));") == 0,
               "settlement lines add up to their settlement");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND l.amount_minor<>"
+                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND s.settled_at>=(SELECT detail_from FROM archive_rule) AND l.amount_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':exh:'||l.circuit_id AND a.code='4300');") == 0,
               "each exhibitor's share is booked as exhibition revenue");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.distributor_minor<>"
+                  "SELECT count(*) FROM settlement s WHERE s.settled_at>=(SELECT detail_from FROM archive_rule) AND s.distributor_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':dist' AND a.code='4200');") == 0,
               "each distributor commission is booked");
+        const std::string condensed = archive_checks::problem(c);
+        CHECK(condensed.empty(), "what was condensed adds up: " + condensed);
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(s.producer_home_minor),0) FROM settlement s "
                   "JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=r.id);") == 0,
               "producer receipts equal settled producer shares");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
+                  "SELECT count(*) FROM release_run r WHERE r.release_at>=(SELECT detail_from FROM archive_rule) AND r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
                   "JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id JOIN company co ON co.id=r.producer_id "
                   "WHERE e.business_group='release:'||r.id AND e.company_id=r.producer_id AND a.code='1000' AND e.currency_code=co.operating_currency);") == 0,
               "producer cash received equals receipts");
@@ -484,7 +487,7 @@ namespace
                         "EXISTS(SELECT 1 FROM ancillary_talk x WHERE x.status='open' AND c.id IN(x.seller_id,x.buyer_id)) OR EXISTS(SELECT 1 FROM release_run r WHERE r.producer_id=c.id AND r.status IN('planned','booking','playing')));") == 0,
               "nobody deals with a closed studio");
         CHECK(scalar(c, "SELECT count(*) FROM industry_change i WHERE i.kind='studio_founded' AND NOT(EXISTS(SELECT 1 FROM studio_profile s WHERE s.company_id=i.company_id) AND EXISTS(SELECT 1 FROM company_role r WHERE r.company_id=i.company_id AND r.role='studio') AND "
-                        "EXISTS(SELECT 1 FROM journal_entry e WHERE e.company_id=i.company_id AND e.source_key='opening:'||i.company_id AND e.state='posted'));") == 0, "a new studio has a character, a business and money");
+                        "EXISTS(SELECT 1 FROM journal_entry e WHERE e.company_id=i.company_id AND (e.source_key='opening:'||i.company_id OR e.source_key LIKE 'archive:'||i.company_id||':%') AND e.state='posted'));") == 0, "a new studio has a character, a business and money");
         CHECK(scalar(c, "SELECT count(*) FROM (SELECT name FROM company GROUP BY name HAVING count(*)>1);") == 0, "every company has its own name");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile WHERE slate_target NOT BETWEEN 1 AND " + n(ac::kMostSlate) + " OR risk_appetite NOT BETWEEN 0 AND 10000;") == 0, "plans stay within bounds");
         // Countries.
@@ -497,7 +500,7 @@ namespace
                         "(SELECT max(x.effective_from) FROM circuit_format x WHERE x.circuit_id=f.circuit_id AND x.format_code=f.format_code)),0);") == 0, "chains keep their halls and at most half of them premium");
         // Money.
         CHECK(scalar(c, "SELECT count(*) FROM (SELECT account_id,sum(debit_minor)-sum(credit_minor) AS total FROM journal_line GROUP BY account_id) l LEFT JOIN account_total t ON t.account_id=l.account_id WHERE t.balance_minor IS NOT l.total;") == 0 &&
-                  scalar(c, "SELECT count(*) FROM account_total;") == scalar(c, "SELECT count(DISTINCT account_id) FROM journal_line;"), "every balance is the sum of its ledger");
+                  scalar(c, "SELECT count(*) FROM account_total t WHERE t.balance_minor<>0 AND NOT EXISTS(SELECT 1 FROM journal_line l WHERE l.account_id=t.account_id);") == 0, "every balance is the sum of its ledger");
         // The books.
         CHECK(scalar(c, "SELECT count(*) FROM (SELECT year FROM studio_year GROUP BY year HAVING min(place)<>1 OR max(place)<>count(*) OR count(DISTINCT place)<>count(*));") == 0, "every studio has its place");
         CHECK(scalar(c, "SELECT count(*) FROM (SELECT year,sum(admissions) AS a FROM studio_year GROUP BY year) s JOIN (SELECT year,sum(admissions) AS a FROM market_year GROUP BY year) m ON m.year=s.year WHERE m.a<>s.a "
@@ -553,7 +556,7 @@ namespace
 
     bool lt001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
+        CHECK(pc::latest_career_schema_version() == 20, "migration 020 is the latest");
         const fs::path root = fresh_dir("lt001");
         std::string uuid, courses;
         std::uint64_t print = 0;
@@ -618,6 +621,8 @@ namespace
         CHECK(ac::course_weights(100, 1000).growing > ac::course_weights(100, 3000).growing, "more room where people seldom go");
         CHECK(ac::population_growth_bp("IND", 2026) > ac::population_growth_bp("IND", 2046) && ac::population_growth_bp("IND", 2099) == 0 && ac::population_growth_bp("JPN", 2030) < 0 && ac::population_growth_bp("XXX", 2026) == ac::kUnknownCountryGrowthBp, "population");
         CHECK(ac::screens_after_year(1000, 5000) == 1000 + 10 * ac::kScreensStepPct && ac::screens_after_year(1000, 100) == 1000 - 10 * ac::kScreensStepPct && ac::screens_after_year(1000, 1003) == 1003 && ac::screens_after_year(5, 9) == 6, "screens move step by step");
+        CHECK(ac::usual_inflation_bp(1'200, 0) == 1'200 && ac::usual_inflation_bp(1'200, 10) == 750 && ac::usual_inflation_bp(1'200, 30) == 525 && ac::usual_inflation_bp(100, 10) == 200 && ac::usual_inflation_bp(300, 77) == 300 && ac::usual_inflation_bp(1'200, -3) == 1'200,
+              "a country's usual inflation nears the normal one: half of the way in ten years");
         for (const ac::MarketTemplate& t : ac::curated_market_templates()) CHECK(t.population_growth_bp >= -100 && t.population_growth_bp <= 300 && t.population_growth_bp != 0, std::string("a growth rate for ") + t.name);
         return true;
     }
@@ -676,7 +681,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 19 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
+        CHECK(scalar(c, "PRAGMA user_version;") == 20 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT count(*) FROM market_course WHERE from_minute=(SELECT max(at_minute) FROM market_snapshot);") == scalar(c, "SELECT count(*) FROM market;") && changes(c, "1") == 0, "countries take a course from today's figures; nothing is made up about the past");
         REQUIRE(advance_to(svc, date(2027, 2U, 2U), why));
         CHECK(scalar(c, "SELECT count(*) FROM market_year WHERE year=2026;") == scalar(c, "SELECT count(*) FROM market;") && scalar(c, "SELECT count(*) FROM inbox_item WHERE title='Industry outlook 2027';") == 1, "its first January");
@@ -945,7 +950,8 @@ namespace
             CHECK(scalar(c, "SELECT count(DISTINCT course) FROM market_course;") == 3 && scalar(c, "SELECT count(*) FROM market_course;") >= 5 * 9, "countries changed course many times");
             CHECK(scalar(c, "SELECT count(*) FROM market_course a JOIN market_course b ON b.market_id=a.market_id AND b.from_minute>a.from_minute AND b.from_minute<a.until_minute;") == 0, "one after the other");
             CHECK(scalar(c, "SELECT count(*) FROM market_year;") == 60 * 5 && scalar(c, "SELECT count(*) FROM inbox_item WHERE kind='industry_outlook';") == 60, "sixty years of books and letters");
-            CHECK(scalar(c, "SELECT count(*) FROM market_snapshot s JOIN market_snapshot f ON f.market_id=s.market_id AND f.at_minute=(SELECT min(x.at_minute) FROM market_snapshot x WHERE x.market_id=s.market_id) WHERE abs(s.inflation_bp-f.inflation_bp)>400;") == 0, "prices never run away");
+            CHECK(scalar(c, "SELECT count(*) FROM market_snapshot s JOIN market_snapshot f ON f.market_id=s.market_id AND f.at_minute=(SELECT min(x.at_minute) FROM market_snapshot x WHERE x.market_id=s.market_id) WHERE s.inflation_bp>max(f.inflation_bp,300)+400 OR s.inflation_bp<min(f.inflation_bp,300)-400;") == 0, "prices never run away");
+            CHECK(scalar(c, "SELECT avg(inflation_bp) FROM market_snapshot s JOIN market m ON m.id=s.market_id WHERE m.code='BRA' AND s.at_minute>(SELECT current_minute FROM career)-20*525949;") < 420, "and rise more calmly after decades (T7.1)");
             const std::int64_t population = scalar(c, "SELECT population/1000000 FROM market_snapshot WHERE market_id=1 ORDER BY at_minute DESC LIMIT 1;");
             CHECK(population > 1'500 && population < 2'100, "India has " + n(population) + " million people in 2086");
         }

@@ -133,7 +133,7 @@ Three normal worlds, 36 months, no player, 350 films, of which 303 had finished.
 
 ## Open items (owner decisions)
 
-1. All numbers above, especially the share of films that lose money and how rich a player gets.
+1. All numbers above, especially the share of films that lose money and how rich a player gets. *(2026-12-25: the owner keeps the share of disasters and the number of films over a billion dollars as they are. How rich studios get is still open.)*
 2. ~~Whether studios in small countries need more help, above all in the world with twelve countries.~~ Answered by ADR 0023: people there ask for less, and their own films are liked better at home.
 3. Exhibitor and distributor shares are still the test-only policy of ADR 0008. Real studios keep about half of the gross; the game's producers keep about the same, so results are realistic, but the policy itself is not approved.
 4. Whether mega films should cost more than ₹432 crore in India. The most expensive real project there costs far more.

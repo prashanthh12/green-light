@@ -436,7 +436,7 @@ namespace greenlight::application::career
             SqliteConnection& conn = ctx.conn();
             std::int64_t before = 0;
             {
-                Sql q(conn, "SELECT count(*) FROM rights_grant WHERE movie_id=? AND grantee_id=? AND state<>'draft';");
+                Sql q(conn, "SELECT count(*) FROM rights_grant WHERE movie_id=? AND +grantee_id=? AND state<>'draft';");
                 q.i(movie_id).i(platform_id);
                 if (!q.one(before, e)) return false;
             }
@@ -774,7 +774,7 @@ namespace greenlight::application::career
                 std::int64_t old = 0;
                 {
                     Sql q(conn,
-                        "SELECT id,ends_at,exclusive FROM rights_grant WHERE movie_id=? AND grantee_id=? AND state<>'draft' ORDER BY ends_at DESC,id DESC LIMIT 1;");
+                        "SELECT id,ends_at,exclusive FROM rights_grant WHERE movie_id=? AND +grantee_id=? AND state<>'draft' ORDER BY ends_at DESC,id DESC LIMIT 1;");
                     q.i(f.movie_id).i(p.id);
                     if (q.next())
                     {
@@ -1712,7 +1712,7 @@ namespace greenlight::application::career
         u.i(g->id);
         if (!u.exec(e)) return false;
         {
-            Sql q(conn, "SELECT count(*) FROM rights_grant WHERE movie_id=? AND grantee_id=? AND state='signed';");
+            Sql q(conn, "SELECT count(*) FROM rights_grant WHERE movie_id=? AND +grantee_id=? AND state='signed';");
             q.i(g->movie_id).i(g->platform_id);
             if (!q.one(renewed, e)) return false;
         }

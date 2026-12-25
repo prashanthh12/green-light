@@ -21,6 +21,7 @@ const NewsPage = preload("res://scripts/career/news_page.gd")
 const Ceremony = preload("res://scripts/career/ceremony.gd")
 const ShowcaseShow = preload("res://scripts/career/showcase_show.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
+const LoadScreen = preload("res://scripts/career/load_screen.gd")
 const Icons = preload("res://components/icons.gd")
 const CrestArt = preload("res://components/crest_art.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
@@ -1771,7 +1772,8 @@ func _on_export() -> void:
 	var path := "user://exports/%s_%s.glcareer" % [slug.strip_edges(), date]
 	client.export_career(path, func(r: Dictionary) -> void:
 		if bool(r.get("ok", false)):
-			app.toast("Saved a copy to %s" % ProjectSettings.globalize_path(path), CareerTheme.ICE_PASS, 6.0)
+			var copy := FileAccess.open(path, FileAccess.READ)
+			app.toast("Saved a copy%s to %s" % ["" if copy == null else " (%s)" % LoadScreen.size_text(copy.get_length()), ProjectSettings.globalize_path(path)], CareerTheme.ICE_PASS, 6.0)
 		else:
 			app.toast("Export failed: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 7.0))
 

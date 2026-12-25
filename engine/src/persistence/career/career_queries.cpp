@@ -854,6 +854,13 @@ namespace greenlight::persistence::career
                 if (!read_booking_clock(conn, clock, error_message)) return false;
                 // A day that is over says what it sold; one still on sale only what has been sold so far.
                 const std::string sold = "CASE WHEN s.recognized_at IS NULL THEN " + seen_sold(clock) + " ELSE s.sold END";
+                // An old film of a rival studio has weeks instead of days (T7.1): the same columns, `days` of them in a row.
+                std::int64_t condensed = 0;
+                if (r.kind == "box_office_daily" && r.entity_id > 0 &&
+                    !conn.query_int64(("SELECT EXISTS(SELECT 1 FROM archived_run WHERE run_id=" + std::to_string(r.entity_id) + ");").c_str(), condensed))
+                {
+                    return fail(error_message, conn.last_error());
+                }
                 if (r.role == "all")
                 {
                     // One row a day for all countries together (or the one asked for), as a film in nineteen of them has nineteen rows a day.
@@ -868,14 +875,22 @@ namespace greenlight::persistence::career
                     auto money = [&](const std::string& amount) { return "CAST(round(sum(" + amount + "*" + tables.home_rate + ")) AS INTEGER)"; };
                     q.select =
                         "d.run_id,CASE WHEN d.countries=1 THEN mk.code ELSE 'All' END AS market_code,d.countries,'" + tables.home_currency + "' AS currency_code,mv.title,d.day AS played_at,"
-                        "(d.day-r.release_at)/1440+1 AS day_of_release,d.shows,d.capacity,d.sold,d.cancelled,d.capacity-d.sold AS seats_left,d.gross_minor,d.refunded_minor,d.admissions,"
+                        "max(1,(d.day-r.release_at)/1440+1) AS day_of_release,d.days,d.shows,d.capacity,d.sold,d.cancelled,d.capacity-d.sold AS seats_left,d.gross_minor,d.refunded_minor,d.admissions,"
                         "d.sold_out_shows,d.premium_gross_minor,CASE WHEN d.capacity>0 THEN d.sold*10000/d.capacity ELSE 0 END AS occupancy_bp";
-                    q.from = "(SELECT s.run_id,s.day,count(DISTINCT s.market_id) AS countries,min(s.market_id) AS market_id,sum(s.shows) AS shows,sum(s.capacity) AS capacity,sum(" + sold + ") AS sold,"
+                    const std::string rows_of = std::string("JOIN release_market rm ON rm.run_id=s.run_id AND rm.market_id=s.market_id WHERE s.run_id=") + run +
+                                                (r.market_id > 0 ? " AND s.market_id=" + std::to_string(r.market_id) : "");
+                    const std::string joined = " d JOIN release_run r ON r.id=d.run_id JOIN movie mv ON mv.id=r.movie_id JOIN market mk ON mk.id=d.market_id";
+                    if (condensed != 0)
+                        q.from = "(SELECT s.run_id,s.week_start AS day,max(s.days) AS days,count(DISTINCT s.market_id) AS countries,min(s.market_id) AS market_id,sum(s.shows) AS shows,sum(s.capacity) AS capacity,"
+                                 "sum(s.sold) AS sold,sum(s.cancelled) AS cancelled," + money("s.gross_minor") + " AS gross_minor," + money("s.refunded_minor") + " AS refunded_minor,sum(s.admissions) AS admissions,"
+                                 "sum(s.sold_out_shows) AS sold_out_shows," + money("CASE WHEN s.format<>'2d' THEN s.gross_minor ELSE 0 END") + " AS premium_gross_minor FROM release_week s " + rows_of +
+                                 " GROUP BY s.week_start)" + joined;
+                    else
+                        q.from = "(SELECT s.run_id,s.day,1 AS days,count(DISTINCT s.market_id) AS countries,min(s.market_id) AS market_id,sum(s.shows) AS shows,sum(s.capacity) AS capacity,sum(" + sold + ") AS sold,"
                              "sum(s.cancelled) AS cancelled," + money("(" + sold + ")*s.price_minor") + " AS gross_minor," + money("s.refunded_minor") + " AS refunded_minor,sum(s.admissions) AS admissions,"
                              "sum(CASE WHEN s.recognized_at IS NULL THEN " + seen_sold_out(clock) + " ELSE s.sold_out_shows END) AS sold_out_shows," +
-                             money("CASE WHEN s.format<>'2d' THEN (" + sold + ")*s.price_minor ELSE 0 END") + " AS premium_gross_minor FROM show_day s JOIN release_market rm ON rm.run_id=s.run_id "
-                             "AND rm.market_id=s.market_id WHERE s.run_id=" + run + (r.market_id > 0 ? " AND s.market_id=" + std::to_string(r.market_id) : "") + " AND s.recognized_at IS " +
-                             (r.kind == "cinebook" ? "NULL" : "NOT NULL") + " GROUP BY s.day) d JOIN release_run r ON r.id=d.run_id JOIN movie mv ON mv.id=r.movie_id JOIN market mk ON mk.id=d.market_id";
+                             money("CASE WHEN s.format<>'2d' THEN (" + sold + ")*s.price_minor ELSE 0 END") + " AS premium_gross_minor FROM show_day s " + rows_of + " AND s.recognized_at IS " +
+                             (r.kind == "cinebook" ? "NULL" : "NOT NULL") + " GROUP BY s.day)" + joined;
                     q.sorts = {{"day", "d.day"}};
                     q.default_sort = "day";
                     q.default_ascending = r.kind == "cinebook";
@@ -883,14 +898,21 @@ namespace greenlight::persistence::career
                     return true;
                 }
                 q.select =
-                    "d.run_id,d.market_id,mk.code AS market_code,mk.currency_code,mv.title,d.day AS played_at,(d.day-r.release_at)/1440+1 AS day_of_release,d.shows,d.capacity,d.sold,"
+                    "d.run_id,d.market_id,mk.code AS market_code,mk.currency_code,mv.title,d.day AS played_at,max(1,(d.day-r.release_at)/1440+1) AS day_of_release,d.days,d.shows,d.capacity,d.sold,"
                     "d.cancelled,d.capacity-d.sold AS seats_left,d.price_minor,d.gross_minor,d.refunded_minor,d.admissions,d.sold_out_shows,"
                     "d.premium_gross_minor,(d.recognized_at IS NOT NULL) AS final,CASE WHEN d.capacity>0 THEN d.sold*10000/d.capacity ELSE 0 END AS occupancy_bp";
                 // One row per day: a day's formats add up, each ticket in exactly one of them.
-                q.from = "(SELECT s.run_id,s.market_id,s.day,sum(s.shows) AS shows,sum(s.capacity) AS capacity,sum(" + sold + ") AS sold,sum(s.cancelled) AS cancelled,"
+                const std::string joined = " d JOIN release_run r ON r.id=d.run_id JOIN market mk ON mk.id=d.market_id JOIN movie mv ON mv.id=r.movie_id";
+                if (condensed != 0)
+                    q.from = "(SELECT s.run_id,s.market_id,s.week_start AS day,max(s.days) AS days,sum(s.shows) AS shows,sum(s.capacity) AS capacity,sum(s.sold) AS sold,sum(s.cancelled) AS cancelled,"
+                             "sum(s.gross_minor)/max(1,sum(s.sold)) AS price_minor,sum(s.gross_minor) AS gross_minor,sum(s.refunded_minor) AS refunded_minor,sum(s.admissions) AS admissions,"
+                             "sum(s.sold_out_shows) AS sold_out_shows,1 AS recognized_at,sum(CASE WHEN s.format<>'2d' THEN s.gross_minor ELSE 0 END) AS premium_gross_minor FROM release_week s "
+                             "GROUP BY s.run_id,s.market_id,s.week_start)" + joined;
+                else
+                    q.from = "(SELECT s.run_id,s.market_id,s.day,1 AS days,sum(s.shows) AS shows,sum(s.capacity) AS capacity,sum(" + sold + ") AS sold,sum(s.cancelled) AS cancelled,"
                          "min(s.price_minor) AS price_minor,sum(" + sold + "*s.price_minor) AS gross_minor,sum(s.refunded_minor) AS refunded_minor,sum(s.admissions) AS admissions,"
                          "sum(CASE WHEN s.recognized_at IS NULL THEN " + seen_sold_out(clock) + " ELSE s.sold_out_shows END) AS sold_out_shows,min(s.recognized_at) AS recognized_at,"
-                         "sum(CASE WHEN s.format<>'2d' THEN " + sold + "*s.price_minor ELSE 0 END) AS premium_gross_minor FROM show_day s GROUP BY s.run_id,s.market_id,s.day) d JOIN release_run r ON r.id=d.run_id JOIN market mk ON mk.id=d.market_id JOIN movie mv ON mv.id=r.movie_id";
+                         "sum(CASE WHEN s.format<>'2d' THEN " + sold + "*s.price_minor ELSE 0 END) AS premium_gross_minor FROM show_day s GROUP BY s.run_id,s.market_id,s.day)" + joined;
                 if (r.entity_id > 0) add_int_filter(q, "d.run_id=?", r.entity_id);
                 if (r.market_id > 0) add_int_filter(q, "d.market_id=?", r.market_id);
                 if (r.kind == "cinebook") q.where.push_back("d.recognized_at IS NULL");
@@ -941,11 +963,14 @@ namespace greenlight::persistence::career
                 if (r.kind == "cinebook_countries")
                 {
                     if (r.entity_id <= 0) return fail(error_message, "cinebook_countries requires entity_id (release run).");
-                    const std::string all = "FROM booking_day b WHERE b.run_id=x.run_id AND b.market_id=x.market_id";
+                    auto all = [](const std::string& column) { // a condensed run keeps what was cancelled in its weeks
+                        return "COALESCE((SELECT sum(b." + column + ") FROM booking_day b WHERE b.run_id=x.run_id AND b.market_id=x.market_id),"
+                               "(SELECT sum(w." + column + ") FROM release_week w WHERE w.run_id=x.run_id AND w.market_id=x.market_id),0)";
+                    };
                     q.select = "x.run_id,x.market_id,mk.code AS market_code,mk.name AS market_name,x.status,d.name AS distributor_name,x.interested,x.sold_total,x.gross_minor,x.advance_sold,"
                                "x.advance_gross_minor,x.last_hour,x.last_day,x.ahead_sold,x.sold_out_shows,x.next_day AS next_show_at,x.next_sold,x.next_seats,"
-                               "CASE WHEN x.next_seats>0 THEN x.next_sold*10000/x.next_seats END AS occupancy_bp,COALESCE((SELECT sum(b.cancelled) " + all + "),0) AS cancelled,"
-                               "COALESCE((SELECT sum(b.refunded_minor) " + all + "),0) AS refunded_minor,mk.currency_code,CASE WHEN x.wom IS NOT NULL THEN x.wom/100 END AS audience_score";
+                               "CASE WHEN x.next_seats>0 THEN x.next_sold*10000/x.next_seats END AS occupancy_bp," + all("cancelled") + " AS cancelled," +
+                               all("refunded_minor") + " AS refunded_minor,mk.currency_code,CASE WHEN x.wom IS NOT NULL THEN x.wom/100 END AS audience_score";
                     q.from = rows + " x JOIN market mk ON mk.id=x.market_id JOIN distribution_contract k ON k.run_id=x.run_id AND k.market_id=x.market_id JOIN company d ON d.id=k.distributor_id";
                     q.sorts = {{"market", "x.market_id"}, {"sold", "x.sold_total"}, {"last_day", "x.last_day"}};
                     q.default_sort = "last_day";
@@ -1126,19 +1151,26 @@ namespace greenlight::persistence::career
                 const std::string from_day = std::to_string(end - 6 * core::calendar::kCalMinutesPerDay), to_day = std::to_string(end);
                 const std::string window = "s.run_id=rm.run_id AND s.market_id=rm.market_id AND s.recognized_at IS NOT NULL AND s.day BETWEEN " + from_day +
                                            " AND " + to_day;
+                // A week of long ago: rivals' films have their figures by week (T7.1).
+                std::int64_t detail_from = 0;
+                if (!conn.query_int64("SELECT detail_from FROM archive_rule WHERE id=1;", detail_from)) return fail(error_message, conn.last_error());
+                const bool old = end < detail_from;
+                const std::string weeks = "FROM release_week w WHERE w.run_id=rm.run_id AND w.market_id=rm.market_id AND w.week_start BETWEEN " + from_day + " AND " + to_day;
+                auto with_weeks = [&](const std::string& column) { return old ? "+(SELECT COALESCE(sum(w." + column + "),0) " + weeks + ")" : std::string(); };
                 q.select =
                     "rm.run_id,r.project_id,r.movie_id,mv.title,r.kind AS run_kind,co.name AS producer_name,(" + own_run + ") AS is_mine,d.name AS distributor_name,rm.market_id,"
                     "(SELECT x.currency_code FROM market x WHERE x.id=rm.market_id) AS currency_code,"
                     "r.release_at," + from_day + " AS week_from," + to_day + " AS week_until,(" + to_day + "-r.release_at)/1440+1 AS days_in_release,"
-                    "(SELECT COALESCE(sum(s.gross_minor),0) FROM show_day s WHERE " + window + ") AS week_gross_minor,"
-                    "(SELECT COALESCE(sum(s.admissions),0) FROM show_day s WHERE " + window + ") AS week_admissions,"
-                    "(SELECT COALESCE(max(n),0) FROM (SELECT sum(s.shows) AS n FROM show_day s WHERE " + window + " GROUP BY s.day)) AS shows_per_day,"
+                    "(SELECT COALESCE(sum(s.gross_minor),0) FROM show_day s WHERE " + window + ")" + with_weeks("gross_minor") + " AS week_gross_minor,"
+                    "(SELECT COALESCE(sum(s.admissions),0) FROM show_day s WHERE " + window + ")" + with_weeks("admissions") + " AS week_admissions,"
+                    "(SELECT COALESCE(max(n),0) FROM (SELECT sum(s.shows) AS n FROM show_day s WHERE " + window + " GROUP BY s.day" +
+                    (old ? " UNION ALL SELECT sum(w.shows)/max(w.days) " + weeks : std::string()) + ")) AS shows_per_day,"
                     "rm.gross_total_minor AS total_gross_minor,rm.admissions_total AS total_admissions,"
                     "CASE WHEN rm.wom IS NULL THEN NULL ELSE rm.wom/100 END AS audience_score";
                 q.from = "release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie mv ON mv.id=r.movie_id JOIN company co ON co.id=r.producer_id "
                          "JOIN distribution_contract k ON k.id=rm.contract_id JOIN company d ON d.id=k.distributor_id";
                 add_int_filter(q, "rm.market_id=?", market);
-                q.where.push_back("EXISTS(SELECT 1 FROM show_day s WHERE " + window + ")");
+                q.where.push_back("(EXISTS(SELECT 1 FROM show_day s WHERE " + window + ")" + (old ? " OR EXISTS(SELECT 1 " + weeks + ")" : std::string()) + ")");
                 q.sorts = {{"week_gross", "week_gross_minor"}, {"total_gross", "rm.gross_total_minor"}, {"admissions", "week_admissions"}};
                 q.default_sort = "week_gross";
                 q.default_ascending = false;
@@ -1280,8 +1312,11 @@ namespace greenlight::persistence::career
                     "CASE WHEN d.capacity>0 THEN d.sold*10000/d.capacity ELSE 0 END AS occupancy_bp,"
                     "CASE WHEN rm.gross_total_minor>0 THEN d.gross_minor*100/rm.gross_total_minor ELSE 0 END AS share_pct,"
                     "(SELECT v.presentation/100 FROM movie_version v WHERE v.movie_id=r.movie_id AND v.format=d.format) AS rating";
-                q.from = "(SELECT run_id,market_id,format,count(*) AS days,sum(shows) AS shows,sum(capacity) AS capacity,sum(sold) AS sold,"
-                         "sum(admissions) AS admissions,sum(gross_minor) AS gross_minor FROM show_day WHERE recognized_at IS NOT NULL "
+                const std::string one_run = r.entity_id > 0 ? "run_id=" + std::to_string(r.entity_id) : std::string("1");
+                q.from = "(SELECT run_id,market_id,format,sum(days) AS days,sum(shows) AS shows,sum(capacity) AS capacity,sum(sold) AS sold,"
+                         "sum(admissions) AS admissions,sum(gross_minor) AS gross_minor FROM ("
+                         "SELECT run_id,market_id,format,1 AS days,shows,capacity,sold,admissions,gross_minor FROM show_day WHERE recognized_at IS NOT NULL AND " + one_run +
+                         " UNION ALL SELECT run_id,market_id,format,days,shows,capacity,sold,admissions,gross_minor FROM release_week WHERE " + one_run + ") "
                          "GROUP BY run_id,market_id,format) d JOIN release_run r ON r.id=d.run_id JOIN release_market rm ON rm.run_id=d.run_id "
                          "AND rm.market_id=d.market_id JOIN movie mv ON mv.id=r.movie_id JOIN company co ON co.id=r.producer_id "
                          "JOIN market mk ON mk.id=d.market_id JOIN screen_format sf ON sf.code=d.format";

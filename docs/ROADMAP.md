@@ -251,9 +251,13 @@ For each module, approve rules before implementation, update GDD/TDD/DDD as need
 
 ## 11. T7 — Optimization, balancing and release readiness
 
+| Step | Asked by | Scope and state |
+|---|---|---|
+| T7.1 Long careers | "Archive policy", 100-year stress tests | A career runs for a hundred years. **Implemented (2026-12-25):**<br>• old details of rivals are condensed, every total stays, the player's studio keeps everything;<br>• a month in a large world that is ten years old takes 4.1 s instead of 6.2 to 6.8 s, but 8.6 s after a hundred years;<br>• rivals close their books and inflation calms down, so money fits into the save for a hundred years;<br>• Load Career shows how large each save is.<br>ADR 0026, migration 020, report `docs/development/T7_1_LONG_CAREERS.md`. How long details stay and how inflation calms down are provisional.<br>**Verification:** Windows done (2026-12-25); the Pixel 7 run is still to do. |
+
 ### Engineering and balancing
 - [ ] Profile actual release builds and increasing world sizes; optimize event frequency, data layout, query indexes, batch writes, paginated UI and snapshot size based on evidence.
-- [ ] Run multiple seeds, 10-year smoke and 100-year stress tests; measure bankruptcy, studio concentration, success distribution, utilization, inflation/currency and database growth. Set archive policy after validation.
+- [x] Run multiple seeds, 10-year smoke and 100-year stress tests; measure bankruptcy, studio concentration, success distribution, utilization, inflation/currency and database growth. Set archive policy after validation. *(Done on Windows in T7.1; what it means for the balance is listed in the report.)*
 - [ ] Approve final distribution policies and tune quality/demand/economy parameters. Validate sleepers, flops and large global hits without guaranteeing outcomes.
 - [ ] Test recovery from disk full/interruption, invalid imports, migrations, duplicate commands and cancellation; use desktop sanitizers where supported.
 - [ ] Finish responsive desktop and mobile landscape presentation, accessibility, audio controls, live counters, award reveals, help/tutorial and settings.
@@ -286,7 +290,7 @@ Windows and Android are proposed initial release platforms; macOS/Linux/iOS need
 | News, rumour, talk and showcase rules (provisional in ADR 0016; owner approval pending) | T6.6 | Source, secrecy and replay tests |
 | Real countries, continents and currencies with invented people and companies (decided 2026-12-24, ADR 0017). Pending: the numbers for each country, a name check before release | T2 data, all modules | World data, golden and name tests |
 | Real exchange rates (decided 2026-12-24, ADR 0018). Pending: random movement, the balance between countries | T4 finance, T6 deals | CR-030, conversion checks in seven suites, GD-T6-048 |
-| Realistic economy: budgets up to $300 million, realistic pay and marketing, hits that gross billions (decided 2026-12-24, ADR 0019). Pending: all numbers, share of films that lose money | T3 studios, T4 release, T6 deals | RL-019, RL-020, RL-021, three measured worlds |
+| Realistic economy: budgets up to $300 million, realistic pay and marketing, hits that gross billions (decided 2026-12-24, ADR 0019). Decided 2026-12-25: the share of disasters and of films over a billion dollars stays. Pending: the other numbers, what rich studios do with their money | T3 studios, T4 release, T6 deals | RL-019, RL-020, RL-021, three measured worlds |
 | Ratings use the whole scale: the best films get 90 or more from critics, audiences and juries; a return to cinemas draws at most as many people as the first run (decided 2026-12-24, ADR 0020). Pending: all numbers | T3 studios, T4 release, T6 awards, returns and media | ST-018, RR-004, RR-013, RR-014, three measured worlds |
 | Rules for ageing, retirement, newcomers, closing and opening studios, fading reputation and the course of each country (provisional in ADR 0021; owner approval pending) | T6.7 | LT-001 to LT-016, ten-year worlds under old and new rules |
 | Extra shows, advance-sale round numbers and the clash forecast (provisional in ADR 0022; owner approval pending) | T6.8 | CB-001 to CB-011, two worlds of eighteen months |
@@ -294,7 +298,8 @@ Windows and Android are proposed initial release platforms; macOS/Linux/iOS need
 | Pay and effect of DOP, music director and editor; prices, days and lateness of visual effects; quality shares (provisional in ADR 0024; owner approval pending) | T6.10 | CW-001 to CW-014, ST-018, worlds of four to ten years |
 | Prices and reach of posters, teasers, songs and trailers; how rare a hit is; forgetting, shared attention, and how long rivals keep a film for a festival (provisional in ADR 0025; owner approval pending) | T6.11 | PB-001 to PB-015, four worlds of four years |
 | Award eligibility/scoring | T6.4 | Persisted results and deterministic replay |
-| Final world size/archive | T7 | Real hardware and long-run reports |
+| How long details of rivals stay, and that inflation nears 3% (provisional in ADR 0026; owner approval pending) | T7.1 | LC-001 to LC-011, worlds of a hundred years |
+| Final world size | T7 | Real hardware and long-run reports |
 | Final difficulty, economy weights and UI | T7 | Playtest and benchmark evidence |
 
 No earlier illustrative 70%/50% percentages, fictional screen counts or example film budgets are approved constants. Store versions of signed terms and rule parameters. Use temporary test fixtures when necessary and mark them clearly. Resolve interface/data dependencies before their consumers, tune values during development.

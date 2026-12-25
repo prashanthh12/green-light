@@ -31,10 +31,10 @@ namespace exchange_checks
         if (rates == 0) return true; // made before the game had real rates
         struct Contract
         {
-            const char *what, *table, *from, *to, *paid, *received, *at;
+            const char *what, *table, *from, *to, *paid, *received, *at, *which = "";
         };
         const Contract contracts[] = {
-            {"settlements", "settlement", "currency_code", "producer_currency", "producer_minor", "producer_home_minor", "settled_at"},
+            {"settlements", "settlement", "currency_code", "producer_currency", "producer_minor", "producer_home_minor", "settled_at", " AND t.source_key NOT LIKE 'archive:%'"}, // the archive adds up weeks of different rates (T7.1)
             {"streaming licences", "rights_grant", "currency_code", "platform_currency", "fee_minor", "platform_fee_minor", "signed_at"},
             {"other rights", "ancillary_grant", "currency_code", "buyer_currency", "fee_minor", "buyer_fee_minor", "signed_at"},
             {"crossovers", "crossover_permit", "currency_code", "holder_currency", "fee_minor", "holder_fee_minor", "signed_at"},
@@ -47,7 +47,7 @@ namespace exchange_checks
                 return "COALESCE(abs(t." + std::string(k.received) + "-" + expected + ")>1.5+1e-9*" + expected + ",1)";
             };
             std::int64_t wrong = 0;
-            if (!c.query_int64(("SELECT count(*) FROM " + std::string(k.table) + " t WHERE t." + k.from + "<>t." + k.to + " AND " + off("<=") + " AND " + off("<") + ";").c_str(), wrong))
+            if (!c.query_int64(("SELECT count(*) FROM " + std::string(k.table) + " t WHERE t." + k.from + "<>t." + k.to + k.which + " AND " + off("<=") + " AND " + off("<") + ";").c_str(), wrong))
             {
                 why = std::string(k.what) + ": " + c.last_error();
                 return false;

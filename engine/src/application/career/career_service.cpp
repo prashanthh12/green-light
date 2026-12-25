@@ -209,6 +209,12 @@ namespace greenlight::application::career
                 if (!tec && tw > t) t = tw;
             }
             l.modified_unix = plat::unix_seconds_from_file_time(t);
+            for (const fs::path& file : {db, wal}) // what the career takes on the disk
+            {
+                std::error_code sec;
+                const auto size = fs::file_size(file, sec);
+                if (!sec) l.size_bytes += static_cast<std::int64_t>(size);
+            }
 
             SqliteConnection conn;
             if (conn.open(plat::utf8_from_path(db)) && conn.execute("PRAGMA query_only=1;"))
@@ -434,11 +440,14 @@ namespace greenlight::application::career
             close_career();
             return false;
         }
+        // Without the thread the writer copies its log itself, as SQLite does by default: slower, and just as safe.
+        checkpointer_.start(writer_, plat::utf8_from_path(db), nullptr);
         return true;
     }
 
     void CareerService::close_career() noexcept
     {
+        checkpointer_.stop();
         reader_.close();
         if (writer_.is_open())
         {

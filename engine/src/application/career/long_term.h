@@ -98,6 +98,9 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kGrowLoBp = 100, kGrowHiBp = 350, kShrinkLoBp = 80, kShrinkHiBp = 280, kSteadyBp = 40;
     inline constexpr std::int64_t kLeastAdmissionsPct = 60, kMostAdmissionsPct = 160; // of the country's own start
     inline constexpr std::int64_t kInflationReturnMonths = 48, kDemandReturnMonths = 120;
+    /** T7.1: a country's usual inflation moves towards this level, half of the way in so many years (three quarters in three times as many). */
+    inline constexpr std::int64_t kNormalInflationBp = 300, kInflationHalfYears = 10;
+    std::int64_t usual_inflation_bp(std::int64_t at_start_bp, std::int64_t years) noexcept;
     inline constexpr std::int64_t kPopulationSlowdownPct = 2;          // of today's growth, every year after 2026
     inline constexpr std::int64_t kUnknownCountryGrowthBp = 40;
     inline constexpr std::int64_t kScreensStepPct = 6;                 // of a circuit, at most, in a year
@@ -115,7 +118,7 @@ namespace greenlight::application::career
     /** Where a country is heading at a month's review. */
     struct MarketDrift
     {
-        std::int64_t inflation_bp = 0;   // the country's own usual level
+        std::int64_t inflation_bp = 0;   // the country's own usual level, which nears the normal one over the decades
         std::int64_t demand_index = 0;   // the same
         std::int64_t growth_bp = 0;      // population, a year
         std::int64_t admissions_milli = 0; // tickets per person and thousand this month

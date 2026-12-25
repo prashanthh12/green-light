@@ -686,7 +686,7 @@ namespace greenlight::application::career
 
     bool publicity_cancelled(StudioContext& ctx, std::int64_t project_id, std::string* e)
     {
-        Sql u(ctx.conn(), "UPDATE publicity_item SET status='cancelled',note='The film was cancelled.' WHERE project_id=? AND status='planned';");
+        Sql u(ctx.conn(), "UPDATE publicity_item SET status='cancelled',note='The film was cancelled.' WHERE project_id=? AND status<>'cancelled' AND status='planned';");
         u.i(project_id);
         return u.exec(e);
     }
@@ -701,7 +701,7 @@ namespace greenlight::application::career
         Sql q(conn,
             "SELECT max(release_at),EXISTS(SELECT 1 FROM campaign c WHERE c.project_id=?1 AND c.kind='campaign' AND c.status='active'),"
             "COALESCE((SELECT max(sh.held_at) FROM showcase_item i JOIN showcase sh ON sh.id=i.showcase_id WHERE i.project_id=?1 AND i.outcome='shown'),0) "
-            "FROM publicity_item WHERE project_id=?1 AND status='released' AND kind<>'poster';");
+            "FROM publicity_item WHERE project_id=?1 AND status<>'cancelled' AND status='released' AND kind<>'poster';");
         q.i(project_id);
         if (q.next() && !q.col_null(0) && q.col_i(1) == 0) out = now - std::max(q.col_i(0), q.col_i(2)) > days(kHypeDays);
         return q.ok() ? true : q.fail_into(e);
@@ -711,7 +711,7 @@ namespace greenlight::application::career
     {
         out = 10'000;
         Sql q(conn,
-            "SELECT (SELECT count(*) FROM publicity_item i WHERE i.project_id=p.id AND i.kind='song' AND i.status='released'),m.code,p.genre_code FROM project p JOIN company c ON c.id=p.lead_company_id "
+            "SELECT (SELECT count(*) FROM publicity_item i WHERE i.project_id=p.id AND i.kind='song' AND i.status<>'cancelled' AND i.status='released'),m.code,p.genre_code FROM project p JOIN company c ON c.id=p.lead_company_id "
             "JOIN market m ON m.id=c.home_market_id WHERE p.id=?;");
         q.i(project_id);
         if (q.next() && q.col_i(0) > 0)
@@ -725,7 +725,7 @@ namespace greenlight::application::career
     bool songs_value_bp(SqliteConnection& conn, std::int64_t project_id, std::int64_t& out, std::string* e)
     {
         std::int64_t sum = 0;
-        Sql q(conn, "SELECT reaction FROM publicity_item WHERE project_id=? AND kind='song' AND status='released';");
+        Sql q(conn, "SELECT reaction FROM publicity_item WHERE project_id=? AND kind='song' AND status<>'cancelled' AND status='released';");
         q.i(project_id);
         while (q.next()) sum += song_value_bp(q.col_i(0));
         out = 10'000 + clampv(sum, -kSongsMostValueBp / 5, kSongsMostValueBp);

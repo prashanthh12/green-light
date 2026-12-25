@@ -198,7 +198,9 @@ namespace greenlight::application::career::rights_detail
         }
         {
             Sql q(conn,
-                "SELECT r.market_id,r.rating FROM movie_credit c JOIN person_popularity r ON r.person_id=c.person_id WHERE c.movie_id=? AND c.role_kind='composer' ORDER BY r.market_id,r.at_minute;");
+                "SELECT r.market_id,r.rating FROM movie_credit c CROSS JOIN market m CROSS JOIN person_popularity r ON r.person_id=c.person_id AND r.market_id=m.id "
+                "AND r.at_minute=(SELECT max(x.at_minute) FROM person_popularity x WHERE x.person_id=c.person_id AND x.market_id=m.id) "
+                "WHERE c.movie_id=? AND c.role_kind='composer' ORDER BY r.market_id,r.at_minute;"); // the latest only: a career has a hundred years of them
             q.i(movie_id);
             while (q.next()) f.composer[q.col_i(0)] = q.col_i(1);
             if (!q.ok()) return q.fail_into(e);

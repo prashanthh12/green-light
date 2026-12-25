@@ -388,8 +388,10 @@ namespace greenlight::application::career
                 if (!q.ok()) return q.fail_into(e);
             }
             {
-                // Latest rating per person and market (rows arrive oldest first, so later rows win).
-                Sql q(conn, "SELECT person_id,market_id,rating FROM person_popularity ORDER BY person_id,market_id,at_minute;");
+                // Latest rating per person and market.
+                Sql q(conn,
+                    "SELECT p.id,m.id,r.rating FROM person p CROSS JOIN market m CROSS JOIN person_popularity r ON r.person_id=p.id AND r.market_id=m.id "
+                    "AND r.at_minute=(SELECT max(x.at_minute) FROM person_popularity x WHERE x.person_id=p.id AND x.market_id=m.id);");
                 while (q.next()) m.popularity[q.col_i(0) * 4096 + q.col_i(1)] = q.col_i(2);
                 if (!q.ok()) return q.fail_into(e);
             }
