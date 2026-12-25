@@ -89,9 +89,10 @@ func setup(p_app) -> void:
 	right.add_child(_capital_info)
 	_size = OptionButton.new()
 	_size.add_item("Tiny - quick test world", 0)
-	_size.add_item("Standard - 5 markets, 500 historic films", 1)
-	_size.add_item("Large - 12 markets, 5,000 historic films", 2)
-	_size.select(1)
+	_size.add_item("Small - 5 countries, 500 historic films", 1)
+	_size.add_item("Standard - 19 countries, 900 historic films", 2)
+	_size.add_item("Large - 19 countries, 5,000 historic films", 3)
+	_size.select(2)
 	_field(right, "World size", _size)
 	_seed = SpinBox.new()
 	_seed.min_value = 0
@@ -223,6 +224,7 @@ func _refresh_capital() -> void:
 		m.get("currency_symbol", ""), int(_year.value), m.get("ticket_price_text", "")]
 	if String(m.get("currency_code", "")) != "USD":
 		_market_info.text += " · $1 = %s%.2f" % [m.get("currency_symbol", ""), float(m.get("per_dollar_micro", 0)) / 1000000.0]
+	_market_info.text += " · %s cinema screens" % _group(int(m.get("screens", 0)))
 	var keep := _capital.selected if _capital.selected >= 0 else 1
 	_capital.clear()
 	var presets: Array = m.get("capital_presets", [])
@@ -258,7 +260,7 @@ func _money(market: Dictionary, tickets: int) -> String:
 
 
 func _setup_dict() -> Dictionary:
-	var sizes := ["tiny", "mvp", "medium"]
+	var sizes := ["tiny", "mvp", "standard", "medium"]
 	return {
 		"studio_name": _studio.text.strip_edges(),
 		"founder_name": _founder.text.strip_edges(),
@@ -266,7 +268,7 @@ func _setup_dict() -> Dictionary:
 		"start_year": int(_year.value),
 		"capital_tier": _tier(),
 		"custom_capital_tickets_worth": int(_custom.value),
-		"world_size": sizes[clampi(_size.selected, 0, 2)],
+		"world_size": sizes[clampi(_size.selected, 0, 3)],
 		"seed": int(_seed.value),
 		"difficulty": "standard",
 	}

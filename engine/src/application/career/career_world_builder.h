@@ -30,6 +30,7 @@ namespace greenlight::application::career
         std::string currency_symbol;
         std::uint32_t minor_scale = 2U;
         std::int64_t avg_ticket_price_minor = 0;
+        std::int64_t screens = 0; // cinema screens in the country
         std::int64_t per_dollar_micro = 0; // what one US dollar buys that year
         std::vector<CapitalPreset> capital_presets;
     };

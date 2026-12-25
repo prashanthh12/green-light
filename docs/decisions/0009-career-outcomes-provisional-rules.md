@@ -57,7 +57,7 @@ The rules already prevent spending money the studio does not have:
 - productions suspend instead of overspending;
 - offers and greenlights check available funds.
 
-A studio that runs out of money cannot start anything new and is warned on Home. Ending a career (bankruptcy, takeover) is a design decision left for approval.
+A studio that runs out of money cannot start anything new and is warned on Home. Ending a career (bankruptcy, takeover) is a design decision left for approval. **T6.7 (ADR 0021):** rival studios now close after a year without money. The player's studio still never does, and the decision is still open.
 
 ## Consequences
 

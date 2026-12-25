@@ -9,6 +9,7 @@ const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const ProductionsPage = preload("res://scripts/career/productions_page.gd")
 const BoxOfficePage = preload("res://scripts/career/box_office_page.gd")
+const CineBookPage = preload("res://scripts/career/cinebook_page.gd")
 const ProfileDialog = preload("res://scripts/career/profile_dialog.gd")
 const AwardsPage = preload("res://scripts/career/awards_page.gd")
 const StreamingPage = preload("res://scripts/career/streaming_page.gd")
@@ -24,12 +25,18 @@ const CrestArt = preload("res://components/crest_art.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const IndustryPage = preload("res://scripts/career/industry_page.gd")
+const BarStrip = preload("res://components/bar_strip.gd")
+
+const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const EVENT_LABELS := {
 	"market.monthly_review": "Monthly market review",
 	"world.year_start": "New year - industry outlook",
+	"industry.year": "The books of the year are closed",
+	"industry.generations": "Newcomers and farewells",
+	"industry.screens": "Cinemas open and close",
 	"industry.monthly_review": "Studios review their slates",
 	"talent.offer_response": "Talent replies to an offer",
 	"development.script_draft": "Script draft due",
@@ -68,6 +75,9 @@ const EVENT_LABELS := {
 	"media.daily": "The newspapers come out",
 }
 const STAGE_LABELS := ProductionsPage.STAGE_LABELS
+const WORLD_TABS := ["Countries", "Year by Year", "Month by Month"]
+const COURSE_LABELS := {"growing": "Growing", "steady": "Steady", "shrinking": "Shrinking"}
+const COURSE_TONES := {"growing": CareerTheme.ICE_PASS, "shrinking": CareerTheme.AMBER_WARN}
 const ROLE_LABELS := {"studio": "Studio", "distributor": "Distributor", "exhibitor": "Exhibitor", "ott": "Streaming", "technology": "Technology", "television": "Television", "music": "Music", "merchandise": "Merchandise"}
 
 var app = null
@@ -102,6 +112,7 @@ var _was_busy: bool = false
 var selected_project_id: int = 0
 var _productions = null
 var _box_office = null
+var _cinebook = null
 var selected_run_id: int = 0
 var _streaming = null
 var selected_license_movie_id: int = 0
@@ -122,6 +133,12 @@ var _showcase_show = null
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
 var _history_table = null
+var _year_table = null
+var _year_strip = null
+var _shown_market: Dictionary = {}
+var _market_pick: OptionButton = null
+var _world_tabs: TabContainer = null
+var _industry = null
 var _profile = null
 
 
@@ -329,7 +346,13 @@ func _build_time_bar() -> Control:
 
 func _load_reference_data() -> void:
 	var page: Dictionary = client.query({"kind": "markets", "limit": 500})
-	_markets = page.get("rows", [])
+	var home := _home_market_id()
+	_markets = []
+	for m in page.get("rows", []): # the home market first, wherever a list of them is shown
+		if int(m.get("id", 0)) == home:
+			_markets.push_front(m)
+		else:
+			_markets.append(m)
 	for m in _markets:
 		_money_lookup[String(m.get("currency_code", ""))] = {
 			"symbol": String(m.get("currency_symbol", "")), "scale": int(m.get("minor_scale", 2))}
@@ -425,8 +448,12 @@ func show_page(idx: int) -> void:
 		c.queue_free()
 	_tables = []
 	_history_table = null
+	_year_table = null
+	_year_strip = null
+	_industry = null
 	_productions = null
 	_box_office = null
+	_cinebook = null
 	_streaming = null
 	_rights = null
 	_franchises = null
@@ -443,17 +470,18 @@ func show_page(idx: int) -> void:
 		3: _page_news(page)
 		4: _page_productions(page)
 		5: _page_franchises(page)
-		6: _page_box_office(page)
-		7: _page_catalogue(page)
-		8: _page_streaming(page)
-		9: _page_rights(page)
-		10: _page_awards(page)
-		11: _page_industry(page)
-		12: _page_world(page)
-		13: _page_companies(page)
-		14: _page_talent(page)
-		15: _page_films(page)
-		16: _page_finances(page)
+		6: _page_cinebook(page)
+		7: _page_box_office(page)
+		8: _page_catalogue(page)
+		9: _page_streaming(page)
+		10: _page_rights(page)
+		11: _page_awards(page)
+		12: _page_industry(page)
+		13: _page_world(page)
+		14: _page_companies(page)
+		15: _page_talent(page)
+		16: _page_films(page)
+		17: _page_finances(page)
 
 
 # Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
@@ -505,6 +533,8 @@ func _refresh_page() -> void:
 		_productions.refresh()
 	if _box_office != null:
 		_box_office.refresh()
+	if _cinebook != null and is_instance_valid(_cinebook):
+		_cinebook.refresh()
 	if _streaming != null and is_instance_valid(_streaming):
 		_streaming.refresh()
 	if _rights != null and is_instance_valid(_rights):
@@ -517,6 +547,10 @@ func _refresh_page() -> void:
 		_awards.refresh()
 	if _news != null and is_instance_valid(_news):
 		_news.refresh()
+	if _industry != null and is_instance_valid(_industry):
+		_industry.refresh()
+	if _year_strip != null and is_instance_valid(_year_strip):
+		show_market(_shown_market)
 
 
 func _table(parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, page_size: int = 50):
@@ -542,6 +576,24 @@ func _option(parent: Control, items: Array, on_pick: Callable) -> OptionButton:
 	o.item_selected.connect(func(i: int) -> void: on_pick.call(items[i][1]))
 	parent.add_child(o)
 	return o
+
+
+# Above a list of markets to choose from: how many are chosen, and two shortcuts, because there can be a dozen.
+# `choose` gets true for every market that can be chosen and false for the home market alone. Returns the label for the number.
+func market_shortcuts(parent: Control, choose: Callable) -> Label:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	parent.add_child(row)
+	var count := CareerTheme.one_line(CareerTheme.muted("", 13))
+	count.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	count.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(count)
+	for pick in [["Everywhere It Can Open", true], ["Home Only", false]]:
+		var b := Button.new()
+		b.text = String(pick[0])
+		b.pressed.connect(func() -> void: choose.call(pick[1]))
+		row.add_child(b)
+	return count
 
 
 func _market_items() -> Array:
@@ -618,6 +670,8 @@ func _page_home(page: VBoxContainer) -> void:
 				rep_note = "%+.1f for winning %s (%s)" % [CareerTheme.rounded(float(h.get("change", 0)) / 100.0, 1), h.get("award_category", ""), h.get("title", "")]
 			"award_nomination":
 				rep_note = "%+.1f for a %s nomination (%s)" % [CareerTheme.rounded(float(h.get("change", 0)) / 100.0, 1), h.get("award_category", ""), h.get("title", "")]
+			"passing_year", "quiet_year":
+				rep_note = "%+.1f over the past year%s" % [CareerTheme.rounded(float(h.get("change", 0)) / 100.0, 1), ", without a film" if String(h.get("reason", "")) == "quiet_year" else ""]
 			_:
 				rep_note = "%+.1f after %s (%s)" % [CareerTheme.rounded(float(h.get("change", 0)) / 100.0, 1), h.get("title", ""), String(h.get("verdict", "")).capitalize()]
 	var rep := float(sm.get("reputation", 0)) / 100.0
@@ -734,7 +788,7 @@ func _home_step(parent: Control, st: Dictionary, ruled: bool) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	parent.add_child(row)
-	var icon: String = {"Productions": "productions", "Box Office": "box_office", "Streaming": "streaming", "Other Rights": "other_rights", "Franchises": "franchises", "Awards": "awards", "News": "megaphone"}.get(String(st.get("page", "")), "money")
+	var icon: String = {"Productions": "productions", "Box Office": "box_office", "CineBook": "cinebook", "Streaming": "streaming", "Other Rights": "other_rights", "Franchises": "franchises", "Awards": "awards", "News": "megaphone"}.get(String(st.get("page", "")), "money")
 	row.add_child(Icons.rect("warning" if warn else icon, 20, CareerTheme.AMBER_WARN if warn else CareerTheme.BORDER_SOFT))
 	var l := Label.new()
 	l.text = String(st.get("text", ""))
@@ -807,7 +861,13 @@ func next_steps() -> Array:
 			"planned": text = "%s %s on %s; CineBook starts selling a week before." % [r.get("title", ""), "returns to cinemas" if String(r.get("run_kind", "")) == "re_release" else "opens", String(r.get("release_at_date", ""))]
 			"booking": text = "CineBook is selling tickets for %s, opening %s." % [r.get("title", ""), String(r.get("release_at_date", ""))]
 			_: text = "%s is in cinemas: %s admissions so far." % [r.get("title", ""), PagedTable._group(int(r.get("admissions", 0)))]
-		steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
+		if int(r.get("seats_short", 0) if r.get("seats_short") != null else 0) == 1:
+			steps.append({"text": "Seats are running out for %s. The cinemas can open early and late if you ask." % r.get("title", ""), "page": "CineBook", "button": "See the Shows",
+				"cinebook_run": int(r.get("id", 0)), "tab": CineBookPage.TABS[1], "warn": true})
+		elif status == "playing":
+			steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
+		else:
+			steps.append({"text": text, "page": "CineBook", "button": "CineBook", "cinebook_run": int(r.get("id", 0)), "tab": CineBookPage.TABS[2 if status == "planned" else 0]})
 	var projects: Array = client.query({"kind": "projects", "role": "", "limit": 100}).get("rows", [])
 	var films: Array = client.query({"kind": "license_films", "limit": 50}).get("rows", [])
 	for f in films:
@@ -867,7 +927,7 @@ func next_steps() -> Array:
 	_showcase_steps(steps, uuid)
 	var now := int(_summary().get("current_minute", 0))
 	# Entries closing within 45 days for which the player has a qualifying film not yet entered.
-	for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 12}).get("rows", []):
+	for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 100}).get("rows", []):
 		var closes := int(e.get("entries_close_at", 0))
 		if closes <= now or closes - now > 45 * 1440:
 			continue
@@ -879,14 +939,14 @@ func next_steps() -> Array:
 		if ready > 0:
 			steps.append({"text": "Entries for the %s %d close on %s: %d of your films qualify." % [e.get("body_name", ""), int(e.get("edition", 0)),
 				String(e.get("entries_close_at_date", "")).substr(0, 10), ready], "page": "Awards", "button": "Enter Films", "award_event_id": int(e.get("id", 0))})
-	for e in client.query({"kind": "award_editions", "role": "complete", "limit": 10}).get("rows", []):
+	for e in client.query({"kind": "award_editions", "role": "complete", "limit": 30}).get("rows", []):
 		var eid := int(e.get("id", 0))
 		var fest := String(e.get("scope", "")) == "festival"
 		if int(e.get("my_nominations", 0)) > 0 and not UiSettings.ceremony_seen(uuid, eid):
 			steps.append({"text": "The %s %d %s: your studio had %d %s." % [e.get("body_name", ""), int(e.get("edition", 0)),
 				"closing night has taken place" if fest else "ceremony has taken place", int(e.get("my_nominations", 0)),
 				"film(s) in competition" if fest else "nomination(s)"], "page": "Awards", "button": "Watch", "award_event_id": eid})
-	for e in client.query({"kind": "award_editions", "role": "nominated", "limit": 10}).get("rows", []):
+	for e in client.query({"kind": "award_editions", "role": "nominated", "limit": 100}).get("rows", []):
 		if int(e.get("my_nominations", 0)) > 0:
 			var fest2 := String(e.get("scope", "")) == "festival"
 			steps.append({"text": "%d %s at the %s %d; the %s is on %s." % [int(e.get("my_nominations", 0)), "film(s) in competition" if fest2 else "nomination(s)",
@@ -992,6 +1052,8 @@ func _follow_step(st: Dictionary) -> void:
 	if int(st.get("showcase_id", 0)) > 0:
 		selected_showcase_id = int(st.get("showcase_id", 0))
 	show_page_named(String(st.get("page", "Home")))
+	if int(st.get("cinebook_run", 0)) > 0:
+		_cinebook.open_film(int(st.get("cinebook_run", 0)), String(st.get("tab", "")))
 	if st.has("tab") and _franchises != null:
 		_franchises.show_tab(String(st.get("tab", "")))
 	if st.has("tab") and _catalogue != null:
@@ -1084,6 +1146,27 @@ func _show_mail(r: Dictionary) -> void:
 			open.text = "Open Awards"
 			open.pressed.connect(func() -> void: open_awards(eid))
 			_inbox_actions.add_child(open)
+	elif kind == "industry_outlook":
+		for link in [["See the Studios", func() -> void: open_industry(IndustryPage.TABS[1])], ["See the Countries", func() -> void: show_page_named("World")]]:
+			var to := Button.new()
+			to.text = String(link[0])
+			to.pressed.connect(link[1])
+			_inbox_actions.add_child(to)
+	elif kind == "industry.people":
+		var who = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var person := int(who.get("person_id", 0)) if who is Dictionary else 0
+		if person > 0:
+			var meet := Button.new()
+			meet.text = "See Profile"
+			meet.pressed.connect(func() -> void: show_person(person))
+			_inbox_actions.add_child(meet)
+	elif kind in ["release.extra_shows", "release.seats_short", "release.advance_milestone", "release.bookings_open"]:
+		var sale = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var sale_run := int(sale.get("run_id", 0)) if sale is Dictionary else 0
+		var book := Button.new()
+		book.text = "Open CineBook"
+		book.pressed.connect(func() -> void: open_cinebook(sale_run, CineBookPage.TABS[1] if kind in ["release.extra_shows", "release.seats_short"] else ""))
+		_inbox_actions.add_child(book)
 	elif kind.begins_with("license.") or kind.begins_with("streaming."):
 		var deal = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var film_id := int(deal.get("movie_id", 0)) if deal is Dictionary else 0
@@ -1183,6 +1266,25 @@ func _page_box_office(page: VBoxContainer) -> void:
 	_box_office.setup(self)
 	if selected_run_id > 0:
 		_box_office.select_run(selected_run_id)
+
+
+func _page_cinebook(page: VBoxContainer) -> void:
+	_cinebook = CineBookPage.new()
+	page.add_child(_cinebook)
+	_cinebook.setup(self)
+
+
+func cinebook():
+	return _cinebook
+
+
+## Opens CineBook at one film (0: the list), on one of its tabs.
+func open_cinebook(run_id: int, tab: String = "", market_id: int = 0) -> void:
+	show_page_named("CineBook")
+	if run_id > 0:
+		_cinebook.open_film(run_id, tab, market_id)
+	elif tab != "":
+		_cinebook.show_tab(tab)
 
 
 func open_release(run_id: int) -> void:
@@ -1351,86 +1453,161 @@ func watch_showcase(showcase_id: int, speed: float = 1.0) -> bool:
 
 
 func _page_industry(page: VBoxContainer) -> void:
-	page.add_child(CareerTheme.heading("Industry Slate", 24))
-	page.add_child(CareerTheme.muted("What the trade press knows: films rival studios have announced or put into production. Budgets and quality stay private.", 13))
-	var filters := _filters(page)
-	var table = _table(page, {"kind": "industry_projects"}, [
-		{"key": "title", "title": "Title", "sort": "title", "width": 200, "art": "poster"},
-		{"key": "studio_name", "title": "Studio", "sort": "studio", "width": 160},
-		{"key": "genre_name", "title": "Genre", "width": 116},
-		{"key": "stage", "title": "Stage", "sort": "stage", "width": 120, "labels": STAGE_LABELS},
-		{"key": "director", "title": "Director", "width": 150, "spare": 1},
-		{"key": "lead_actor", "title": "Lead", "width": 150, "spare": 1},
-		{"key": "greenlit_at", "title": "Greenlit", "fmt": "date", "sort": "greenlit", "width": 105, "expand": false},
-	], "greenlit", false)
-	_option(filters, [["All stages", ""], ["Development", "development"], ["Pre-production", "preproduction"], ["Shooting", "shooting"],
-		["Post-production", "postproduction"], ["Ready for release", "release_ready"], ["In cinemas", "released"]], func(v) -> void: table.set_filter("role", v))
-	_search(filters, table)
+	_industry = IndustryPage.new()
+	page.add_child(_industry)
+	_industry.setup(self)
 
 
+func industry():
+	return _industry
+
+
+func open_industry(tab: String) -> void:
+	show_page_named("Industry")
+	_industry.show_tab(tab)
+
+
+# All countries at a glance; beside that, what the chosen one was like year by year and month by month.
 func _page_world(page: VBoxContainer) -> void:
-	page.add_child(CareerTheme.heading("World Markets", 24))
-	var markets = _table(page, {"kind": "markets"}, [
-		{"key": "name", "title": "Country", "sort": "name", "width": 116},
-		{"key": "continent", "title": "Continent", "sort": "continent", "width": 120},
-		{"key": "currency_name", "title": "Currency", "width": 115},
-		{"key": "population", "title": "Population", "fmt": "int", "sort": "population", "width": 130},
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	page.add_child(head)
+	var title := CareerTheme.heading("World Markets", 24)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	_market_pick = _option(head, _markets.map(func(m: Dictionary) -> Array: return [String(m.get("name", "")), m]), show_market)
+	var note := CareerTheme.muted("", 13)
+	page.add_child(note)
+	_world_tabs = TabContainer.new()
+	_world_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_child(_world_tabs)
+
+	var list := VBoxContainer.new()
+	list.name = WORLD_TABS[0]
+	_world_tabs.add_child(list)
+	var countries = _table(list, {"kind": "markets"}, [
+		{"key": "name", "title": "Country", "sort": "name", "width": 116, "whole": true},
+		{"key": "continent", "title": "Continent", "sort": "continent", "width": 116, "spare": 3, "whole": true},
+		{"key": "currency_name", "title": "Currency", "width": 115, "spare": 6},
+		{"key": "population", "title": "Population", "fmt": "int", "sort": "population", "width": 112},
+		{"key": "visits", "title": "Visits a year", "fmt": "int", "sort": "visits", "width": 108, "spare": 1},
+		{"key": "screens", "title": "Screens", "fmt": "int", "sort": "screens", "width": 80, "bar": true},
+		{"key": "course", "title": "Cinema-going", "width": 104, "labels": COURSE_LABELS, "tones": COURSE_TONES, "whole": true},
+		{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "width": 96},
 		{"key": "exchange_rate", "title": "Exchange rate", "width": 126},
-		{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "sort": "ticket_price", "width": 100},
-		{"key": "demand_index", "title": "Demand", "fmt": "rating", "sort": "demand", "width": 80, "bar": true, "spare": 1},
-		{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 76, "spare": 2},
-		{"key": "companies", "title": "Companies", "fmt": "int", "width": 90, "spare": 3},
-		{"key": "people", "title": "People", "fmt": "int", "width": 80, "spare": 3},
-	], "id", true, 25)
-	markets.custom_minimum_size = Vector2(0, 220)
-	page.add_child(CareerTheme.muted("Select a market to see its monthly history.", 12))
-	markets.row_selected.connect(func(r: Dictionary) -> void:
-		if _history_table == null:
-			_history_table = _table(page, {"kind": "market_history", "entity_id": int(r.get("id", 0))}, [
-				{"key": "snapshot_at", "title": "Month", "fmt": "date", "sort": "at", "width": 110, "expand": false},
-				{"key": "population", "title": "Population", "fmt": "int", "width": 130},
-				{"key": "exchange_rate", "title": "Exchange rate", "width": 126},
-				{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "currency_key": "_currency", "width": 120},
-				{"key": "demand_index", "title": "Demand", "fmt": "rating", "width": 80},
-				{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 90},
-			], "at", false, 24)
-		_history_table.money_lookup = {"": _money_lookup.get(String(r.get("currency_code", "")), {})}
-		_history_table.set_filter("entity_id", int(r.get("id", 0))))
+		{"key": "demand_index", "title": "Demand", "fmt": "rating", "sort": "demand", "width": 80, "spare": 5},
+		{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 76, "spare": 4},
+		{"key": "companies", "title": "Companies", "fmt": "int", "width": 90, "spare": 7},
+		{"key": "people", "title": "People", "fmt": "int", "width": 80, "spare": 7},
+	], "screens", false, 25)
+	var sum_up := func(_total: int) -> void:
+		var screens := 0
+		for m in countries.rows():
+			screens += int(m.get("screens", 0))
+		note.text = "%s cinema screens in %d countries. Growing, steady or shrinking cinema-going lasts for some years, then changes." % [PagedTable._group(screens), countries.total()]
+	sum_up.call(0)
+	countries.page_loaded.connect(sum_up)
+	countries.row_selected.connect(show_market)
+	countries.row_activated.connect(func(_r: Dictionary) -> void: show_world_tab(WORLD_TABS[1]))
+	list.add_child(CareerTheme.muted("Double-click a country to see its years.", 12))
+
+	var years := HBoxContainer.new()
+	years.name = WORLD_TABS[1]
+	years.add_theme_constant_override("separation", 12)
+	_world_tabs.add_child(years)
+	_year_strip = BarStrip.new()
+	_year_strip.custom_minimum_size = Vector2(260, 110)
+	_year_strip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_year_strip.size_flags_stretch_ratio = 0.6
+	years.add_child(_year_strip)
+	var books := VBoxContainer.new()
+	books.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	years.add_child(books)
+	_year_table = _table(books, {"kind": "market_years", "entity_id": _home_market_id()}, [
+		{"key": "year", "title": "Year", "width": 56, "sort": "year", "whole": true, "expand": false},
+		{"key": "population", "title": "Population", "fmt": "int", "width": 116, "spare": 3},
+		{"key": "screens", "title": "Screens", "fmt": "int", "width": 76},
+		{"key": "admissions", "title": "Tickets sold", "fmt": "int", "width": 112},
+		{"key": "gross_minor", "title": "Box office", "fmt": "money", "width": 112},
+		{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "width": 96, "spare": 2},
+		{"key": "films", "title": "Films", "fmt": "int", "width": 56, "spare": 1},
+		{"key": "best_title", "title": "Most seen", "width": 150, "spare": 1},
+	], "year", false, 100)
+	_year_table._empty.text = "The first year ends on 31 December. Its figures appear here the day after."
+	books.add_child(CareerTheme.muted("Tickets and box office are those of the films in this world. The chart counts every visit: cinemas show other films as well.", 12))
+
+	_history_table = _table(_world_tabs, {"kind": "market_history", "entity_id": _home_market_id()}, [
+		{"key": "snapshot_at", "title": "Month", "fmt": "date", "sort": "at", "width": 110, "expand": false},
+		{"key": "population", "title": "Population", "fmt": "int", "width": 130},
+		{"key": "exchange_rate", "title": "Exchange rate", "width": 126},
+		{"key": "avg_ticket_price_minor", "title": "Avg. ticket", "fmt": "money_exact", "currency_key": "_currency", "width": 120},
+		{"key": "demand_index", "title": "Demand", "fmt": "rating", "width": 80},
+		{"key": "inflation_bp", "title": "Inflation", "fmt": "pct_bp", "width": 90},
+	], "at", false, 24)
+	_history_table.name = WORLD_TABS[2]
+	if not _markets.is_empty():
+		show_market(_markets[0]) # the home market
+
+
+func show_world_tab(tab: String) -> void:
+	_world_tabs.current_tab = maxi(0, WORLD_TABS.find(tab))
+
+
+func show_market(m: Dictionary) -> void:
+	var id := int(m.get("id", 0))
+	_shown_market = m
+	for i in _markets.size():
+		if int(_markets[i].get("id", 0)) == id:
+			_market_pick.select(i)
+	_history_table.money_lookup = {"": _money_lookup.get(String(m.get("currency_code", "")), {})}
+	_history_table.set_filter("entity_id", id)
+	_year_table.set_filter("entity_id", id)
+	var visits := PackedInt64Array()
+	var labels := PackedStringArray()
+	for y in client.query({"kind": "market_years", "entity_id": id, "sort": "year", "ascending": true, "limit": 200}).get("rows", []):
+		visits.append(int(y.get("visits", 0)))
+		labels.append(str(int(y.get("year", 0))))
+	_year_strip.set_bars(visits, labels, "Cinema visits a year", "%s, every film counted" % m.get("name", ""))
 
 
 func _page_companies(page: VBoxContainer) -> void:
 	page.add_child(CareerTheme.heading("Companies", 24))
 	var filters := _filters(page)
-	var table = _table(page, {"kind": "companies"}, [
+	var table = _table(page, {"kind": "companies", "state": "active"}, [
 		{"key": "name", "title": "Company", "sort": "name", "width": 240, "art": "crest"},
 		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
 		{"key": "roles", "title": "Business", "width": 170, "list_labels": ROLE_LABELS},
 		{"key": "reputation", "title": "Reputation", "fmt": "rating", "sort": "reputation", "width": 100, "bar": true},
 		{"key": "founded_at", "title": "Founded", "fmt": "date", "sort": "founded", "width": 110, "expand": false, "spare": 1},
+		{"key": "closed_at", "title": "Closed", "fmt": "date", "sort": "closed", "width": 110, "expand": false, "blank": true, "spare": 2},
 		{"key": "projects", "title": "Films", "fmt": "int", "sort": "projects", "width": 70},
 	], "reputation", false)
 	_option(filters, [["All businesses", ""], ["Studios", "studio"], ["Distributors", "distributor"],
 		["Cinema chains", "exhibitor"], ["Streaming", "ott"], ["Television", "television"], ["Music", "music"], ["Merchandise", "merchandise"], ["Technology", "technology"]], func(v) -> void: table.set_filter("role", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
+	_option(filters, [["In business", "active"], ["Closed", "closed"], ["All companies", ""]], func(v) -> void: table.set_filter("state", v))
 	_search(filters, table)
+	table.row_activated.connect(func(r: Dictionary) -> void: show_company(int(r.get("id", 0))))
+	page.add_child(CareerTheme.muted("Double-click a company for its profile.", 12))
 
 
 func _page_talent(page: VBoxContainer) -> void:
 	page.add_child(CareerTheme.heading("Talent", 24))
 	var filters := _filters(page)
-	var now := int(_summary().get("current_minute", 0))
-	var table = _table(page, {"kind": "people"}, [
+	var table = _table(page, {"kind": "people", "state": "working"}, [
 		{"key": "name", "title": "Name", "sort": "name", "width": 184},
 		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
 		{"key": "primary_profession", "title": "Known for", "width": 100, "labels": {"actor": "Actor", "director": "Director", "writer": "Writer"}},
-		{"key": "born_at", "title": "Age", "fmt": "age", "now_minute": now, "sort": "born", "width": 60},
+		{"key": "age", "title": "Age", "fmt": "int", "sort": "born", "width": 60},
 		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100, "bar": true},
 		{"key": "credits", "title": "Credits", "fmt": "int", "sort": "credits", "width": 80},
 		{"key": "debut_at", "title": "Debut", "fmt": "date", "sort": "debut", "width": 110, "expand": false},
+		{"key": "stops_at", "title": "Stops on", "fmt": "date", "width": 110, "expand": false, "blank": true, "spare": 1},
 	], "popularity", false)
 	_option(filters, [["Everyone", ""], ["Actors", "actor"], ["Directors", "director"], ["Writers", "writer"]],
 		func(v) -> void: table.set_filter("role", v))
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
+	_option(filters, [["Working", "working"], ["Saying goodbye", "leaving"], ["Retired", "retired"], ["Everybody", ""]], func(v) -> void: table.set_filter("state", v))
 	_search(filters, table)
 	page.add_child(CareerTheme.muted("Popularity is shown for your home market unless you pick another. Double-click a person for their profile.", 12))
 	table.row_activated.connect(func(r: Dictionary) -> void: show_person(int(r.get("id", 0))))
@@ -1442,6 +1619,10 @@ func show_person(person_id: int) -> void:
 
 func show_movie(movie_id: int) -> void:
 	_profile.show_movie(movie_id)
+
+
+func show_company(company_id: int) -> void:
+	_profile.show_company(company_id)
 
 
 func profile():
@@ -1486,6 +1667,7 @@ func _page_finances(page: VBoxContainer) -> void:
 	_table(page, {"kind": "accounts"}, [
 		{"key": "code", "title": "Account", "sort": "code", "width": 80, "expand": false},
 		{"key": "name", "title": "Name", "width": 200},
+		{"key": "currency_code", "title": "Currency", "width": 80, "spare": 1},
 		{"key": "kind", "title": "Type", "width": 100, "labels": {"asset": "Asset", "liability": "Liability", "equity": "Equity", "revenue": "Revenue", "expense": "Expense"}},
 		{"key": "balance_minor", "title": "Balance", "fmt": "money_exact", "natural_sign": true, "width": 200},
 	], "code", true)

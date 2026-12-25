@@ -120,17 +120,16 @@ namespace greenlight::persistence::career
         }
         if (debits != credits) return fail(error_message, "Journal entry is not balanced.");
 
-        {
-            Sql dup(conn, "SELECT 1 FROM journal_entry WHERE source_key=?;");
-            dup.t(p.source_key);
-            if (dup.next()) return fail(error_message, "Source key " + p.source_key + " was already posted.");
-            if (!dup.ok()) return dup.fail_into(error_message);
-        }
-
         Sql entry(conn,
             "INSERT INTO journal_entry(company_id,currency_code,source_key,business_group,memo,at_minute) VALUES(?,?,?,?,?,?);");
         entry.i(p.company_id).t(p.currency_code).t(p.source_key).t(p.business_group).t(p.memo).i(p.at_minute);
-        if (!entry.exec(error_message)) return false;
+        if (!entry.exec(error_message))
+        {
+            // The table refuses a second entry with the same key; say so in plain words.
+            Sql dup(conn, "SELECT 1 FROM journal_entry WHERE source_key=?;");
+            dup.t(p.source_key);
+            return dup.next() ? fail(error_message, "Source key " + p.source_key + " was already posted.") : false;
+        }
         const std::int64_t entry_id = last_insert_id(conn);
 
         std::int64_t line_no = 1;
@@ -155,9 +154,7 @@ namespace greenlight::persistence::career
                          const std::string& code, std::int64_t& out_minor, std::string* error_message)
     {
         Sql q(conn,
-            "SELECT COALESCE(sum(l.debit_minor),0)-COALESCE(sum(l.credit_minor),0) FROM journal_line l "
-            "JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id "
-            "WHERE a.company_id=? AND a.currency_code=? AND a.code=? AND e.state='posted';");
+            "SELECT COALESCE((SELECT t.balance_minor FROM account a JOIN account_total t ON t.account_id=a.id WHERE a.company_id=? AND a.currency_code=? AND a.code=?),0);");
         q.i(company_id).t(currency_code).t(code);
         return q.one(out_minor, error_message);
     }

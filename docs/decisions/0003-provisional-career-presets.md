@@ -25,6 +25,7 @@ ROADMAP T2.2 needs initial career presets (country, currency, language/market, s
    - Tiny is a test fixture.
    - MVP matches the ROADMAP initial world fixture: 5 markets, 25 studios, 200 actors, 50 directors, 75 writers, 15 distributors, 20 exhibitors, 5 OTT and 500 historical films.
    - Medium is a scale step.
+   - **Changed by ADR 0023 (2026-12-25):** the normal world of a new career is now Standard, with nineteen countries. The five-country world is called Small. Any country can be home.
 6. **Rule versions:** every preset, generation and calendar rule is recorded in `rule_version` with `status='provisional'`. Only the `standard` difficulty exists. The unapproved 70% / 50% distribution splits are not implemented anywhere.
 
 ## Consequences

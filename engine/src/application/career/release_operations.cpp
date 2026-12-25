@@ -1,5 +1,6 @@
 #include "release_operations.h"
 
+#include "cinebook.h"
 #include "exchange_rates.h"
 #include "franchises.h"
 #include "career_outcomes.h"
@@ -143,7 +144,9 @@ namespace greenlight::application::career
             std::int64_t tax_bp = 0;
             std::int64_t background = 1;
             bool realistic = false; // since ADR 0019 (t6-demand-2)
-            std::int64_t openness_bp = 10000; // to films in another language
+            std::int64_t openness_bp = 10000;      // to films in another language
+            std::int64_t same_language_bp = 10000; // and to films from elsewhere in their own
+            bool by_country = false; // films travel as far as the language they are in (t6-countries-1)
             /** Most people who would ever go to the same film. */
             std::int64_t most_people() const
             {
@@ -156,10 +159,11 @@ namespace greenlight::application::career
             out.clear();
             Sql q(conn,
                 "SELECT m.id,m.code,m.name,m.currency_code,m.language_code,s.population,s.admissions_per_capita_milli,"
-                "s.avg_ticket_price_minor,s.demand_index,x.ticket_tax_bp,x.background_attraction,x.rule_version_id=? "
+                "s.avg_ticket_price_minor,s.demand_index,x.ticket_tax_bp,x.background_attraction,x.rule_version_id=?,"
+                "EXISTS(SELECT 1 FROM rule_version v WHERE v.id=?) "
                 "FROM market m JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id) "
                 "JOIN market_exhibition x ON x.market_id=m.id ORDER BY m.id;");
-            q.i(kRuleEvents);
+            q.i(kRuleEvents).i(kRuleCountries);
             while (q.next())
             {
                 MarketParams m;
@@ -176,7 +180,13 @@ namespace greenlight::application::career
                 m.background = std::max<std::int64_t>(1, q.col_i(10));
                 m.realistic = q.col_i(11) != 0;
                 const MarketTemplate* country = m.realistic ? find_market_template(m.code) : nullptr;
-                if (country != nullptr) m.openness_bp = country->foreign_films_bp;
+                if (country != nullptr && q.col_i(12) == 0) m.openness_bp = foreign_films_before(*country);
+                if (country != nullptr && q.col_i(12) != 0)
+                {
+                    m.openness_bp = country->foreign_films_bp;
+                    m.same_language_bp = country->same_language_bp;
+                    m.by_country = true;
+                }
                 out[m.id] = m;
             }
             return q.ok() ? true : q.fail_into(e);
@@ -266,6 +276,8 @@ namespace greenlight::application::career
             std::int64_t admissions_total = 0;
             std::int64_t gross_total = 0;
             std::int64_t last_week_demand = 0;
+            std::int64_t booked = 0, booked_gross = 0;   // tickets held since bookings opened
+            std::int64_t advance = 0, advance_gross = 0; // of them, bought before the opening day
             std::optional<std::int64_t> ended_at;
             std::int64_t streams_at = 0; // first day it can be watched at home in this market: streaming or television (0: none)
             std::int64_t runtime = 120;
@@ -280,6 +292,7 @@ namespace greenlight::application::career
             FormatAmounts masters{};    // presentation rating per approved premium master (0: none)
             FormatAmounts preference{}; // share (bp) of the audience whose first choice is each premium format
             bool dirty = false;
+            bool sells_out = false; // a day still to come is on course to fill every seat
         };
 
         bool load_active_run_markets(SqliteConnection& conn, std::vector<RunMarket>& out, std::string* e)
@@ -299,8 +312,9 @@ namespace greenlight::application::career
                 "r.kind,rm.interest_bp,r.print_rating,r.marathon_id,CASE WHEN r.kind='original' THEN NULL WHEN v.edition='directors_cut' THEN v.presentation "
                 "ELSE (SELECT h.audience_score*100 FROM public_release h WHERE h.movie_id=r.movie_id) END,"
                 "COALESCE((SELECT pl.budget_tier FROM project_plan pl WHERE pl.project_id=r.project_id),''),(SELECT co.home_market_id FROM company co WHERE co.id=r.producer_id),"
-                "CASE WHEN r.kind='original' THEN 0 ELSE COALESCE((SELECT max(first.admissions) FROM movie_market_run first WHERE first.movie_id=r.movie_id AND first.market_id=rm.market_id "
-                " AND first.kind='original'),0) END "
+                "CASE WHEN r.kind='original' THEN 0 ELSE max(COALESCE((SELECT h.admissions FROM historical_release h WHERE h.movie_id=r.movie_id AND h.market_id=rm.market_id),0),"
+                " COALESCE((SELECT max(fm.admissions_total) FROM release_run fr JOIN release_market fm ON fm.run_id=fr.id AND fm.market_id=rm.market_id WHERE fr.movie_id=r.movie_id "
+                " AND fr.kind='original' AND fr.status IN('playing','completed') AND fm.status IN('playing','ended')),0)) END,rm.booked_total,rm.booked_gross_minor,rm.advance_sold,rm.advance_gross_minor "
                 "FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN distribution_contract c ON c.id=rm.contract_id "
                 "JOIN movie_version v ON v.id=r.version_id JOIN movie mv ON mv.id=r.movie_id "
                 "WHERE r.status IN('planned','booking','playing') ORDER BY rm.run_id,rm.market_id;");
@@ -338,6 +352,10 @@ namespace greenlight::application::career
                 r.interest_bp = q.col_i(28);
                 r.print = q.col_opt(29);
                 r.first_people = q.col_i(34);
+                r.booked = q.col_i(35);
+                r.booked_gross = q.col_i(36);
+                r.advance = q.col_i(37);
+                r.advance_gross = q.col_i(38);
                 if (r.returning)
                 {
                     r.weeks = q.col_null(30) ? kReturnWeeks : kMarathonWeeks;
@@ -355,9 +373,10 @@ namespace greenlight::application::career
         {
             Sql u(conn,
                 "UPDATE release_market SET status=?,awareness=?,anticipation=?,wom=?,wom_weight=?,admissions_total=?,gross_total_minor=?,"
-                "last_week_demand=?,ended_at=? WHERE run_id=? AND market_id=?;");
+                "last_week_demand=?,ended_at=?,booked_total=?,booked_gross_minor=?,advance_sold=?,advance_gross_minor=? WHERE run_id=? AND market_id=?;");
             u.t(r.status).i(clampv(r.awareness, 0, 10000)).i(clampv(r.anticipation, 0, 10000)).opt(r.wom).i(r.wom_weight)
-                .i(r.admissions_total).i(r.gross_total).i(r.last_week_demand).opt(r.ended_at).i(r.run_id).i(r.market_id);
+                .i(r.admissions_total).i(r.gross_total).i(r.last_week_demand).opt(r.ended_at).i(r.booked).i(r.booked_gross).i(r.advance).i(r.advance_gross)
+                .i(r.run_id).i(r.market_id);
             return u.exec(e);
         }
 
@@ -504,18 +523,21 @@ namespace greenlight::application::career
             return q.ok() ? true : q.fail_into(e);
         }
 
-        /** Audiences abroad read subtitles, except at an event, which opens dubbed. */
-        /** How much people care for films from elsewhere, whether they are subtitled or dubbed. */
-        std::int64_t foreign_taste(const std::string& language, const MarketParams& m)
+        /** How much people care for films from elsewhere, whether they are subtitled or dubbed. `home` is where the studio is. */
+        std::int64_t foreign_taste(const std::string& language, std::int64_t home, const MarketParams& m)
         {
-            if (!m.realistic || language == m.language) return 10000;
-            return m.openness_bp * (language == kWorldLanguage ? 10000 : kNotEnglishBp) / 10000;
+            if (!m.realistic) return 10000;
+            if (language == m.language) return home == m.id ? 10000 : m.same_language_bp;
+            const std::int64_t travels = m.by_country ? language_travels_bp(language) : kNotEnglishBp;
+            return m.openness_bp * (language == kWorldLanguage ? 10000 : travels) / 10000;
         }
 
+        /** Audiences abroad read subtitles, except at an event, which opens dubbed. */
         std::int64_t language_factor(const FilmInputs& film, const MarketParams& m, const FilmSize& size)
         {
-            if (film.language == m.language) return 10000;
-            return (size.event_bp >= kEventMinScaleBp ? kForeignEventBp : kForeignLanguageBp) * foreign_taste(film.language, m) / 10000;
+            const std::int64_t taste = foreign_taste(film.language, film.home, m);
+            if (film.language == m.language) return taste;
+            return (size.event_bp >= kEventMinScaleBp ? kForeignEventBp : kForeignLanguageBp) * taste / 10000;
         }
 
         std::int64_t opening_push(std::int64_t reputation, std::int64_t event_bp)
@@ -577,7 +599,7 @@ namespace greenlight::application::career
         bool event_pending(SqliteConnection& conn, const char* kind, bool& out, std::string* e)
         {
             std::int64_t n = 0;
-            Sql q(conn, "SELECT count(*) FROM scheduled_event WHERE kind=? AND state='pending';");
+            Sql q(conn, "SELECT EXISTS(SELECT 1 FROM scheduled_event WHERE kind=? AND state='pending');");
             q.t(kind);
             if (!q.one(n, e)) return false;
             out = n > 0;
@@ -777,13 +799,32 @@ namespace greenlight::application::career
         if (q.next())
         {
             reach_bp = size_in(q.col_t(1), q.col_i(2), market_id, money).reach_bp;
-            taste_bp = foreign_taste(q.col_t(0), m->second);
+            taste_bp = foreign_taste(q.col_t(0), q.col_i(2), m->second);
+        }
+        return q.ok() ? true : q.fail_into(e);
+    }
+
+    bool films_share_lately(SqliteConnection& conn, std::int64_t now, std::map<std::int64_t, std::int64_t>& out_bp, std::string* e)
+    {
+        out_bp.clear();
+        std::map<std::int64_t, MarketParams> markets;
+        if (!load_markets(conn, markets, e)) return false;
+        Sql q(conn, "SELECT rm.market_id,sum(rm.admissions_total) FROM release_run r JOIN release_market rm ON rm.run_id=r.id WHERE r.release_at>? AND r.release_at<=? GROUP BY rm.market_id;");
+        q.i(now - kLatelyDays * kDay).i(now);
+        while (q.next())
+        {
+            const auto m = markets.find(q.col_i(0));
+            if (m == markets.end()) continue;
+            const std::int64_t all = annual_admissions(m->second) / 10000 * m->second.demand_index / 365 * kLatelyDays;
+            std::int64_t share = 0;
+            if (all > 0 && !mul_div(q.col_i(1), 10000, all, share)) share = kMostShareLately;
+            out_bp[m->first] = clampv(share, 0, kMostShareLately);
         }
         return q.ok() ? true : q.fail_into(e);
     }
 
     bool forecast_return(SqliteConnection& conn, const RunMarketStart& start, std::int64_t release_at, std::int64_t weeks, std::int64_t runtime, std::int64_t streams_at,
-                         ReturnForecast& out, std::string* e)
+                         std::int64_t others_share_bp, ReturnForecast& out, std::string* e)
     {
         out = ReturnForecast{};
         std::map<std::int64_t, MarketParams> markets;
@@ -808,6 +849,8 @@ namespace greenlight::application::career
         r.first_people = start.first_people;
         r.streams_at = streams_at;
         out.share_bp = crowd_share(10000, crowd_of(r, m, release_at), Crowd{}, m);
+        // Others on that day pull as hard as it takes to sell the share they have sold lately.
+        const std::int64_t taken = clampv(others_share_bp, 0, kMostShareLately), others = m.background / (10000 - taken) * taken / kRivalWeight;
         std::int64_t screens = 0;
         for (const Circuit& c : circuits[start.market_id]) screens += c.screens;
         const std::int64_t shows = shows_per_screen_for_runtime(runtime);
@@ -819,7 +862,9 @@ namespace greenlight::application::career
                 const std::int64_t day = release_at + (w * 7 + d) * kDay;
                 RunMarket then = r;
                 then.admissions_total += demand;
-                demand += demand_for(then, m, day, crowd_of(then, m, day)); // with nothing else on
+                Crowd all = crowd_of(then, m, day);
+                all.plain += others;
+                demand += demand_for(then, m, day, all);
             }
             // Only circuits that would fill enough seats keep the film for another week.
             for (const Circuit& c : circuits[start.market_id])
@@ -1036,6 +1081,7 @@ namespace greenlight::application::career
                 std::string title, body, payload;
             };
             std::map<std::pair<std::int64_t, std::string>, std::vector<Note>> notes;
+            std::set<std::int64_t> with_extras; // contracts with early or late shows from today on (T6.8)
 
             /** Queues an inbox item for the player only; same-kind items of one day merge into one. */
             void notify(std::int64_t company, const std::string& kind, std::string title, std::string body, std::string payload)
@@ -1082,9 +1128,9 @@ namespace greenlight::application::career
                 };
                 std::vector<Row> rows;
                 {
-                    Sql q(t.conn,
-                        "SELECT day,format,sold,gross_minor FROM show_day WHERE run_id=? AND market_id=? AND recognized_at IS NULL AND day<? "
-                        "ORDER BY day,format;");
+                    Sql q(t.conn, // the index holds the open days only, and there are few of them after months in cinemas
+                        "SELECT day,format,sold,gross_minor FROM show_day INDEXED BY show_day_on_sale WHERE run_id=? AND market_id=? AND recognized_at IS NULL "
+                        "AND day<? ORDER BY day,format;");
                     q.i(r.run_id).i(r.market_id).i(t.today);
                     while (q.next()) rows.push_back(Row{q.col_i(0), format_index(q.col_t(1)), q.col_t(1), q.col_i(2), q.col_i(3)});
                     if (!q.ok()) return q.fail_into(e);
@@ -1223,7 +1269,8 @@ namespace greenlight::application::career
             }
             if (films.empty()) return true;
 
-            // Forecast demand per film over the week, and the most seats already sold on any day per format.
+            // Forecast demand per film over the week, and the most seats already sold on any day per format
+            // (early and late shows seat their own guests, in halls the film keeps anyway).
             std::vector<std::int64_t> forecast(films.size(), 0);
             std::vector<FormatAmounts> sold_sum(films.size()), sold_max(films.size());
             std::int64_t pool = 0;
@@ -1242,7 +1289,7 @@ namespace greenlight::application::career
             {
                 sold_sum[i].fill(0);
                 sold_max[i].fill(0);
-                Sql q(t.conn, "SELECT format,sum(sold),max(sold) FROM show_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ? GROUP BY format ORDER BY format;");
+                Sql q(t.conn, "SELECT format,sum(sold),max(max(0,sold-extra_seats)) FROM show_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ? GROUP BY format ORDER BY format;");
                 q.i(films[i]->run_id).i(market_id).i(from).i(to);
                 std::int64_t all = 0;
                 while (q.next())
@@ -1277,6 +1324,13 @@ namespace greenlight::application::career
                 return (keep + seats_per_screen - 1) / seats_per_screen;
             };
 
+            // Rounding up for every film must not add up to more halls than there are.
+            auto keep_within = [](std::int64_t limit, std::vector<std::int64_t>& halls) {
+                std::int64_t all = 0;
+                for (std::int64_t h : halls) all += h;
+                if (all > limit) halls = apportion(limit, halls);
+            };
+
             std::vector<FormatAmounts> forecast_premium(films.size());
             for (std::size_t i = 0; i < films.size(); ++i)
             {
@@ -1298,21 +1352,29 @@ namespace greenlight::application::career
                 const Circuit& c = circuits[k];
                 std::int64_t reserved = 0;
                 std::vector<FormatAmounts> floor(films.size(), FormatAmounts{});
-                for (std::size_t i = 0; i < films.size(); ++i)
+                for (std::size_t x = 1; x < kFormatCount; ++x)
                 {
-                    const RunMarket& f = *films[i];
-                    standard_floor[k][i] =
-                        screens_for_sold(sold_max[i][kStandardFormat], c.screens, market_screens, c.avg_seats * shows_per_screen(f, kStandardFormat));
-                    reserved += standard_floor[k][i];
-                    for (std::size_t x = 1; x < kFormatCount; ++x)
+                    const CircuitFormat& hall = premium[k][x];
+                    if (hall.screens <= 0) continue;
+                    std::vector<std::int64_t> keep(films.size(), 0);
+                    for (std::size_t i = 0; i < films.size(); ++i)
                     {
-                        const CircuitFormat& hall = premium[k][x];
-                        if (hall.screens <= 0) continue;
-                        floor[i][x] = std::min(hall.screens, screens_for_sold(sold_max[i][x], hall.screens, market_premium[x],
-                                                                              hall.avg_seats * shows_per_screen(f, x)));
-                        reserved += floor[i][x];
+                        keep[i] = std::min(hall.screens, screens_for_sold(sold_max[i][x], hall.screens, market_premium[x], hall.avg_seats * shows_per_screen(*films[i], x)));
+                    }
+                    keep_within(hall.screens, keep);
+                    for (std::size_t i = 0; i < films.size(); ++i)
+                    {
+                        floor[i][x] = keep[i];
+                        reserved += keep[i];
                     }
                 }
+                for (std::size_t i = 0; i < films.size(); ++i)
+                {
+                    standard_floor[k][i] =
+                        screens_for_sold(sold_max[i][kStandardFormat], c.screens, market_screens, c.avg_seats * shows_per_screen(*films[i], kStandardFormat));
+                }
+                keep_within(std::max<std::int64_t>(0, c.screens - reserved), standard_floor[k]);
+                for (std::int64_t h : standard_floor[k]) reserved += h;
                 std::int64_t room = std::max<std::int64_t>(0, c.screens - reserved);
                 for (std::size_t x = 1; x < kFormatCount; ++x)
                 {
@@ -1437,6 +1499,8 @@ namespace greenlight::application::career
                 RunMarket& f = *films[i];
                 const std::int64_t first = std::max(from, f.release_at);
                 const std::int64_t last_day = std::min(to, f.release_at + f.weeks * 7 * kDay - kDay);
+                ExtraByDay extras;
+                if (t.with_extras.count(f.contract_id) != 0U && !extra_shows_between(t.conn, f.run_id, f.contract_id, first, last_day, extras, e)) return false;
                 for (std::size_t x = 0; x < kFormatCount; ++x)
                 {
                     if (x != kStandardFormat && f.masters[x] <= 0) continue;
@@ -1453,11 +1517,15 @@ namespace greenlight::application::career
                             if (!del.exec(e)) return false;
                             continue;
                         }
+                        const auto more = extras.find({day, code});
+                        const ExtraSeats added = more == extras.end() ? ExtraSeats{} : more->second;
                         Sql sd(t.conn,
-                            "INSERT INTO show_day(run_id,market_id,day,format,contract_id,shows,capacity,price_minor) VALUES(?,?,?,?,?,?,?,?) "
+                            "INSERT INTO show_day(run_id,market_id,day,format,contract_id,shows,capacity,price_minor,extra_shows,extra_seats) VALUES(?,?,?,?,?,?,?,?,?,?) "
                             "ON CONFLICT(run_id,market_id,day,format) DO UPDATE SET shows=max(excluded.shows,CASE WHEN sold>0 THEN 1 ELSE 0 END),"
-                            "capacity=max(excluded.capacity,sold);");
-                        sd.i(f.run_id).i(market_id).i(day).t(code).i(f.contract_id).i(shows_total[i][x]).i(seats_total[i][x]).i(price);
+                            "sold_out_shows=min(sold_out_shows,max(excluded.shows,CASE WHEN sold>0 THEN 1 ELSE 0 END)),"
+                            "capacity=max(excluded.capacity,sold),extra_shows=excluded.extra_shows,extra_seats=excluded.extra_seats;");
+                        sd.i(f.run_id).i(market_id).i(day).t(code).i(f.contract_id).i(shows_total[i][x] + added.shows).i(seats_total[i][x] + added.seats).i(price)
+                            .i(added.shows).i(added.seats);
                         if (!sd.exec(e)) return false;
                     }
                 }
@@ -1513,7 +1581,7 @@ namespace greenlight::application::career
                 }
                 t.notify(producer, "release.bookings_open", "CineBook bookings open: " + title,
                                    "Tickets for " + title + " are on sale ahead of its " + cal::format_minute(release_at) +
-                                       " release. Follow the hourly bookings on the Box Office page.",
+                                       " release. CineBook shows the bookings hour by hour.",
                                    "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + "}");
             }
 
@@ -1602,6 +1670,92 @@ namespace greenlight::application::career
             return pc::post_entry(conn, posting, nullptr, e);
         }
 
+        /** A chain that shows a film under one contract, with everything it offered over a number of days. */
+        struct Offer
+        {
+            struct Week
+            {
+                std::int64_t start = 0;
+                std::array<bool, kFormatCount> programmed{};
+                FormatAmounts screens{}, shows{}, seats{}; // on one day
+            };
+            struct Extra // early and late shows (T6.8)
+            {
+                std::int64_t day = 0;
+                std::size_t format = 0;
+                std::int64_t halls = 0, per_hall = 0;
+            };
+            std::int64_t agreement_id = 0;
+            std::int64_t circuit_id = 0;
+            std::int64_t exhibitor_id = 0;
+            std::vector<Week> weeks; // the one in force on the first day, and all later ones
+            std::vector<Extra> extra;
+
+            /** Seats on one day in one format; nothing if the programme of that week does not have the format. */
+            std::optional<std::int64_t> seats_on(std::int64_t day, std::size_t format) const
+            {
+                const Week* week = nullptr;
+                for (const Week& w : weeks)
+                {
+                    if (w.start <= day) week = &w;
+                }
+                if (week == nullptr || !week->programmed[format]) return std::nullopt;
+                std::int64_t seats = week->seats[format];
+                for (const Extra& x : extra)
+                {
+                    if (x.day != day || x.format != format || week->shows[format] <= 0) continue;
+                    seats += std::min(x.halls, week->screens[format]) * x.per_hall * (week->seats[format] / week->shows[format]);
+                }
+                return seats;
+            }
+        };
+
+        bool load_offers(SqliteConnection& conn, std::int64_t run_id, std::int64_t contract_id, std::int64_t from, std::int64_t to, std::vector<Offer>& out,
+                         std::string* e)
+        {
+            {
+                Sql q(conn,
+                    "SELECT a.id,a.circuit_id,ci.exhibitor_id,p.week_start,p.format,p.screens,p.shows_per_day,p.seats_per_day FROM exhibition_agreement a "
+                    "JOIN cinema_circuit ci ON ci.id=a.circuit_id JOIN programme_week p ON p.agreement_id=a.id WHERE a.run_id=?1 AND a.contract_id=?2 "
+                    "AND p.week_start<=?4 AND p.week_start>=COALESCE((SELECT max(p2.week_start) FROM programme_week p2 WHERE p2.agreement_id=a.id AND "
+                    "p2.week_start<=?3),p.week_start) ORDER BY a.circuit_id,p.week_start;");
+                q.i(run_id).i(contract_id).i(from).i(to);
+                while (q.next())
+                {
+                    if (out.empty() || out.back().agreement_id != q.col_i(0))
+                    {
+                        Offer o;
+                        o.agreement_id = q.col_i(0);
+                        o.circuit_id = q.col_i(1);
+                        o.exhibitor_id = q.col_i(2);
+                        out.push_back(std::move(o));
+                    }
+                    Offer& o = out.back();
+                    if (o.weeks.empty() || o.weeks.back().start != q.col_i(3))
+                    {
+                        o.weeks.emplace_back();
+                        o.weeks.back().start = q.col_i(3);
+                    }
+                    const std::size_t x = format_index(q.col_t(4));
+                    if (x >= kFormatCount) return fail(e, "A programme in an unknown format.");
+                    Offer::Week& w = o.weeks.back();
+                    w.programmed[x] = true;
+                    w.screens[x] = q.col_i(5);
+                    w.shows[x] = q.col_i(6);
+                    w.seats[x] = q.col_i(7);
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            for (Offer& o : out)
+            {
+                Sql q(conn, "SELECT day,format,halls,per_hall FROM extra_show WHERE agreement_id=? AND day BETWEEN ? AND ?;");
+                q.i(o.agreement_id).i(from).i(to);
+                while (q.next()) o.extra.push_back(Offer::Extra{q.col_i(0), format_index(q.col_t(1)), q.col_i(2), q.col_i(3)});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            return true;
+        }
+
         bool settle_contract(Tick& t, std::int64_t contract_id, std::map<std::int64_t, std::int64_t>& receipts_by_run, std::string* e)
         {
             std::int64_t run_id = 0, market_id = 0, distributor = 0, producer = 0, project_id = 0;
@@ -1663,6 +1817,9 @@ namespace greenlight::application::career
                 return false;
             }
 
+            std::vector<Offer> offers;
+            if (!load_offers(t.conn, run_id, contract_id, days.front().day, days.back().day, offers, e)) return false;
+
             // Group consecutive days by the terms revision in force.
             std::size_t i = 0;
             while (i < days.size())
@@ -1693,13 +1850,10 @@ namespace greenlight::application::career
                     by_format[x].gross += days[j].gross;
                     by_format[x].tax += days[j].tax;
                     by_format[x].net += days[j].net;
-                    Sql q(t.conn,
-                        "SELECT a.circuit_id,p.seats_per_day FROM programme_week p JOIN exhibition_agreement a ON a.id=p.agreement_id "
-                        "WHERE a.run_id=? AND a.contract_id=? AND p.format=? AND p.week_start=(SELECT max(p2.week_start) FROM programme_week p2 "
-                        "WHERE p2.agreement_id=p.agreement_id AND p2.week_start<=?) ORDER BY a.circuit_id;");
-                    q.i(run_id).i(contract_id).t(format_rule(x).code).i(days[j].day);
-                    while (q.next()) weight[q.col_i(0)][x] += q.col_i(1);
-                    if (!q.ok()) return q.fail_into(e);
+                    for (const Offer& o : offers)
+                    {
+                        if (const std::optional<std::int64_t> seats = o.seats_on(days[j].day, x); seats.has_value()) weight[o.circuit_id][x] += *seats;
+                    }
                     ++j;
                 }
                 const std::int64_t from = days[i].day, to = days[j - 1].day;
@@ -1772,9 +1926,10 @@ namespace greenlight::application::career
                 std::vector<std::int64_t> exhibitor_of(circuit_ids.size(), 0);
                 for (std::size_t k = 0; k < circuit_ids.size(); ++k)
                 {
-                    Sql q(t.conn, "SELECT exhibitor_id FROM cinema_circuit WHERE id=?;");
-                    q.i(circuit_ids[k]);
-                    if (!q.one(exhibitor_of[k], e)) return false;
+                    for (const Offer& o : offers)
+                    {
+                        if (o.circuit_id == circuit_ids[k]) exhibitor_of[k] = o.exhibitor_id;
+                    }
                     if (!add_line("exhibitor", exhibitor_of[k], circuit_ids[k], exh_c[k], adm_c[k], gross_c[k], tax_c[k])) return false;
                 }
                 if (!add_line("distributor", distributor, std::nullopt, dist, 0, 0, 0)) return false;
@@ -2042,6 +2197,7 @@ namespace greenlight::application::career
                     std::int64_t day;
                     std::size_t format;
                     std::int64_t shows, capacity, price, sold, cancelled, gross, refunded, sold_out, demand;
+                    std::int64_t latest_sold = 0, latest_cancelled = 0; // today
                 };
                 std::vector<Row> rows;
                 {
@@ -2076,12 +2232,14 @@ namespace greenlight::application::career
                             row.cancelled += c;
                             row.gross -= c * row.price;
                             row.refunded += c * row.price;
+                            row.latest_cancelled = c;
                             day_cancelled[row.format] += c;
                             day_refunded[row.format] += c * row.price;
                         }
                         const std::int64_t sell = clampv(goal - row.sold, 0, row.capacity - row.sold);
                         row.sold += sell;
                         row.gross += sell * row.price;
+                        row.latest_sold = sell;
                         day_sold[row.format] += sell;
                         day_gross[row.format] += sell * row.price;
                     };
@@ -2125,15 +2283,33 @@ namespace greenlight::application::career
                             const std::int64_t occ = row.sold * 10000 / row.capacity;
                             row.sold_out = occ > 8500 ? std::min(row.shows, row.shows * (occ - 8500) / 1500) : 0;
                         }
+                        if (ahead > 0 && ahead < kBookingWindowDays && on_course_bp(row.sold, row.capacity, ahead) >= kNpcAsksBp) r.sells_out = true;
                         Sql u(t.conn,
-                            "UPDATE show_day SET sold=?,cancelled=?,gross_minor=?,refunded_minor=?,demand=?,sold_out_shows=? "
+                            "UPDATE show_day SET sold=?,cancelled=?,gross_minor=?,refunded_minor=?,demand=?,sold_out_shows=?,latest_sold=?,latest_cancelled=? "
                             "WHERE run_id=? AND market_id=? AND day=? AND format=?;");
-                        u.i(row.sold).i(row.cancelled).i(row.gross).i(row.refunded).i(row.demand).i(row.sold_out).i(r.run_id).i(r.market_id).i(row.day)
-                            .t(format_rule(row.format).code);
+                        u.i(row.sold).i(row.cancelled).i(row.gross).i(row.refunded).i(row.demand).i(row.sold_out).i(row.latest_sold).i(row.latest_cancelled).i(r.run_id)
+                            .i(r.market_id).i(row.day).t(format_rule(row.format).code);
                         if (!u.exec(e)) return false;
                         sold_before += row.sold;
                     }
                     i = j;
+                }
+                std::int64_t net = 0, net_gross = 0;
+                for (std::size_t x = 0; x < kFormatCount; ++x)
+                {
+                    net += day_sold[x] - day_cancelled[x];
+                    net_gross += day_gross[x] - day_refunded[x];
+                }
+                if (net != 0 || net_gross != 0)
+                {
+                    r.booked = std::max<std::int64_t>(0, r.booked + net);
+                    r.booked_gross = std::max<std::int64_t>(0, r.booked_gross + net_gross);
+                    if (t.today < r.release_at)
+                    {
+                        r.advance = std::max<std::int64_t>(0, r.advance + net);
+                        r.advance_gross = std::max<std::int64_t>(0, r.advance_gross + net_gross);
+                    }
+                    r.dirty = true;
                 }
                 const bool live = t.today >= r.booking_opens_at && t.today <= r.release_at + kLiveWindowDaysAfter * kDay;
                 const std::vector<std::int64_t> weights(std::begin(kHourBp), std::end(kHourBp));
@@ -2167,6 +2343,121 @@ namespace greenlight::application::career
             return true;
         }
 
+        // ------------------------------------------------ extra shows and advance sales (T6.8, cinebook.h)
+        /** 1240 as "1,240". */
+        std::string grouped(std::int64_t v)
+        {
+            std::string s = num(v);
+            for (std::ptrdiff_t i = static_cast<std::ptrdiff_t>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<std::size_t>(i), ",");
+            return s;
+        }
+
+        std::string run_payload(std::int64_t project_id, std::int64_t run_id) { return "{\"project_id\":" + num(project_id) + ",\"run_id\":" + num(run_id) + "}"; }
+
+        /** Chains answer yesterday's requests before the day is booked, so tickets for the new shows sell at once. */
+        bool chains_answer(Tick& t, std::string* e)
+        {
+            std::set<RunMarketKey> on_sale;
+            for (const RunMarket& r : t.rms)
+            {
+                if (r.status == "booking" || r.status == "playing") on_sale.insert({r.run_id, r.market_id});
+            }
+            std::vector<ExtraShowsAnswer> answers;
+            if (!answer_extra_show_requests(t.conn, t.today, on_sale, answers, e)) return false;
+            // One letter for each film, however many countries were asked.
+            for (std::size_t i = 0; i < answers.size(); ++i)
+            {
+                const std::int64_t run_id = answers[i].run_id;
+                bool told = false;
+                for (std::size_t k = 0; k < i; ++k) told = told || answers[k].run_id == run_id;
+                if (told || answers[i].company_id != t.ectx.state().player_company_id) continue;
+                std::string body;
+                std::int64_t shows = 0;
+                for (const ExtraShowsAnswer& a : answers)
+                {
+                    if (a.run_id != run_id) continue;
+                    shows += a.shows;
+                    body += body.empty() ? "" : "\n";
+                    if (a.lapsed)
+                    {
+                        body += a.market_name + ": the film is no longer on sale there.";
+                    }
+                    else if (a.shows > 0)
+                    {
+                        body += a.market_name + ": " + num(a.agreed) + " of " + num(a.chains) + " cinema chains open early or late. " + grouped(a.shows) + " more shows with " +
+                                grouped(a.seats) + " seats on " + num(a.days) + (a.days == 1 ? " day." : " days.");
+                    }
+                    else if (a.already > 0 && a.no_halls == 0)
+                    {
+                        body += a.market_name + ": the cinemas already open early and late for the film wherever it fills their halls.";
+                    }
+                    else if (a.no_halls > 0)
+                    {
+                        body += a.market_name + ": the cinemas would like to, but other films already have their early and late halls.";
+                    }
+                    else
+                    {
+                        body += a.market_name + ": no chain adds shows. No day is close enough to selling out yet.";
+                    }
+                }
+                t.notify(answers[i].company_id, "release.extra_shows", (shows > 0 ? "Extra shows for " : "No extra shows for ") + answers[i].title, body,
+                         run_payload(answers[i].project_id, run_id));
+            }
+            return true;
+        }
+
+        /** Rival studios ask for extra shows when seats run out; the player is told once and decides. */
+        bool full_houses(Tick& t, std::string* e)
+        {
+            std::map<std::int64_t, std::vector<const RunMarket*>> mine;
+            for (const RunMarket& r : t.rms)
+            {
+                if (!r.sells_out) continue;
+                if (r.producer_id == t.ectx.state().player_company_id) mine[r.run_id].push_back(&r);
+                else if (!npc_ask_extra_shows(t.conn, r.run_id, r.market_id, r.producer_id, t.today, e)) return false;
+            }
+            for (const auto& [run_id, places] : mine)
+            {
+                std::int64_t told = 0;
+                {
+                    Sql q(t.conn, "SELECT seats_short_at IS NOT NULL OR EXISTS(SELECT 1 FROM extra_show_request x WHERE x.run_id=r.id) FROM release_run r WHERE r.id=?;");
+                    q.i(run_id);
+                    if (!q.one(told, e)) return false;
+                }
+                if (told != 0) continue;
+                Sql u(t.conn, "UPDATE release_run SET seats_short_at=? WHERE id=?;");
+                u.i(t.today).i(run_id);
+                if (!u.exec(e)) return false;
+                std::string where;
+                for (std::size_t i = 0; i < places.size(); ++i)
+                {
+                    where += (i == 0U ? "" : (i + 1U == places.size() ? " and " : ", ")) + t.markets.at(places[i]->market_id).name;
+                }
+                const RunMarket& r = *places.front();
+                t.notify(r.producer_id, "release.seats_short", "Seats are running out: " + r.title,
+                         r.title + " is on course to sell out in " + where + ". Ask the cinemas for extra shows in CineBook; every chain answers the next morning.",
+                         run_payload(r.project_id, run_id));
+            }
+            return true;
+        }
+
+        /** Round numbers of the advance sale, until the day a film opens. */
+        bool advance_milestones(Tick& t, std::string* e)
+        {
+            std::set<std::int64_t> done;
+            for (const RunMarket& r : t.rms)
+            {
+                if (r.booking_opens_at >= t.today || r.release_at < t.today || !done.insert(r.run_id).second) continue;
+                std::int64_t best = 0;
+                if (!record_booking_milestones(t.conn, r.run_id, t.today, best, e)) return false;
+                if (best == 0) continue;
+                t.notify(r.producer_id, "release.advance_milestone", grouped(best) + " tickets sold in advance: " + r.title,
+                         r.title + " has sold more than " + grouped(best) + " tickets before " + (r.release_at == t.today ? "its first show." : "it opens."),
+                         run_payload(r.project_id, r.run_id));
+            }
+            return true;
+        }
+
         bool opening_weekend_reports(Tick& t, std::string* e)
         {
             // Monday after a Friday release (or the fourth day of any release).
@@ -2190,7 +2481,7 @@ namespace greenlight::application::career
     bool handle_release_daily(EventContext& ectx, std::string* error_message)
     {
         SqliteConnection& conn = ectx.conn();
-        Tick t{ectx, conn, cal::start_of_day(ectx.event().due_minute), {}, {}, {}, {}, {}, {}};
+        Tick t{ectx, conn, cal::start_of_day(ectx.event().due_minute), {}, {}, {}, {}, {}, {}, {}};
         if (!load_markets(conn, t.markets, error_message)) return false;
         if (!load_circuits(conn, t.circuits, error_message)) return false;
         if (!load_active_run_markets(conn, t.rms, error_message)) return false;
@@ -2214,6 +2505,14 @@ namespace greenlight::application::career
             }
         }
 
+        {
+            Sql q(conn, "SELECT DISTINCT a.contract_id FROM extra_show x JOIN exhibition_agreement a ON a.id=x.agreement_id WHERE x.day>=?;");
+            q.i(t.today);
+            while (q.next()) t.with_extras.insert(q.col_i(0));
+            if (!q.ok()) return q.fail_into(error_message);
+        }
+
+        if (!advance_milestones(t, error_message)) return false;
         if (!recognise(t, error_message)) return false;
         if (!refresh_audience(t, error_message)) return false;
         if (!open_and_release(t, error_message)) return false;
@@ -2244,7 +2543,9 @@ namespace greenlight::application::career
                 if (!programme_market(t, market_id, t.today + 7 * kDay, t.today + 13 * kDay, error_message)) return false;
             }
         }
+        if (!chains_answer(t, error_message)) return false;
         if (!book(t, error_message)) return false;
+        if (!full_houses(t, error_message)) return false;
         if (!opening_weekend_reports(t, error_message)) return false;
         if (!t.flush(error_message)) return false;
         for (const RunMarket& r : t.rms)
@@ -2264,6 +2565,182 @@ namespace greenlight::application::career
         }
         if (active == 0) return true;
         return ectx.schedule(t.today + kDay, kPriorityReleaseDaily, kEventReleaseDaily, std::nullopt, "{}", error_message);
+    }
+
+    // =====================================================================
+    // Clashes (T6.8)
+    // =====================================================================
+
+    namespace
+    {
+        /** Two leading figures are as much as a forecast can promise. */
+        std::int64_t about(std::int64_t v)
+        {
+            std::int64_t unit = 1;
+            while (v / unit >= 100) unit *= 10;
+            return (v + unit / 2) / unit * unit;
+        }
+
+        std::int64_t week_demand(const std::vector<RunMarket>& rms, const RunMarket& film, const MarketParams& m, std::int64_t from, std::int64_t without)
+        {
+            std::int64_t sum = 0;
+            for (std::int64_t day = from; day < from + 7 * kDay; day += kDay)
+            {
+                if (!plays_on(film, day)) continue;
+                Crowd all;
+                for (const RunMarket& r : rms)
+                {
+                    if (r.run_id == without || !plays_on(r, day)) continue;
+                    const Crowd c = crowd_of(r, m, day);
+                    all.plain += c.plain;
+                    all.extra += c.extra;
+                }
+                sum += demand_for(film, m, day, all);
+            }
+            return sum;
+        }
+    }
+
+    bool clash_outlook(SqliteConnection& conn, std::int64_t player, std::int64_t market_id, std::int64_t week_from, std::int64_t now, ClashOutlook& out, std::string* e)
+    {
+        out = ClashOutlook{};
+        out.market_id = market_id;
+        out.week_from = week_from;
+        std::map<std::int64_t, MarketParams> markets;
+        if (!load_markets(conn, markets, e)) return false;
+        const auto mit = markets.find(market_id);
+        if (mit == markets.end())
+        {
+            out.problem = "Unknown country.";
+            return true;
+        }
+        if (week_from != cal::start_of_day(week_from) || cal::weekday_from_minute(week_from) != kWeekdayFriday)
+        {
+            out.problem = "A week in cinemas starts on a Friday.";
+            return true;
+        }
+        const MarketParams& m = mit->second;
+        for (std::int64_t day = week_from; day < week_from + 7 * kDay; day += kDay) out.visits += pool_day(m, day);
+        {
+            Sql q(conn, "SELECT COALESCE(sum(ci.screens),0) FROM cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id WHERE ci.market_id=? AND co.status='active';");
+            q.i(market_id);
+            if (!q.one(out.screens, e)) return false;
+        }
+        {
+            Sql q(conn,
+                "SELECT sf.name,sum(cf.screens) FROM circuit_format cf JOIN cinema_circuit ci ON ci.id=cf.circuit_id JOIN screen_format sf ON sf.code=cf.format_code "
+                "JOIN format_partner fp ON fp.format_code=cf.format_code WHERE ci.market_id=?1 AND fp.available_from<=?2 AND cf.effective_from=(SELECT max(y.effective_from) FROM circuit_format y "
+                "WHERE y.circuit_id=cf.circuit_id AND y.format_code=cf.format_code AND y.effective_from<=?2) GROUP BY sf.code HAVING sum(cf.screens)>0 ORDER BY sf.position;");
+            q.i(market_id).i(now);
+            while (q.next()) out.premium_screens.emplace_back(q.col_t(0), q.col_i(1));
+            if (!q.ok()) return q.fail_into(e);
+        }
+
+        std::vector<RunMarket> all, rms;
+        if (!load_active_run_markets(conn, all, e)) return false;
+        for (RunMarket& r : all)
+        {
+            if (r.market_id != market_id || r.release_at > week_from + 6 * kDay || r.release_at + r.weeks * 7 * kDay <= week_from) continue;
+            if (r.status == "planned")
+            {
+                // Tickets are not on sale yet: count with the advertising its distributor will do.
+                CompanyLite d;
+                if (!load_company_lite(conn, r.distributor_id, d, e)) return false;
+                r.awareness = std::max(r.awareness, r.returning ? return_push_awareness(d.reputation) : opening_push(d.reputation, r.size.event_bp));
+                r.status = "booking";
+            }
+            if (r.status == "booking" || r.status == "playing") rms.push_back(std::move(r));
+        }
+
+        const RunMarket* mine = nullptr; // the player's film of the week: the one that opens, or the one that draws most
+        std::vector<std::int64_t> expected(rms.size(), 0);
+        std::int64_t mine_expected = 0;
+        for (std::size_t i = 0; i < rms.size(); ++i)
+        {
+            expected[i] = week_demand(rms, rms[i], m, week_from, 0);
+            if (rms[i].producer_id != player) continue;
+            const bool opens = rms[i].release_at >= week_from;
+            const bool better = mine == nullptr || (opens && mine->release_at < week_from) || (opens == (mine->release_at >= week_from) && expected[i] > mine_expected);
+            if (!better) continue;
+            mine = &rms[i];
+            mine_expected = expected[i];
+        }
+        std::vector<std::size_t> order;
+        for (std::size_t i = 0; i < rms.size(); ++i)
+        {
+            const RunMarket& r = rms[i];
+            if (r.release_at >= week_from || r.producer_id == player || (out.visits > 0 && expected[i] * 10000 / out.visits >= kClashStillPlayingBp)) order.push_back(i);
+        }
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            const bool oa = rms[a].release_at >= week_from, ob = rms[b].release_at >= week_from;
+            return oa != ob ? oa : expected[a] > expected[b];
+        });
+        if (order.size() > kClashFilms) order.resize(kClashFilms);
+
+        for (std::size_t i : order)
+        {
+            const RunMarket& r = rms[i];
+            ClashFilm f;
+            f.run_id = r.run_id;
+            f.project_id = r.project_id;
+            f.movie_id = r.movie_id;
+            f.title = r.title;
+            f.is_mine = r.producer_id == player;
+            f.returning = r.returning;
+            f.opens_here = r.release_at >= week_from;
+            f.release_at = r.release_at;
+            const std::int64_t alone = std::max(expected[i], week_demand({r}, r, m, week_from, 0));
+            f.tickets_low = about(expected[i] * (100 - kClashSpreadPct) / 100);
+            f.tickets_high = about(expected[i] * (100 + kClashSpreadPct) / 100);
+            f.alone_low = about(alone * (100 - kClashSpreadPct) / 100);
+            f.alone_high = about(alone * (100 + kClashSpreadPct) / 100);
+            f.lost_pct = alone > 0 ? ((alone - expected[i]) * 100 + alone / 2) / alone : 0;
+            if (mine != nullptr && mine->run_id != r.run_id && mine_expected > 0)
+            {
+                const std::int64_t gain = std::max<std::int64_t>(0, week_demand(rms, *mine, m, week_from, r.run_id) - mine_expected);
+                f.costs_mine_pct = (gain * 100 + mine_expected / 2) / mine_expected;
+            }
+            {
+                Sql q(conn, "SELECT g.name,co.name,rm.status FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie mv ON mv.id=r.movie_id JOIN genre g ON g.code=mv.genre_code "
+                            "JOIN company co ON co.id=r.producer_id WHERE rm.run_id=? AND rm.market_id=?;");
+                q.i(r.run_id).i(market_id);
+                if (q.next())
+                {
+                    f.genre = q.col_t(0);
+                    f.studio = q.col_t(1);
+                    f.status = q.col_t(2);
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            {
+                Sql q(conn, "SELECT COALESCE(sum(capacity),0) FROM show_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ?;");
+                q.i(r.run_id).i(market_id).i(week_from).i(week_from + 6 * kDay);
+                if (!q.one(f.seats, e)) return false;
+            }
+            {
+                // Screens cinemas gave for the week, and the formats it could be shown in.
+                Sql q(conn,
+                    "SELECT sf.name,sf.kind='premium',(SELECT COALESCE(sum(p.screens),0) FROM programme_week p JOIN exhibition_agreement a ON a.id=p.agreement_id "
+                    "WHERE a.run_id=?1 AND a.contract_id=?2 AND p.week_start=?3 AND p.format=sf.code),"
+                    "EXISTS(SELECT 1 FROM movie_version v WHERE v.movie_id=?4 AND v.format=sf.code AND v.state='approved') FROM screen_format sf ORDER BY sf.position;");
+                q.i(r.run_id).i(r.contract_id).i(week_from).i(r.movie_id);
+                while (q.next())
+                {
+                    f.screens += q.col_i(2);
+                    if (q.col_i(1) != 0 && (q.col_i(2) > 0 || (q.col_i(3) != 0 && f.seats == 0))) f.premium.emplace_back(q.col_t(0), q.col_i(2));
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            {
+                // Days that are over; today's bookings are still coming in.
+                Sql q(conn, "SELECT day,sum(sold-cancelled) FROM booking_day WHERE run_id=? AND market_id=? AND day BETWEEN ? AND ? AND day<? GROUP BY day ORDER BY day;");
+                q.i(r.run_id).i(market_id).i(r.booking_opens_at).i(r.release_at - kDay).i(cal::start_of_day(now));
+                while (q.next()) f.advance.push_back(std::max<std::int64_t>(0, q.col_i(1)));
+                if (!q.ok()) return q.fail_into(e);
+            }
+            out.films.push_back(std::move(f));
+        }
+        return true;
     }
 
     void register_release_handlers(CareerCalendar& calendar) { calendar.register_handler(kEventReleaseDaily, &handle_release_daily); }
@@ -2381,6 +2858,14 @@ namespace greenlight::application::career
     // Upgrade and new-career setup
     // =====================================================================
 
+    std::int64_t screens_for_visits(const std::string& market_code, bool real, std::int64_t visits, std::int64_t visits_at_start) noexcept
+    {
+        const MarketTemplate* country = real ? find_market_template(market_code) : nullptr;
+        if (country == nullptr) return visits / kAdmissionsPerScreenYear;
+        std::int64_t out = 0;
+        return visits_at_start > 0 && mul_div(country->screens, visits, visits_at_start, out) ? out : country->screens;
+    }
+
     bool ensure_release_operations(SqliteConnection& conn, std::string* error_message)
     {
         if (!conn.execute("BEGIN IMMEDIATE;")) return fail(error_message, conn.last_error());
@@ -2451,6 +2936,8 @@ namespace greenlight::application::career
         std::int64_t scale = kOldMoneyScale;
         if (!money_scale(conn, scale, &e)) return abort(e);
         const bool new_economy = realistic(scale);
+        bool real = false;
+        if (!real_countries(conn, real, &e)) return abort(e);
         // The invented countries of careers made before the data pack "t6-datapack-2".
         const std::map<std::string, std::int64_t> older_tax = {{"VRD", 1800}, {"NVT", 700}, {"TNK", 1000}, {"VLM", 2000}, {"SLV", 1600}};
         const auto& genres = genre_catalogue();
@@ -2507,8 +2994,8 @@ namespace greenlight::application::career
                 if (!q.ok()) return abort(q.error());
             }
             if (exhibitors.empty()) continue;
-            const std::int64_t target_screens = std::max<std::int64_t>(
-                static_cast<std::int64_t>(exhibitors.size()) * 4, m.annual / 10000 * m.demand / kAdmissionsPerScreenYear);
+            const std::int64_t visits = m.annual / 10'000 * m.demand;
+            const std::int64_t target_screens = std::max<std::int64_t>(static_cast<std::int64_t>(exhibitors.size()) * 4, screens_for_visits(m.code, real, visits, visits));
             std::vector<std::int64_t> weights;
             for (const Ex& x : exhibitors) weights.push_back(1000 + x.reputation);
             const std::vector<std::int64_t> screens = apportion(target_screens, weights);

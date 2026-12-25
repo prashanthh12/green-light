@@ -946,6 +946,9 @@ namespace greenlight::application::career
             if (worth >= least(at.markets) && left < least(at.markets)) why = at.buyer->kind.empty() ? "We cannot spend money on rights at the moment." : "We have spent this year's budget for film rights.";
             if (std::min(worth, left) < least(at.markets)) return true;
             out = paid_in(at.markets, std::min(worth, left), at.buyer->market_id, at.seller.home_market_id);
+            // The answer to a price far above this.
+            if (left >= worth) why = "The price is far above what the rights are worth to us.";
+            else why = at.buyer->kind.empty() ? "We cannot spend that much on rights at the moment." : "We have spent most of this year's budget for film rights.";
             return true;
         }
 
@@ -1040,7 +1043,7 @@ namespace greenlight::application::career
                 lower_royalty = limit > 0;
             }
             if (limit <= 0) return npc_declines(ctx, talk, "buyer", pass, e);
-            if (!lower_royalty && asked / 5 * 2 > limit) return npc_declines(ctx, talk, "buyer", "The price is far above what the rights are worth to us.", e);
+            if (!lower_royalty && asked / 5 * 2 > limit) return npc_declines(ctx, talk, "buyer", pass, e);
             if (offered->is_final || mine >= kMaxOffersPerSide) return npc_declines(ctx, talk, "buyer", "We could not agree on a price.", e);
             t.starts_at = std::max(t.starts_at, earliest_start(talk.kind, *at.film, *at.buyer, ctx.now())); // talks took time
             t.fee_minor = std::max<std::int64_t>(2, round_price(limit * (theirs >= kMaxOffersPerSide ? 95 : (theirs == 2 ? 88 : 80)) / 100, unit));
@@ -2331,7 +2334,7 @@ namespace greenlight::application::career
             const auto& genres = genre_catalogue();
             for (const Plan& plan : plans)
             {
-                const std::uint32_t style = name_style_of_market(plan.home);
+                const std::uint32_t style = name_style_of_market(conn, plan.home);
                 std::string name = make_company_name(rng, plan.name, style);
                 for (int i = 0; i < 64 && used.count(name) != 0U; ++i) name = make_company_name(rng, plan.name, style);
                 if (used.count(name) != 0U) name += " " + markets.at(plan.home).name;

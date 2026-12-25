@@ -1,6 +1,7 @@
 #include "media.h"
 
 #include "film_facts.h"
+#include "long_term.h"
 #include "world_data_pack.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -839,7 +840,8 @@ namespace greenlight::application::career
             {
                 std::int64_t films = 0, id = 0;
                 {
-                    Sql q(d.conn, "SELECT count(DISTINCT mc.movie_id) FROM movie_credit mc JOIN public_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=?;");
+                    Sql q(d.conn, "SELECT count(DISTINCT mc.movie_id) FROM movie_credit mc WHERE mc.person_id=? AND "
+                            "(EXISTS(SELECT 1 FROM historical_release h WHERE h.movie_id=mc.movie_id) OR EXISTS(SELECT 1 FROM film_result f WHERE f.movie_id=mc.movie_id));");
                     q.i(person);
                     if (!q.one(films, e)) return false;
                 }
@@ -1110,6 +1112,168 @@ namespace greenlight::application::career
                 Story s = film_story(r, "talk", "reported", "talk.viral", "viral_moment", 40);
                 s.headline = "Suddenly everybody talks about " + quoted(r.title);
                 s.body = cause + " " + r.studio + " made the film years ago.";
+                if (!d.publish(s, e)) return false;
+            }
+            return true;
+        }
+
+        /** Where somebody new comes from, as the press puts it. */
+        const char* origin_text(const std::string& origin)
+        {
+            constexpr std::array<std::pair<const char*, const char*>, 9> kOrigins = {{{"acting_school", "acting school"},
+                                                                                      {"theatre", "the stage"},
+                                                                                      {"short_films", "short films"},
+                                                                                      {"television", "television"},
+                                                                                      {"music", "music"},
+                                                                                      {"modelling", "modelling"},
+                                                                                      {"film_school", "film school"},
+                                                                                      {"commercials", "commercials"},
+                                                                                      {"novels", "novels"}}};
+            for (const auto& [code, text] : kOrigins)
+            {
+                if (origin == code) return text;
+            }
+            return "journalism";
+        }
+
+        /** T6.7: who stops and who begins, which studios open and close, and where more or fewer people go to the cinema. */
+        bool cover_industry(Desk& d, std::string* e)
+        {
+            struct Item
+            {
+                std::int64_t id = 0, market = 0, person = 0, company = 0, value = 0, fame = 0, age = 0, founded = 0;
+                bool ours = false;
+                std::string kind, detail, name, studio, where, craft, best;
+            };
+            std::vector<Item> items;
+            {
+                static const std::string sql = "SELECT i.id,i.kind,i.market_id,COALESCE(i.person_id,0),COALESCE(i.company_id,0),COALESCE(i.value,0),COALESCE(i.detail,''),COALESCE(p.name,''),COALESCE(c.name,'')," + in_sentence_sql("m.name") +
+                    ",COALESCE((SELECT f.profession FROM person_profession f WHERE f.person_id=p.id AND f.is_primary=1),''),"
+                    "COALESCE((SELECT x.rating FROM person_popularity x WHERE x.person_id=p.id AND x.market_id=p.home_market_id ORDER BY x.at_minute DESC LIMIT 1),0),COALESCE((i.at_minute-p.born_at)/525949,0),COALESCE(c.founded_at,0),"
+                    "COALESCE((SELECT mv.title FROM movie_credit k JOIN movie mv ON mv.id=k.movie_id JOIN public_release h ON h.movie_id=mv.id WHERE k.person_id=p.id ORDER BY h.admissions DESC,mv.id LIMIT 1),''),"
+                    "EXISTS(SELECT 1 FROM movie_credit k JOIN movie mv ON mv.id=k.movie_id JOIN project r ON r.id=mv.project_id WHERE k.person_id=p.id AND r.lead_company_id=?3) "
+                    "FROM industry_change i JOIN market m ON m.id=i.market_id LEFT JOIN person p ON p.id=i.person_id LEFT JOIN company c ON c.id=i.company_id "
+                    "WHERE i.at_minute BETWEEN ?1 AND ?2 AND i.kind NOT IN('studio_growing','studio_shrinking') ORDER BY i.id;";
+                Sql q(d.conn, sql.c_str());
+                q.i(d.from).i(d.now).i(d.player);
+                while (q.next())
+                {
+                    Item x;
+                    x.id = q.col_i(0);
+                    x.kind = q.col_t(1);
+                    x.market = q.col_i(2);
+                    x.person = q.col_i(3);
+                    x.company = q.col_i(4);
+                    x.value = q.col_i(5);
+                    x.detail = q.col_t(6);
+                    x.name = q.col_t(7);
+                    x.studio = q.col_t(8);
+                    x.where = q.col_t(9);
+                    x.craft = q.col_t(10);
+                    x.fame = q.col_i(11);
+                    x.age = q.col_i(12);
+                    x.founded = q.col_i(13);
+                    x.best = q.col_t(14);
+                    x.ours = q.col_i(15) != 0;
+                    items.push_back(std::move(x));
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            const auto films = [](std::int64_t n) { return n == 1 ? std::string("1 film") : num(n) + " films"; };
+            for (const Item& x : items)
+            {
+                Story s;
+                s.topic = "industry";
+                s.reliability = "official";
+                s.source = "industry_change";
+                s.source_id = x.id;
+                s.person = x.person;
+                s.company = x.company;
+                s.market = x.market;
+                const std::string best = x.best.empty() ? "" : " The one most people saw is " + quoted(x.best) + ".";
+                if (x.kind == "retiring")
+                {
+                    s.key = "industry.retiring";
+                    s.weight = 40 + x.fame / 400;
+                    s.headline = x.name + " will stop after this year";
+                    s.body = "The " + x.craft + " from " + x.where + ", " + num(x.age) + " years old, takes on new work until " + date_text(x.value) + ". What is signed by then will be finished." + best;
+                    if (x.ours) d.write(d.player, "industry.people", s.headline, s.body, "{\"person_id\":" + num(x.person) + "}");
+                }
+                else if (x.kind == "retired")
+                {
+                    if (x.fame < kNotedPerson && !x.ours) continue;
+                    s.key = "industry.retired";
+                    s.weight = 25 + x.fame / 250;
+                    s.headline = x.name + " has retired";
+                    s.body = "The " + x.craft + " from " + x.where + " leaves film at the age of " + num(x.age) + " after " + films(x.value) + "." + best;
+                    if (x.ours) d.write(d.player, "industry.people", s.headline, s.body, "{\"person_id\":" + num(x.person) + "}");
+                }
+                else if (x.kind == "newcomer")
+                {
+                    if (x.fame < kNotedNewcomer) continue;
+                    s.key = "industry.newcomer";
+                    s.reliability = "reported";
+                    s.weight = 15 + x.fame / 250;
+                    s.headline = x.name + " wants to work in film";
+                    s.body = "People in " + x.where + " may know the name from " + origin_text(x.detail) + ". The " + num(x.age) + "-year-old is looking for a first film as " + (x.craft == "actor" ? "an actor" : "a " + x.craft) + ".";
+                }
+                else if (x.kind == "new_profession")
+                {
+                    s.key = "industry.new_profession";
+                    s.weight = 20 + x.fame / 250;
+                    s.headline = x.name + " wants to direct";
+                    s.body = "After " + films(x.value) + " as " + (x.craft == "actor" ? "an actor" : "a " + x.craft) + ", the " + num(x.age) + "-year-old from " + x.where + " is looking for a film to direct." + best;
+                }
+                else if (x.kind == "studio_founded")
+                {
+                    s.key = "industry.studio_founded";
+                    s.weight = 40;
+                    s.headline = x.person != 0 ? x.name + " founds " + x.studio : x.studio + " opens in " + x.where;
+                    s.body = x.person != 0 ? "The " + x.craft + " has started a film studio in " + x.where + ". " + x.studio + " is looking for its first project." : "A new film studio has started work in " + x.where + " and is looking for its first project.";
+                }
+                else
+                {
+                    s.key = "industry.studio_closed";
+                    s.weight = 50;
+                    const std::int64_t years = (d.now - x.founded) / 525'949;
+                    s.headline = x.studio + " closes";
+                    s.body = "The studio from " + x.where + " has run out of money after " + (years < 1 ? std::string("less than a year") : (years == 1 ? std::string("one year") : num(years) + " years")) +
+                             (x.value > 0 ? " and " + films(x.value) + ". Its films stay in its name, and deals already signed run to their end." : ". It never showed a film.");
+                }
+                s.weight = std::min<std::int64_t>(80, s.weight);
+                if (!d.publish(s, e)) return false;
+            }
+
+            if (cal::start_of_day(d.now) != cal::minute_from_date(cal::CivilDate{cal::date_from_minute(d.now).year, 1U, 1U})) return true;
+            struct Turn
+            {
+                std::int64_t market, year, now, before, screens, screens_before;
+                std::string where;
+            };
+            std::vector<Turn> turns;
+            {
+                static const std::string sql = "SELECT y.market_id,y.year,y.admissions_per_capita_milli,b.admissions_per_capita_milli,y.screens,b.screens," + in_sentence_sql("m.name") +
+                    " FROM market_year y JOIN market_year b ON b.market_id=y.market_id AND b.year=y.year-1 JOIN market m ON m.id=y.market_id WHERE y.year=? ORDER BY y.market_id;";
+                Sql q(d.conn, sql.c_str());
+                q.i(cal::date_from_minute(d.now).year - 1);
+                while (q.next()) turns.push_back(Turn{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5), q.col_t(6)});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            const auto visits = [](std::int64_t milli) { return num(milli / 1'000) + "." + (milli % 1'000 < 100 ? "0" : "") + num(milli % 1'000 / 10); };
+            for (const Turn& t : turns)
+            {
+                const std::int64_t change = t.before <= 0 ? 0 : (t.now - t.before) * 10'000 / t.before;
+                if (change < kNotedTurnBp && change > -kNotedTurnBp) continue;
+                Story s;
+                s.topic = "industry";
+                s.key = "industry.cinema_going";
+                s.source = "market_year";
+                s.source_id = t.market * 10'000 + t.year;
+                s.market = t.market;
+                s.weight = 35;
+                s.headline = (change > 0 ? "People in " + t.where + " go to the cinema more often" : "People in " + t.where + " go to the cinema less often");
+                s.body = "In " + num(t.year) + " each person bought " + visits(t.now) + " tickets, after " + visits(t.before) + " the year before. " +
+                         (t.screens == t.screens_before ? "The number of screens stayed at " + grouped(t.screens) + "." : "Cinemas there now have " + grouped(t.screens) + " screens, " + (t.screens > t.screens_before ? "up from " : "down from ") + grouped(t.screens_before) + ".");
                 if (!d.publish(s, e)) return false;
             }
             return true;
@@ -1608,7 +1772,7 @@ namespace greenlight::application::career
                 }
                 r.claim = "casting";
                 return pick_id(d,
-                               "SELECT p.id FROM person p JOIN person_profession f ON f.person_id=p.id AND f.profession IN('actor','director') JOIN company c ON c.id=?1 WHERE p.status='active' AND "
+                               "SELECT p.id FROM person p JOIN person_profession f ON f.person_id=p.id AND f.profession IN('actor','director') JOIN company c ON c.id=?1 WHERE p.status='active' AND p.stops_at IS NULL AND "
                                "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=c.home_market_id ORDER BY pp.at_minute DESC LIMIT 1)>=?2 GROUP BY p.id ORDER BY p.id;",
                                id, kRumourMinPopularity, 2, r.person, e);
             }
@@ -1848,7 +2012,7 @@ namespace greenlight::application::career
             const std::int64_t now = ctx.now();
             Desk d{ctx, ctx.conn(), now - kDay, now, ctx.state().player_company_id, {}};
             if (!cover_projects(d, e) || !cover_casting(d, e) || !cover_dates(d, e) || !write_reviews(d, e) || !cover_cinemas(d, e) || !cover_milestones(d, e) || !cover_awards(d, e) || !cover_deals(d, e) ||
-                !cover_series(d, e) || !cover_showcases(d, e) || !settle_rumours(d, e))
+                !cover_series(d, e) || !cover_showcases(d, e) || !cover_industry(d, e) || !settle_rumours(d, e))
             {
                 return false;
             }

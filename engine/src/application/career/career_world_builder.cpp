@@ -5,6 +5,7 @@
 #include "../../core/math/checked_arithmetic.h"
 #include "../../core/random/random_engine.h"
 #include "exchange_rates.h"
+#include "rereleases.h"
 #include "studio_rules.h"
 #include "world_data_pack.h"
 
@@ -146,6 +147,18 @@ namespace greenlight::application::career
             w.rules.push_back({kRuleHistoricalQuality, "historical_quality", "t2-hq-1", "provisional",
                 "{\"weights_pct\":{\"director\":35,\"writer\":30,\"leads\":25,\"noise\":10},\"ratings\":\"" + std::string(kRatingsVersion) + "\","
                 "\"note\":\"Generated pre-career history only; the T3 production quality model is not approved.\"}"});
+            std::string screens, taste;
+            for (const MarketTemplate& t : curated_market_templates())
+            {
+                const std::string key = (screens.empty() ? "\"" : ",\"") + std::string(t.code) + "\":";
+                screens += key + std::to_string(t.screens);
+                taste += key + "[" + std::to_string(t.foreign_films_bp) + "," + std::to_string(t.same_language_bp) + "," + std::to_string(t.travels_bp) + "]";
+            }
+            w.rules.push_back({kRuleCountries, "countries", kCountriesVersion, "provisional",
+                "{\"screens\":{" + screens + "},\"source\":\"published_2021_to_2025\",\"every_year\":\"follow_visits_since_the_start\","
+                "\"special_halls\":\"one_busy_screen_per_100000_visits\",\"returns_expect_other_films_to_draw_as_in_days\":" + std::to_string(kLatelyDays) +
+                ",\"pay\":\"sqrt(tickets_a_year/" + std::to_string(kFullPayHomeTickets) + ")\","
+                "\"foreign_same_language_travels_bp\":{" + taste + "}}"});
         }
     }
 
@@ -194,12 +207,7 @@ namespace greenlight::application::career
         {
             return fail(error_message, "Start year must be between 1970 and 2060.");
         }
-        bool market_ok = false;
-        for (std::size_t i = 0; i < kHomeMarketCount; ++i)
-        {
-            if (setup.home_market_code == curated_market_templates()[i].code) market_ok = true;
-        }
-        if (!market_ok) return fail(error_message, "Unknown home market: " + setup.home_market_code);
+        if (find_market_template(setup.home_market_code) == nullptr) return fail(error_message, "Unknown home market: " + setup.home_market_code);
         if (setup.capital_tier == CapitalTier::Custom &&
             (setup.custom_capital_tickets_worth < kMinCustomTicketsWorth ||
              setup.custom_capital_tickets_worth > kMaxCustomTicketsWorth))
@@ -221,9 +229,8 @@ namespace greenlight::application::career
     {
         using namespace domain::career;
         std::vector<HomeMarketChoice> out;
-        for (std::size_t i = 0; i < kHomeMarketCount; ++i)
+        for (const MarketTemplate& t : curated_market_templates())
         {
-            const MarketTemplate& t = curated_market_templates()[i];
             HomeMarketChoice c;
             c.code = t.code;
             c.name = t.name;
@@ -234,6 +241,7 @@ namespace greenlight::application::career
             c.minor_scale = t.minor_scale;
             c.avg_ticket_price_minor = ticket_price_at_year(t.avg_ticket_price_minor, t.inflation_bp, start_year);
             c.per_dollar_micro = rate_at_year(t.per_dollar_micro, t.inflation_bp, start_year);
+            c.screens = t.screens;
             for (CapitalTier tier : {CapitalTier::Indie, CapitalTier::Established, CapitalTier::Major})
             {
                 CapitalPreset p;
@@ -264,16 +272,16 @@ namespace greenlight::application::career
 
         // ---------------------------------------------------------------- markets
         RandomEngine rng_m = stream(setup.seed, "world.markets");
-        const auto& templates = curated_market_templates();
+        const std::vector<const MarketTemplate*> templates = world_countries(counts.markets, setup.home_market_code);
         if (counts.markets > templates.size())
         {
             result.error = "The data pack has too few countries for this world size.";
             return result;
         }
-        std::set<std::string> languages; // several countries can share one
+        std::set<std::string> languages, currencies; // several countries can share one
         for (std::uint32_t i = 0; i < counts.markets; ++i)
         {
-            const MarketTemplate& t = templates[i];
+            const MarketTemplate& t = *templates[i];
             MarketRow m;
             m.id = static_cast<std::int64_t>(i) + 1;
             m.code = t.code;
@@ -284,7 +292,7 @@ namespace greenlight::application::career
             m.name_style = t.name_style;
             m.runtime_min = t.runtime_min;
             m.runtime_max = t.runtime_max;
-            w.currencies.push_back({t.currency_code, t.currency_name, t.currency_symbol, t.minor_scale});
+            if (currencies.insert(t.currency_code).second) w.currencies.push_back({t.currency_code, t.currency_name, t.currency_symbol, t.minor_scale});
             if (languages.insert(t.language_code).second) w.languages.push_back({t.language_code, t.language_name});
 
             const std::int64_t pop_jitter = uniform_i64(rng_m, -300, 300);
@@ -371,11 +379,12 @@ namespace greenlight::application::career
             {
                 CompanyRow c;
                 c.id = static_cast<std::int64_t>(w.companies.size()) + 1;
-                // The first company of each kind per market is round-robin so every
+                // The first companies of each kind go round the markets, so every
                 // market has at least one of each where counts allow.
                 std::size_t market_index = 0U;
                 const std::size_t weighted = weighted_pick(rng_c, market_cumulative);
-                market_index = (i < w.markets.size()) ? i : weighted;
+                const std::size_t sure = spec.kind == CompanyKind::Distributor || spec.kind == CompanyKind::Exhibitor ? counts.sure_cinema_companies : 1U;
+                market_index = (i < w.markets.size() * sure) ? i % w.markets.size() : weighted;
                 const MarketRow& m = w.markets[market_index];
                 c.home_market_id = m.id;
                 c.currency_code = m.currency_code;
@@ -405,7 +414,7 @@ namespace greenlight::application::career
                     if (vertical == 0) c.roles = static_cast<std::uint8_t>(c.roles | kRoleDistributor);
                 }
                 const std::int64_t home_tickets = m.population / 1'000 * m.admissions_per_capita_milli / 10'000 * m.demand_index;
-                const std::int64_t size_bp = std::min<std::int64_t>(10'000, isqrt(home_tickets * 100 / (kFullSizeHomeTickets / 1'000'000)));
+                const std::int64_t size_bp = company_size_bp(home_tickets);
                 std::int64_t tickets = (spec.base_tickets + c.reputation * spec.tickets_per_rep) * kMoneyScale / 10'000 * size_bp;
                 // The oldest studio of a very large market is one of the few that can pay for event films (ADR 0019).
                 if (established && home_tickets >= kGiantHomeTickets) tickets = std::max(tickets, kGiantStudioTickets);
@@ -433,6 +442,7 @@ namespace greenlight::application::career
             {Profession::Director, counts.directors, 25, 80, false},
             {Profession::Writer, counts.writers, 22, 80, false},
         };
+        std::set<std::string> used_names; // two people with one name would be hard to tell apart
         for (const PersonSpec& spec : person_specs)
         {
             for (std::uint32_t i = 0; i < spec.count; ++i)
@@ -443,7 +453,8 @@ namespace greenlight::application::career
                 const std::size_t market_index = (i < w.markets.size()) ? i : weighted;
                 const MarketRow& m = w.markets[market_index];
                 p.home_market_id = m.id;
-                p.name = make_person_name(rng_p, m.name_style);
+                do p.name = make_person_name(rng_p, m.name_style);
+                while (!used_names.insert(p.name).second);
                 const std::int64_t span = spec.max_age - spec.min_age;
                 const std::int64_t r = spec.skew_young ? skew_low(rng_p) : uniform_i64(rng_p, 0, 10000);
                 const std::int64_t age = spec.min_age + r * span / 10000;

@@ -1,9 +1,11 @@
 #include "career_queries.h"
 
+#include "../../application/career/cinebook_rules.h"
 #include "../../application/career/world_data_pack.h"
 #include "../../core/calendar/civil_calendar.h"
 #include "../sqlite/sqlite_statement.h"
 
+#include <algorithm>
 #include <map>
 
 namespace greenlight::persistence::career
@@ -121,6 +123,12 @@ namespace greenlight::persistence::career
                    " ORDER BY mv.created_at DESC,mv.id DESC LIMIT 1)";
         }
 
+        /** Visits a country's cinemas have in a year, every film counted: its people, their visits a head, and how keen they are. */
+        std::string visits_sql(const std::string& at)
+        {
+            return at + ".population/1000*" + at + ".admissions_per_capita_milli/10000*" + at + ".demand_index";
+        }
+
         /**
          * What one unit of a currency costs in another, as people quote it: "$1 = \xE2\x82\xB992.85", starting from the one that is worth more.
          * `rate` is the units of the home currency for one of the foreign currency; the text is NULL within one currency.
@@ -156,6 +164,125 @@ namespace greenlight::persistence::career
                 "SELECT home_market_id FROM company WHERE id=(SELECT player_company_id FROM career WHERE id=1);", out);
         }
 
+        namespace rules = application::career;
+
+        /**
+         * CineBook books a whole day at once and shows it hour by hour. This is where the clock stands: the hours of today that have
+         * passed, and the share of today's bookings that nobody has seen yet.
+         */
+        struct BookingClock
+        {
+            std::int64_t now = 0;
+            std::int64_t today = 0;
+            std::int64_t hours = 0;
+            std::int64_t hidden_bp = 0;
+        };
+
+        bool read_booking_clock(SqliteConnection& conn, BookingClock& c, std::string* error_message)
+        {
+            if (!conn.query_int64("SELECT current_minute FROM career WHERE id=1;", c.now)) return fail(error_message, conn.last_error());
+            c.today = core::calendar::start_of_day(c.now);
+            c.hours = (c.now - c.today + 59) / 60;
+            c.hidden_bp = 10'000;
+            for (std::int64_t h = 0; h < c.hours; ++h) c.hidden_bp -= rules::kHourBp[h];
+            return true;
+        }
+
+        /** Tickets held for a show day (alias `s`) as far as the clock has got. */
+        std::string seen_sold(const BookingClock& c, const std::string& s = "s")
+        {
+            return "(" + s + ".sold-(" + s + ".latest_sold-" + s + ".latest_cancelled)*" + std::to_string(c.hidden_bp) + "/10000)";
+        }
+
+        /** Shows of a day without a free seat: all of them once every seat is gone, and the most wanted ones shortly before. */
+        std::string seen_sold_out(const BookingClock& c, const std::string& s = "s")
+        {
+            const std::string sold = seen_sold(c, s);
+            return "CASE WHEN " + s + ".capacity<=0 THEN 0 WHEN " + sold + ">=" + s + ".capacity THEN " + s + ".shows WHEN " + s + ".day=" + std::to_string(c.today) + " THEN max(0,min(" + s + ".shows," + s +
+                   ".shows*(" + sold + "*10000/" + s + ".capacity-8500)/1500)) ELSE 0 END";
+        }
+
+        bool plain_code(const std::string& code)
+        {
+            for (char ch : code)
+            {
+                if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) return false;
+            }
+            return code.size() <= 16U;
+        }
+
+        /** What a figure per country needs: how many people could mark a film, and what its money is worth at home. */
+        struct CountryTables
+        {
+            std::string interested; // CASE rm.market_id ... END: people who mark a film everybody knows and wants
+            std::string home_rate;  // CASE rm.market_id ... END: minor units at home for one minor unit there
+            std::string home_currency;
+        };
+
+        bool read_country_tables(SqliteConnection& conn, const BookingClock& c, CountryTables& out, std::string* error_message)
+        {
+            const std::string now = std::to_string(c.now);
+            const std::string sql =
+                "SELECT m.id,(SELECT y.population/1000*y.admissions_per_capita_milli FROM market_snapshot y WHERE y.market_id=m.id ORDER BY y.at_minute DESC LIMIT 1)/" + std::to_string(rules::kInterestedOneIn) +
+                ",printf('%.12g'," + per_dollar("hco.home_market_id", "hc", now) + "*" + units_of("hc") + "/(" + per_dollar("m.id", "fc", now) + "*" + units_of("fc") + ")),hc.code FROM market m JOIN currency fc ON fc.code=m.currency_code " +
+                kHomeMoney + "ORDER BY m.id;";
+            auto st = conn.prepare(sql.c_str());
+            bool has_row = false, done = false;
+            if (!st.is_valid()) return fail(error_message, conn.last_error());
+            while (st.step(has_row, done) && has_row)
+            {
+                const std::string when = " WHEN " + std::to_string(st.column_int64(0)) + " THEN ";
+                out.interested += when + std::to_string(st.column_int64(1));
+                out.home_rate += when + st.column_text(2);
+                out.home_currency = st.column_text(3);
+            }
+            if (!done) return fail(error_message, st.last_error());
+            out.interested = "CASE rm.market_id" + out.interested + " END";
+            out.home_rate = "CASE rm.market_id" + out.home_rate + " END";
+            return true;
+        }
+
+        /**
+         * One row per film on sale (or dated) and country, with everything CineBook knows about it: people who are interested, tickets
+         * sold in the last hour, the last 24 hours and altogether, and how full the shows on sale are. A format narrows every figure.
+         */
+        std::string booking_rows(const BookingClock& c, const CountryTables& t, const std::string& format, std::int64_t market, std::int64_t run)
+        {
+            auto n = [](std::int64_t v) { return std::to_string(v); };
+            const std::int64_t day = core::calendar::kCalMinutesPerDay;
+            const std::string today = n(c.today), hidden = n(c.hidden_bp);
+            const std::string in_format = format.empty() ? "" : " AND b.format='" + format + "'";
+            const std::string here = "b.run_id=rm.run_id AND b.market_id=rm.market_id" + in_format;
+            auto day_sum = [&](const std::string& what, const std::string& when) { return "COALESCE((SELECT sum(" + what + ") FROM booking_day b WHERE " + here + when + "),0)"; };
+            auto hour_sum = [&](std::int64_t from, std::int64_t to) {
+                return "COALESCE((SELECT sum(b.sold) FROM booking_hour b WHERE " + here + " AND b.hour_at BETWEEN " + n(from) + " AND " + n(to) + "),0)";
+            };
+            const std::string on_today = " AND b.day=" + today, on_yesterday = " AND b.day=" + n(c.today - day);
+            const std::string hidden_sold = day_sum("b.sold-b.cancelled", on_today) + "*" + hidden + "/10000";
+            const std::string hidden_gross = day_sum("b.gross_minor-b.refunded_minor", on_today) + "*" + hidden + "/10000";
+            const std::string before = " AND b.day<ar.release_at";
+            const std::string sold = format.empty() ? "rm.booked_total" : day_sum("b.sold-b.cancelled", "");
+            const std::string gross = format.empty() ? "rm.booked_gross_minor" : day_sum("b.gross_minor-b.refunded_minor", "");
+            const std::string advance = format.empty() ? "rm.advance_sold" : day_sum("b.sold-b.cancelled", before);
+            const std::string advance_gross = format.empty() ? "rm.advance_gross_minor" : day_sum("b.gross_minor-b.refunded_minor", before);
+            // The hour that just ended, and the 24 before now. Hours are kept until the opening weekend is over; after it the day's usual curve stands in.
+            const std::int64_t last = c.today + (c.hours - 1) * 60;
+            const std::string live = "(" + today + "<=ar.release_at+" + n(rules::kLiveWindowDaysAfter * day) + ")";
+            const std::string last_hour = c.hours > 0 ? day_sum("b.sold", on_today) + "*" + n(rules::kHourBp[c.hours - 1]) + "/10000" : day_sum("b.sold", on_yesterday) + "*" + n(rules::kHourBp[23]) + "/10000";
+            const std::string on_sale = "FROM show_day s WHERE s.run_id=rm.run_id AND s.market_id=rm.market_id AND s.recognized_at IS NULL AND s.day BETWEEN " + today + " AND " +
+                                        n(c.today + rules::kBookingWindowDays * day) + (format.empty() ? "" : " AND s.format='" + format + "'");
+            const std::string first = on_sale + " AND s.day=(SELECT min(s.day) " + on_sale + ")";
+            return "(SELECT rm.run_id,rm.market_id,rm.status,rm.wom,CASE WHEN rm.status IN('planned','booking') THEN " + t.interested +
+                   "*rm.awareness/10000*rm.anticipation/10000*rm.interest_bp/10000 END AS interested," + sold + "-" + hidden_sold + " AS sold_total," + gross + "-" + hidden_gross + " AS gross_minor," + advance +
+                   "-CASE WHEN " + today + "<ar.release_at THEN " + hidden_sold + " ELSE 0 END AS advance_sold," + advance_gross + "-CASE WHEN " + today + "<ar.release_at THEN " + hidden_gross +
+                   " ELSE 0 END AS advance_gross_minor,CASE WHEN " + live + " THEN " + hour_sum(last, last) + " ELSE " + last_hour + " END AS last_hour,CASE WHEN " + live + " THEN " + hour_sum(last - 23 * 60, last) +
+                   " ELSE (" + day_sum("b.sold", on_today) + "*(10000-" + hidden + ")+" + day_sum("b.sold", on_yesterday) + "*" + hidden + ")/10000 END AS last_day," +
+                   "COALESCE((SELECT sum(" + seen_sold(c) + ") " + on_sale + "),0) AS ahead_sold,COALESCE((SELECT sum(" + seen_sold_out(c) + ") " + on_sale + "),0) AS sold_out_shows," +
+                   "(SELECT min(s.day) " + on_sale + ") AS next_day,COALESCE((SELECT sum(" + seen_sold(c) + ") " + first + "),0) AS next_sold,COALESCE((SELECT sum(s.capacity) " + first +
+                   "),0) AS next_seats," + t.home_rate + " AS home_rate FROM release_run ar JOIN release_market rm ON rm.run_id=ar.id WHERE ar.status IN('planned','booking','playing') "
+                   "AND rm.status IN('planned','booking','playing')" + (market > 0 ? " AND rm.market_id=" + n(market) : "") + (run > 0 ? " AND ar.id=" + n(run) : "") + ")";
+        }
+
         bool build_spec(SqliteConnection& conn, const PageRequest& r, QuerySpec& q, std::string* error_message)
         {
             const std::string player = "(SELECT player_company_id FROM career WHERE id=1)";
@@ -169,18 +296,21 @@ namespace greenlight::persistence::career
                 }
                 continent += " END";
                 q.select =
-                    "m.id,m.code,m.name," + continent + " AS continent,m.currency_code,c.symbol AS currency_symbol,c.name AS currency_name,c.minor_scale,l.name AS language,"
-                    "s.population,s.avg_ticket_price_minor,s.demand_index,s.inflation_bp,s.admissions_per_capita_milli,"
+                    "m.id,m.code,m.name,(m.id=hco.home_market_id) AS is_player," + continent + " AS continent,m.currency_code,c.symbol AS currency_symbol,c.name AS currency_name,c.minor_scale,l.name AS language,"
+                    "s.population,s.avg_ticket_price_minor,s.demand_index,s.inflation_bp,s.admissions_per_capita_milli," + visits_sql("s") + " AS visits,"
                     "s.at_minute AS snapshot_at," + rate_text("(" + per_dollar("hco.home_market_id", "hc", "s.at_minute") + "/" + per_dollar("m.id", "c", "s.at_minute") + ")", "c", "hc") +
                     " AS exchange_rate,"
-                    "(SELECT count(*) FROM company co WHERE co.home_market_id=m.id) AS companies,"
-                    "(SELECT count(*) FROM person p WHERE p.home_market_id=m.id) AS people";
+                    "(SELECT count(*) FROM company co WHERE co.home_market_id=m.id AND co.status='active') AS companies,"
+                    "(SELECT count(*) FROM person p WHERE p.home_market_id=m.id AND p.status='active') AS people,"
+                    "(SELECT COALESCE(sum(cc.screens),0) FROM cinema_circuit cc WHERE cc.market_id=m.id) AS screens,"
+                    "(SELECT mc.course FROM market_course mc WHERE mc.market_id=m.id ORDER BY mc.from_minute DESC LIMIT 1) AS course,"
+                    "(SELECT mc.from_minute FROM market_course mc WHERE mc.market_id=m.id ORDER BY mc.from_minute DESC LIMIT 1) AS course_since_at";
                 q.from =
                     "market m JOIN currency c ON c.code=m.currency_code JOIN language l ON l.code=m.language_code "
                     "JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(at_minute) FROM market_snapshot x WHERE x.market_id=m.id) " + std::string(kHomeMoney);
                 add_text_filter(q, "m.name", r.text);
                 q.sorts = {{"id", "m.id"}, {"name", "m.name COLLATE NOCASE"}, {"continent", continent}, {"population", "s.population"},
-                           {"ticket_price", "s.avg_ticket_price_minor"}, {"demand", "s.demand_index"}};
+                           {"ticket_price", "s.avg_ticket_price_minor"}, {"demand", "s.demand_index"}, {"visits", "visits"}, {"screens", "screens"}};
                 q.default_sort = "id";
                 q.tiebreak = "m.id";
                 return true;
@@ -188,7 +318,7 @@ namespace greenlight::persistence::career
             if (r.kind == "companies")
             {
                 q.select =
-                    "co.id,co.name,mk.code AS market_code,mk.name AS market_name,co.reputation,co.founded_at,co.is_player,co.status,"
+                    "co.id,co.name,mk.code AS market_code,mk.name AS market_name,co.reputation,co.founded_at,co.closed_at,co.is_player,co.status,"
                     "(SELECT group_concat(cr.role, ',' ORDER BY cr.role) FROM company_role cr WHERE cr.company_id=co.id) AS roles,"
                     "(SELECT count(*) FROM project pr WHERE pr.lead_company_id=co.id) AS projects";
                 q.from = "company co JOIN market mk ON mk.id=co.home_market_id";
@@ -197,8 +327,10 @@ namespace greenlight::persistence::career
                 {
                     add_text_param_filter(q, "EXISTS(SELECT 1 FROM company_role cr WHERE cr.company_id=co.id AND cr.role=?)", r.role);
                 }
+                if (r.state == "active") q.where.push_back("co.status='active'");
+                else if (r.state == "closed") q.where.push_back("co.status<>'active'");
                 add_text_filter(q, "co.name", r.text);
-                q.sorts = {{"name", "co.name COLLATE NOCASE"}, {"reputation", "co.reputation"}, {"founded", "co.founded_at"},
+                q.sorts = {{"name", "co.name COLLATE NOCASE"}, {"reputation", "co.reputation"}, {"founded", "co.founded_at"}, {"closed", "co.closed_at"},
                            {"projects", "projects"}};
                 q.default_sort = "reputation";
                 q.default_ascending = false;
@@ -211,21 +343,25 @@ namespace greenlight::persistence::career
                 if (pop_market <= 0 && !player_home_market(conn, pop_market)) return fail(error_message, conn.last_error());
                 const std::string m = std::to_string(pop_market);
                 q.select =
-                    "p.id,p.name,mk.code AS market_code,mk.name AS market_name,p.born_at,p.debut_at,p.status,"
+                    "p.id,p.name,mk.code AS market_code,mk.name AS market_name,p.born_at,p.debut_at,p.status,p.stops_at,p.retired_at,"
+                    "(COALESCE(p.retired_at,now.current_minute)-p.born_at)/525949 AS age,"
                     "(SELECT pf.profession FROM person_profession pf WHERE pf.person_id=p.id AND pf.is_primary=1) AS primary_profession,"
                     "(SELECT group_concat(pf.profession, ',' ORDER BY pf.profession) FROM person_profession pf WHERE pf.person_id=p.id) AS professions,"
                     "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + m +
                     " ORDER BY pp.at_minute DESC LIMIT 1) AS popularity,"
                     "(SELECT count(*) FROM movie_credit mc WHERE mc.person_id=p.id) AS credits";
-                q.from = "person p JOIN market mk ON mk.id=p.home_market_id";
+                q.from = "person p JOIN market mk ON mk.id=p.home_market_id JOIN career now ON now.id=1";
                 if (r.market_id > 0) add_int_filter(q, "p.home_market_id=?", r.market_id);
+                if (r.state == "working") q.where.push_back("p.status='active' AND (p.stops_at IS NULL OR p.stops_at>now.current_minute)");
+                else if (r.state == "leaving") q.where.push_back("p.status='active' AND p.stops_at IS NOT NULL");
+                else if (r.state == "retired") q.where.push_back("p.status='retired'");
                 if (!r.role.empty())
                 {
                     add_text_param_filter(q, "EXISTS(SELECT 1 FROM person_profession pf WHERE pf.person_id=p.id AND pf.profession=?)", r.role);
                 }
                 add_text_filter(q, "p.name", r.text);
                 q.sorts = {{"name", "p.name COLLATE NOCASE"}, {"popularity", "popularity"}, {"born", "p.born_at"},
-                           {"credits", "credits"}, {"debut", "p.debut_at"}};
+                           {"credits", "credits"}, {"debut", "p.debut_at"}, {"retired", "p.retired_at"}};
                 q.default_sort = "popularity";
                 q.default_ascending = false;
                 q.tiebreak = "p.id";
@@ -318,8 +454,7 @@ namespace greenlight::persistence::career
             {
                 q.select =
                     "a.id,a.code,a.name,a.kind,a.currency_code,"
-                    "COALESCE((SELECT sum(l.debit_minor)-sum(l.credit_minor) FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id "
-                    "WHERE l.account_id=a.id AND e.state='posted'),0) AS balance_minor";
+                    "COALESCE((SELECT t.balance_minor FROM account_total t WHERE t.account_id=a.id),0) AS balance_minor";
                 q.from = "account a";
                 q.where.push_back("a.company_id=" + player);
                 q.sorts = {{"code", "a.code"}};
@@ -578,6 +713,8 @@ namespace greenlight::persistence::career
                     "CASE WHEN " + own_run + " THEN r.producer_receipts_minor END AS receipts_minor,"
                     "CASE WHEN " + own_run + " THEN r.costs_minor END AS costs_minor,"
                     "CASE WHEN " + own_run + " THEN r.verdict END AS verdict,"
+                    // A film that fills its halls while nobody has asked the cinemas for more shows.
+                    "CASE WHEN " + own_run + " THEN r.seats_short_at IS NOT NULL AND r.status IN('booking','playing') AND NOT EXISTS(SELECT 1 FROM extra_show_request e WHERE e.run_id=r.id) END AS seats_short,"
                     "(SELECT max(t.test_only) FROM distribution_terms t JOIN distribution_contract k ON k.id=t.contract_id WHERE k.run_id=r.id) AS terms_test_only";
                 q.from = "release_run r JOIN movie mv ON mv.id=r.movie_id JOIN genre g ON g.code=mv.genre_code JOIN company co ON co.id=r.producer_id";
                 if (r.role == "mine") q.where.push_back(own_run);
@@ -623,15 +760,47 @@ namespace greenlight::persistence::career
             }
             if (r.kind == "box_office_daily" || r.kind == "cinebook")
             {
+                BookingClock clock;
+                if (!read_booking_clock(conn, clock, error_message)) return false;
+                // A day that is over says what it sold; one still on sale only what has been sold so far.
+                const std::string sold = "CASE WHEN s.recognized_at IS NULL THEN " + seen_sold(clock) + " ELSE s.sold END";
+                if (r.role == "all")
+                {
+                    // One row a day for all countries together (or the one asked for), as a film in nineteen of them has nineteen rows a day.
+                    // Its money is the player's own, at the rates of the opening day: a day that is over keeps its figure.
+                    if (r.entity_id <= 0) return fail(error_message, r.kind + " for all countries requires entity_id (release run).");
+                    const std::string run = std::to_string(r.entity_id);
+                    BookingClock opening = clock;
+                    CountryTables tables;
+                    if (!conn.query_int64(("SELECT COALESCE((SELECT min(release_at," + now + ") FROM release_run WHERE id=" + run + ")," + now + ");").c_str(), opening.now))
+                        return fail(error_message, conn.last_error());
+                    if (!read_country_tables(conn, opening, tables, error_message)) return false;
+                    auto money = [&](const std::string& amount) { return "CAST(round(sum(" + amount + "*" + tables.home_rate + ")) AS INTEGER)"; };
+                    q.select =
+                        "d.run_id,CASE WHEN d.countries=1 THEN mk.code ELSE 'All' END AS market_code,d.countries,'" + tables.home_currency + "' AS currency_code,mv.title,d.day AS played_at,"
+                        "(d.day-r.release_at)/1440+1 AS day_of_release,d.shows,d.capacity,d.sold,d.cancelled,d.capacity-d.sold AS seats_left,d.gross_minor,d.refunded_minor,d.admissions,"
+                        "d.sold_out_shows,d.premium_gross_minor,CASE WHEN d.capacity>0 THEN d.sold*10000/d.capacity ELSE 0 END AS occupancy_bp";
+                    q.from = "(SELECT s.run_id,s.day,count(DISTINCT s.market_id) AS countries,min(s.market_id) AS market_id,sum(s.shows) AS shows,sum(s.capacity) AS capacity,sum(" + sold + ") AS sold,"
+                             "sum(s.cancelled) AS cancelled," + money("(" + sold + ")*s.price_minor") + " AS gross_minor," + money("s.refunded_minor") + " AS refunded_minor,sum(s.admissions) AS admissions,"
+                             "sum(CASE WHEN s.recognized_at IS NULL THEN " + seen_sold_out(clock) + " ELSE s.sold_out_shows END) AS sold_out_shows," +
+                             money("CASE WHEN s.format<>'2d' THEN (" + sold + ")*s.price_minor ELSE 0 END") + " AS premium_gross_minor FROM show_day s JOIN release_market rm ON rm.run_id=s.run_id "
+                             "AND rm.market_id=s.market_id WHERE s.run_id=" + run + (r.market_id > 0 ? " AND s.market_id=" + std::to_string(r.market_id) : "") + " AND s.recognized_at IS " +
+                             (r.kind == "cinebook" ? "NULL" : "NOT NULL") + " GROUP BY s.day) d JOIN release_run r ON r.id=d.run_id JOIN movie mv ON mv.id=r.movie_id JOIN market mk ON mk.id=d.market_id";
+                    q.sorts = {{"day", "d.day"}};
+                    q.default_sort = "day";
+                    q.default_ascending = r.kind == "cinebook";
+                    q.tiebreak = "d.run_id";
+                    return true;
+                }
                 q.select =
                     "d.run_id,d.market_id,mk.code AS market_code,mk.currency_code,mv.title,d.day AS played_at,(d.day-r.release_at)/1440+1 AS day_of_release,d.shows,d.capacity,d.sold,"
                     "d.cancelled,d.capacity-d.sold AS seats_left,d.price_minor,d.gross_minor,d.refunded_minor,d.admissions,d.sold_out_shows,"
                     "d.premium_gross_minor,(d.recognized_at IS NOT NULL) AS final,CASE WHEN d.capacity>0 THEN d.sold*10000/d.capacity ELSE 0 END AS occupancy_bp";
                 // One row per day: a day's formats add up, each ticket in exactly one of them.
-                q.from = "(SELECT run_id,market_id,day,sum(shows) AS shows,sum(capacity) AS capacity,sum(sold) AS sold,sum(cancelled) AS cancelled,"
-                         "min(price_minor) AS price_minor,sum(gross_minor) AS gross_minor,sum(refunded_minor) AS refunded_minor,sum(admissions) AS admissions,"
-                         "sum(sold_out_shows) AS sold_out_shows,min(recognized_at) AS recognized_at,sum(CASE WHEN format<>'2d' THEN gross_minor ELSE 0 END) "
-                         "AS premium_gross_minor FROM show_day GROUP BY run_id,market_id,day) d JOIN release_run r ON r.id=d.run_id JOIN market mk ON mk.id=d.market_id JOIN movie mv ON mv.id=r.movie_id";
+                q.from = "(SELECT s.run_id,s.market_id,s.day,sum(s.shows) AS shows,sum(s.capacity) AS capacity,sum(" + sold + ") AS sold,sum(s.cancelled) AS cancelled,"
+                         "min(s.price_minor) AS price_minor,sum(" + sold + "*s.price_minor) AS gross_minor,sum(s.refunded_minor) AS refunded_minor,sum(s.admissions) AS admissions,"
+                         "sum(CASE WHEN s.recognized_at IS NULL THEN " + seen_sold_out(clock) + " ELSE s.sold_out_shows END) AS sold_out_shows,min(s.recognized_at) AS recognized_at,"
+                         "sum(CASE WHEN s.format<>'2d' THEN " + sold + "*s.price_minor ELSE 0 END) AS premium_gross_minor FROM show_day s GROUP BY s.run_id,s.market_id,s.day) d JOIN release_run r ON r.id=d.run_id JOIN market mk ON mk.id=d.market_id JOIN movie mv ON mv.id=r.movie_id";
                 if (r.entity_id > 0) add_int_filter(q, "d.run_id=?", r.entity_id);
                 if (r.market_id > 0) add_int_filter(q, "d.market_id=?", r.market_id);
                 if (r.kind == "cinebook") q.where.push_back("d.recognized_at IS NULL");
@@ -644,6 +813,19 @@ namespace greenlight::persistence::career
             }
             if (r.kind == "cinebook_hourly")
             {
+                if (r.role == "all")
+                {
+                    // One row an hour for all countries together (or the one asked for): tickets only, as their money differs.
+                    if (r.entity_id <= 0) return fail(error_message, "cinebook_hourly for all countries requires entity_id (release run).");
+                    q.select = "h.run_id,h.hour_at,h.sold,h.cancelled";
+                    q.from = "(SELECT run_id,hour_at,sum(sold) AS sold,sum(cancelled) AS cancelled FROM booking_hour WHERE run_id=" + std::to_string(r.entity_id) +
+                             (r.market_id > 0 ? " AND market_id=" + std::to_string(r.market_id) : "") + " GROUP BY run_id,hour_at) h";
+                    q.where.push_back("h.hour_at<" + now);
+                    q.sorts = {{"hour", "h.hour_at"}};
+                    q.default_sort = "hour";
+                    q.tiebreak = "h.run_id";
+                    return true;
+                }
                 q.select = "h.run_id,h.market_id,mk.code AS market_code,mk.currency_code,h.hour_at,h.sold,h.cancelled,h.gross_minor,h.refunded_minor";
                 q.from = "(SELECT run_id,market_id,hour_at,sum(sold) AS sold,sum(cancelled) AS cancelled,sum(gross_minor) AS gross_minor,"
                          "sum(refunded_minor) AS refunded_minor FROM booking_hour GROUP BY run_id,market_id,hour_at) h JOIN market mk ON mk.id=h.market_id";
@@ -654,6 +836,191 @@ namespace greenlight::persistence::career
                 q.sorts = {{"hour", "h.hour_at"}};
                 q.default_sort = "hour";
                 q.tiebreak = "h.market_id";
+                return true;
+            }
+            // ---------------------------------------------------------------- T6.8 CineBook (ADR 0022)
+            // What a ticket service shows about every film, whoever made it. Requests for extra shows are between a studio and the
+            // cinemas: a chain's early and late shows are public, who asked and what was said is shown for the player's own films only.
+            if (r.kind == "cinebook_films" || r.kind == "cinebook_countries")
+            {
+                if (!plain_code(r.format)) return fail(error_message, "Unknown screen format.");
+                BookingClock clock;
+                CountryTables tables;
+                if (!read_booking_clock(conn, clock, error_message) || !read_country_tables(conn, clock, tables, error_message)) return false;
+                const std::string rows = booking_rows(clock, tables, r.format, r.market_id, r.entity_id);
+                if (r.kind == "cinebook_countries")
+                {
+                    if (r.entity_id <= 0) return fail(error_message, "cinebook_countries requires entity_id (release run).");
+                    const std::string all = "FROM booking_day b WHERE b.run_id=x.run_id AND b.market_id=x.market_id";
+                    q.select = "x.run_id,x.market_id,mk.code AS market_code,mk.name AS market_name,x.status,d.name AS distributor_name,x.interested,x.sold_total,x.gross_minor,x.advance_sold,"
+                               "x.advance_gross_minor,x.last_hour,x.last_day,x.ahead_sold,x.sold_out_shows,x.next_day AS next_show_at,x.next_sold,x.next_seats,"
+                               "CASE WHEN x.next_seats>0 THEN x.next_sold*10000/x.next_seats END AS occupancy_bp,COALESCE((SELECT sum(b.cancelled) " + all + "),0) AS cancelled,"
+                               "COALESCE((SELECT sum(b.refunded_minor) " + all + "),0) AS refunded_minor,mk.currency_code,CASE WHEN x.wom IS NOT NULL THEN x.wom/100 END AS audience_score";
+                    q.from = rows + " x JOIN market mk ON mk.id=x.market_id JOIN distribution_contract k ON k.run_id=x.run_id AND k.market_id=x.market_id JOIN company d ON d.id=k.distributor_id";
+                    q.sorts = {{"market", "x.market_id"}, {"sold", "x.sold_total"}, {"last_day", "x.last_day"}};
+                    q.default_sort = "last_day";
+                    q.default_ascending = false;
+                    q.tiebreak = "x.market_id";
+                    return true;
+                }
+                std::string next_milestone = "CASE WHEN f.status<>'booking' THEN NULL";
+                for (std::int64_t m : rules::kBookingMilestones) next_milestone += " WHEN f.advance_sold<" + std::to_string(m) + " THEN " + std::to_string(m);
+                next_milestone += " END";
+                // Money of several countries is counted in the player's own.
+                const std::string money = r.market_id > 0 ? "" : "*x.home_rate";
+                auto sum_money = [&](const std::string& column) { return "CAST(round(sum(x." + column + money + ")) AS INTEGER) AS " + column; };
+                q.select =
+                    "f.run_id,r.project_id,r.movie_id,mv.title,mv.genre_code AS genre,g.name AS genre_name,r.producer_id AS studio_id,co.name AS studio_name,(" + own_run + ") AS is_mine,r.kind AS run_kind,"
+                    "f.status,r.release_at,r.booking_opens_at,l.name AS language_name,mv.language_code,f.countries,f.country_names,f.interested,f.sold_total,f.gross_minor,f.advance_sold,"
+                    "f.advance_gross_minor,f.last_hour,f.last_day,f.ahead_sold,f.sold_out_shows,f.next_day AS next_show_at,CASE WHEN f.next_seats>0 THEN f.next_sold*10000/f.next_seats END AS occupancy_bp,"
+                    "f.audience_score," + std::string(r.market_id > 0 ? "(SELECT x.currency_code FROM market x WHERE x.id=" + std::to_string(r.market_id) + ")" : "'" + tables.home_currency + "'") + " AS currency_code,"
+                    "(SELECT group_concat(sf.name, ', ' ORDER BY sf.position) FROM screen_format sf WHERE sf.kind='premium' AND EXISTS(SELECT 1 FROM movie_version v WHERE v.movie_id=r.movie_id "
+                    "AND v.format=sf.code AND v.state='approved')) AS formats,(SELECT max(m.tickets) FROM booking_milestone m WHERE m.run_id=f.run_id) AS milestone," + next_milestone + " AS next_milestone";
+                // A film can already play in one country while the next one still ends its run: it counts as what it is where it has got furthest.
+                q.from = "(SELECT x.run_id,count(*) AS countries,group_concat(nm.name, ', ' ORDER BY nm.name) AS country_names,CASE WHEN max(x.status='playing') THEN 'playing' WHEN max(x.status='booking') THEN 'booking' ELSE 'planned' END "
+                         "AS status,sum(x.interested) AS interested,sum(x.sold_total) AS sold_total," + sum_money("gross_minor") + ",sum(x.advance_sold) AS advance_sold," + sum_money("advance_gross_minor") +
+                         ",sum(x.last_hour) AS last_hour,sum(x.last_day) AS last_day,sum(x.ahead_sold) AS ahead_sold,sum(x.sold_out_shows) AS sold_out_shows,min(x.next_day) AS next_day,"
+                         "sum(x.next_sold) AS next_sold,sum(x.next_seats) AS next_seats,CASE WHEN count(x.wom)>0 THEN sum(x.wom*x.sold_total)/max(1,sum(CASE WHEN x.wom IS NOT NULL THEN x.sold_total END))/100 END "
+                         "AS audience_score FROM " + rows + " x JOIN market nm ON nm.id=x.market_id GROUP BY x.run_id) f JOIN release_run r ON r.id=f.run_id JOIN movie mv ON mv.id=r.movie_id "
+                         "JOIN genre g ON g.code=mv.genre_code JOIN company co ON co.id=r.producer_id JOIN language l ON l.code=mv.language_code";
+                if (r.role == "mine") q.where.push_back(own_run);
+                else if (r.role == "on_sale") q.where.push_back("f.status IN('booking','playing')");
+                else if (!r.role.empty()) add_text_param_filter(q, "f.status=?", r.role);
+                if (!r.language.empty()) add_text_param_filter(q, "mv.language_code=?", r.language);
+                if (!r.format.empty())
+                {
+                    add_text_param_filter(q, "EXISTS(SELECT 1 FROM movie_version v WHERE v.movie_id=r.movie_id AND v.state='approved' AND v.format=?)", r.format);
+                }
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"last_day", "f.last_day"},   {"last_hour", "f.last_hour"}, {"interested", "f.interested"},  {"advance", "f.advance_sold"},
+                           {"sold", "f.sold_total"},      {"ahead", "f.ahead_sold"},    {"occupancy", "occupancy_bp"}, {"sold_out", "f.sold_out_shows"},
+                           {"gross", "f.gross_minor"},    {"release", "r.release_at"},  {"title", "mv.title COLLATE NOCASE"}};
+                q.default_sort = "last_day";
+                q.default_ascending = false;
+                q.tiebreak = "f.interested DESC,r.release_at,f.run_id";
+                return true;
+            }
+            if (r.kind == "cinebook_days")
+            {
+                // Every day on sale, format by format: seats, what is left, and how full the day will be at this pace.
+                BookingClock clock;
+                if (!read_booking_clock(conn, clock, error_message)) return false;
+                if (!plain_code(r.format)) return fail(error_message, "Unknown screen format.");
+                const std::string today = std::to_string(clock.today), sold = seen_sold(clock);
+                // Share of a day's tickets that is sold by this hour, so many days ahead.
+                std::string pace = "CASE (s.day-" + today + ")/1440";
+                for (std::int64_t k = 0; k <= rules::kBookingWindowDays; ++k)
+                {
+                    const std::int64_t by_today = rules::kCumulativeAdvanceBp[k], by_yesterday = k < rules::kBookingWindowDays ? rules::kCumulativeAdvanceBp[k + 1] : 0;
+                    pace += " WHEN " + std::to_string(k) + " THEN " + std::to_string(std::max<std::int64_t>(1, by_today - (by_today - by_yesterday) * clock.hidden_bp / 10'000));
+                }
+                pace += " END";
+                q.select = "s.run_id,s.market_id,mk.code AS market_code,mk.name AS market_name,mk.currency_code,s.day AS played_at,s.format,sf.name AS format_name,sf.position,s.shows,s.extra_shows,"
+                           // Of the extra shows, those before the first ordinary one; the others start after midnight.
+                           "CASE WHEN s.extra_shows=0 THEN 0 ELSE COALESCE((SELECT sum(min(x.halls,p.screens)) FROM exhibition_agreement a JOIN extra_show x ON x.agreement_id=a.id AND x.day=s.day AND x.format=s.format "
+                           "JOIN programme_week p ON p.agreement_id=a.id AND p.format=x.format AND p.week_start=(SELECT max(w.week_start) FROM programme_week w WHERE w.agreement_id=a.id AND w.week_start<=x.day) "
+                           "WHERE a.run_id=s.run_id AND a.contract_id=s.contract_id),0) END AS early_shows,s.capacity,s.extra_seats," + sold +
+                           " AS sold,s.capacity-" + sold + " AS seats_left,s.price_minor," + sold + "*s.price_minor AS gross_minor," + seen_sold_out(clock) + " AS sold_out_shows,"
+                           "CASE WHEN s.capacity>0 THEN " + sold + "*10000/s.capacity ELSE 0 END AS occupancy_bp,CASE WHEN s.capacity>0 THEN min(30000," + sold + "*10000/" + pace + "*10000/s.capacity) ELSE 0 END AS course_bp,"
+                           "CASE WHEN s.shows>0 THEN s.capacity/s.shows ELSE 0 END AS hall_seats,COALESCE((SELECT p.shows_per_day/p.screens FROM exhibition_agreement a JOIN programme_week p ON p.agreement_id=a.id "
+                           "WHERE a.run_id=s.run_id AND a.contract_id=s.contract_id AND p.format=s.format AND p.screens>0 LIMIT 1)," + std::to_string(rules::kSlotsPerScreen) + ") AS shows_a_hall,"
+                           "(SELECT v.runtime_minutes FROM release_run r JOIN movie_version v ON v.id=r.version_id WHERE r.id=s.run_id) AS runtime_minutes";
+                q.from = "show_day s JOIN market mk ON mk.id=s.market_id JOIN screen_format sf ON sf.code=s.format";
+                q.where.push_back("s.recognized_at IS NULL AND s.day BETWEEN " + today + " AND " + std::to_string(clock.today + rules::kBookingWindowDays * core::calendar::kCalMinutesPerDay));
+                if (r.entity_id <= 0) return fail(error_message, "cinebook_days requires entity_id (release run).");
+                add_int_filter(q, "s.run_id=?", r.entity_id);
+                if (r.market_id > 0) add_int_filter(q, "s.market_id=?", r.market_id);
+                if (!r.format.empty()) add_text_param_filter(q, "s.format=?", r.format);
+                q.sorts = {{"day", "s.day"}, {"occupancy", "occupancy_bp"}, {"course", "course_bp"}};
+                q.default_sort = "day";
+                q.tiebreak = "s.market_id,sf.position";
+                return true;
+            }
+            if (r.kind == "cinebook_chains")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "cinebook_chains requires entity_id (release run).");
+                BookingClock clock;
+                if (!read_booking_clock(conn, clock, error_message)) return false;
+                const std::string today = std::to_string(clock.today);
+                const std::string week = "p.week_start=(SELECT max(w.week_start) FROM programme_week w WHERE w.agreement_id=a.id AND w.week_start<=max(" + today + ",r.release_at))";
+                const std::string answer = "FROM extra_show_answer x JOIN extra_show_request e ON e.id=x.request_id WHERE e.run_id=a.run_id AND e.market_id=ci.market_id AND x.circuit_id=a.circuit_id ORDER BY e.id DESC LIMIT 1";
+                q.select = "a.id AS agreement_id,a.run_id,ci.id AS circuit_id,ci.name AS circuit_name,mk.id AS market_id,mk.code AS market_code,ci.screens AS circuit_screens,"
+                           "(SELECT sum(p.screens) FROM programme_week p WHERE p.agreement_id=a.id AND " + week + ") AS screens,"
+                           "(SELECT sum(p.shows_per_day) FROM programme_week p WHERE p.agreement_id=a.id AND " + week + ") AS shows_per_day,"
+                           "COALESCE((SELECT sum(min(x.halls,p.screens)*x.per_hall) FROM extra_show x JOIN programme_week p ON p.agreement_id=x.agreement_id AND p.format=x.format "
+                           "AND p.week_start=(SELECT max(w.week_start) FROM programme_week w WHERE w.agreement_id=a.id AND w.week_start<=x.day) WHERE x.agreement_id=a.id AND x.day>=" + today + "),0) AS extra_shows,"
+                           "CASE WHEN " + own_run + " THEN (SELECT x.answer " + answer + ") END AS answer,CASE WHEN " + own_run + " THEN (SELECT e.answered_at " + answer + ") END AS answered_at";
+                q.from = "exhibition_agreement a JOIN release_run r ON r.id=a.run_id JOIN cinema_circuit ci ON ci.id=a.circuit_id JOIN market mk ON mk.id=ci.market_id";
+                q.where.push_back("a.status='active'");
+                add_int_filter(q, "a.run_id=?", r.entity_id);
+                if (r.market_id > 0) add_int_filter(q, "ci.market_id=?", r.market_id);
+                q.sorts = {{"screens", "screens"}, {"extra", "extra_shows"}, {"name", "ci.name COLLATE NOCASE"}};
+                q.default_sort = "screens";
+                q.default_ascending = false;
+                q.tiebreak = "ci.id";
+                return true;
+            }
+            if (r.kind == "cinebook_requests")
+            {
+                q.select = "e.id,e.run_id,r.project_id,mv.title,e.market_id,mk.name AS market_name,mk.code AS market_code,e.asked_at,e.answered_at,e.status,e.shows_added,e.seats_added,"
+                           "(SELECT count(*) FROM extra_show_answer x WHERE x.request_id=e.id) AS chains,(SELECT count(*) FROM extra_show_answer x WHERE x.request_id=e.id AND x.answer='agreed') AS agreed,"
+                           "(e.asked_at-e.asked_at%1440)+" + std::to_string(rules::kAskAgainDays * core::calendar::kCalMinutesPerDay) + " AS again_at";
+                q.from = "extra_show_request e JOIN release_run r ON r.id=e.run_id JOIN movie mv ON mv.id=r.movie_id JOIN market mk ON mk.id=e.market_id";
+                q.where.push_back("e.company_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "e.run_id=?", r.entity_id);
+                if (r.market_id > 0) add_int_filter(q, "e.market_id=?", r.market_id);
+                q.sorts = {{"asked", "e.asked_at"}};
+                q.default_sort = "asked";
+                q.default_ascending = false;
+                q.tiebreak = "e.id DESC";
+                return true;
+            }
+            if (r.kind == "cinebook_daily")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "cinebook_daily requires entity_id (release run).");
+                BookingClock clock;
+                if (!read_booking_clock(conn, clock, error_message)) return false;
+                if (!plain_code(r.format)) return fail(error_message, "Unknown screen format.");
+                auto seen = [&](const std::string& column) { return "sum(b." + column + ")-CASE WHEN b.day=" + std::to_string(clock.today) + " THEN sum(b." + column + ")*" + std::to_string(clock.hidden_bp) + "/10000 ELSE 0 END"; };
+                q.select = "b.run_id,b.day AS sold_at,b.sold,b.cancelled,(b.day-r.release_at)/1440 AS day_of_release,(b.day=" + std::to_string(clock.today) + ") AS is_today";
+                q.from = "(SELECT b.run_id,b.day," + seen("sold") + " AS sold," + seen("cancelled") + " AS cancelled FROM booking_day b WHERE b.run_id=" + std::to_string(r.entity_id) +
+                         (r.market_id > 0 ? " AND b.market_id=" + std::to_string(r.market_id) : "") + (r.format.empty() ? "" : " AND b.format='" + r.format + "'") + " GROUP BY b.day) b JOIN release_run r ON r.id=b.run_id";
+                q.sorts = {{"day", "b.day"}};
+                q.default_sort = "day";
+                q.tiebreak = "b.run_id";
+                return true;
+            }
+            if (r.kind == "cinebook_records")
+            {
+                BookingClock clock;
+                CountryTables tables;
+                if (!read_booking_clock(conn, clock, error_message) || !read_country_tables(conn, clock, tables, error_message)) return false;
+                const bool one = r.market_id > 0;
+                q.select = "f.run_id,r.movie_id,mv.title,g.name AS genre_name,co.name AS studio_name,(" + own_run + ") AS is_mine,r.kind AS run_kind,r.release_at,f.countries,f.advance_sold,f.advance_gross_minor," +
+                           std::string(one ? "(SELECT x.currency_code FROM market x WHERE x.id=" + std::to_string(r.market_id) + ")" : "'" + tables.home_currency + "'") + " AS currency_code";
+                q.from = "(SELECT rm.run_id,count(*) AS countries,sum(rm.advance_sold) AS advance_sold,CAST(round(sum(rm.advance_gross_minor" + std::string(one ? "" : "*" + tables.home_rate) + ")) AS INTEGER) AS advance_gross_minor "
+                         "FROM release_market rm WHERE rm.advance_sold>0" + (one ? " AND rm.market_id=" + std::to_string(r.market_id) : "") + " GROUP BY rm.run_id) f JOIN release_run r ON r.id=f.run_id JOIN movie mv ON mv.id=r.movie_id "
+                         "JOIN genre g ON g.code=mv.genre_code JOIN company co ON co.id=r.producer_id";
+                q.where.push_back("r.release_at<=" + std::to_string(clock.now)); // an advance sale is over when the film opens
+                if (r.role == "mine") q.where.push_back(own_run);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"advance", "f.advance_sold"}, {"gross", "f.advance_gross_minor"}, {"release", "r.release_at"}};
+                q.default_sort = "advance";
+                q.default_ascending = false;
+                q.tiebreak = "f.run_id";
+                return true;
+            }
+            if (r.kind == "cinebook_milestones")
+            {
+                q.select = "m.run_id,r.movie_id,mv.title,co.name AS studio_name,(" + own_run + ") AS is_mine,m.tickets,m.reached_at,m.reached_at%1440/60 AS reached_hour,r.release_at,"
+                           "(r.release_at-(m.reached_at-m.reached_at%1440))/1440 AS days_before";
+                q.from = "booking_milestone m JOIN release_run r ON r.id=m.run_id JOIN movie mv ON mv.id=r.movie_id JOIN company co ON co.id=r.producer_id";
+                if (r.role == "mine") q.where.push_back(own_run);
+                if (r.entity_id > 0) add_int_filter(q, "m.run_id=?", r.entity_id);
+                q.sorts = {{"at", "m.reached_at"}, {"tickets", "m.tickets"}};
+                q.default_sort = "at";
+                q.default_ascending = false;
+                q.tiebreak = "m.tickets DESC,m.run_id";
                 return true;
             }
             if (r.kind == "box_office_chart")
@@ -1811,6 +2178,97 @@ namespace greenlight::persistence::career
                 q.tiebreak = "h.id DESC";
                 return true;
             }
+            // ---------------------------------------------------------------- T6.7 the industry over the years
+            if (r.kind == "company_profile")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "company_profile requires entity_id (company).");
+                q.select =
+                    "co.id,co.name,co.status,co.founded_at,co.closed_at,co.reputation,(co.id=" + player + ") AS is_mine,mk.id AS market_id,mk.code AS market_code,mk.name AS market_name,"
+                    "(SELECT group_concat(cr.role, ',' ORDER BY cr.role) FROM company_role cr WHERE cr.company_id=co.id) AS roles,"
+                    "(SELECT count(DISTINCT h.movie_id) FROM project pr JOIN movie mv ON mv.project_id=pr.id JOIN public_release h ON h.movie_id=mv.id WHERE pr.lead_company_id=co.id) AS films,"
+                    "(SELECT COALESCE(sum(x.admissions),0) FROM project pr JOIN movie mv ON mv.project_id=pr.id JOIN movie_market_run x ON x.movie_id=mv.id WHERE pr.lead_company_id=co.id) AS admissions,"
+                    "(SELECT CAST(round(avg(h.audience_score)) AS INTEGER) FROM project pr JOIN movie mv ON mv.project_id=pr.id JOIN public_release h ON h.movie_id=mv.id WHERE pr.lead_company_id=co.id) AS avg_score,"
+                    "(SELECT count(*) FROM project pr WHERE pr.lead_company_id=co.id AND pr.origin='career' AND pr.stage NOT IN('released','catalogue','cancelled')) AS in_the_works,"
+                    "(SELECT min(y.place) FROM studio_year y WHERE y.company_id=co.id) AS best_place,"
+                    "(SELECT i.person_id FROM industry_change i WHERE i.company_id=co.id AND i.kind='studio_founded') AS founder_id,"
+                    "(SELECT p.name FROM industry_change i JOIN person p ON p.id=i.person_id WHERE i.company_id=co.id AND i.kind='studio_founded') AS founder_name";
+                q.from = "company co JOIN market mk ON mk.id=co.home_market_id";
+                add_int_filter(q, "co.id=?", r.entity_id);
+                q.sorts = {{"id", "co.id"}};
+                q.default_sort = "id";
+                q.tiebreak = "co.id";
+                return true;
+            }
+            if (r.kind == "studio_years" || r.kind == "studio_ranking")
+            {
+                // Box office is public; every studio's takings are shown in the player's money, at the rates of the year's end.
+                const std::string until = "(SELECT max(s.at_minute) FROM market_snapshot s WHERE s.at_minute<=(CAST(strftime('%s',printf('%04d-01-01',y.year+1)) AS INTEGER)-CAST(strftime('%s','1900-01-01') AS INTEGER))/60)";
+                const std::string before = "(SELECT b.place FROM studio_year b WHERE b.company_id=y.company_id AND b.year=y.year-1)";
+                q.select =
+                    "y.company_id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,co.status,mk.code AS market_code,mk.name AS market_name,y.year,y.place," + before + " AS place_before,"
+                    "y.films,y.admissions,CAST(round(y.gross_minor/" + units_of("c") + "/" + per_dollar("co.home_market_id", "c", until) + "*" + per_dollar("hco.home_market_id", "hc", until) + "*" + units_of("hc") +
+                    ") AS INTEGER) AS gross_minor,hc.code AS currency_code,y.reputation,y.best_movie_id,mv.title AS best_title";
+                q.from = "studio_year y JOIN company co ON co.id=y.company_id JOIN market mk ON mk.id=co.home_market_id JOIN currency c ON c.code=co.operating_currency LEFT JOIN movie mv ON mv.id=y.best_movie_id " + std::string(kHomeMoney);
+                if (r.kind == "studio_years")
+                {
+                    if (r.entity_id <= 0) return fail(error_message, "studio_years requires entity_id (company).");
+                    add_int_filter(q, "y.company_id=?", r.entity_id);
+                }
+                else if (r.entity_id > 0) add_int_filter(q, "y.year=?", r.entity_id);
+                else q.where.push_back("y.year=(SELECT max(x.year) FROM studio_year x)");
+                if (r.market_id > 0) add_int_filter(q, "co.home_market_id=?", r.market_id);
+                add_text_filter(q, "co.name", r.text);
+                q.sorts = {{"place", "y.place"}, {"year", "y.year"}, {"admissions", "y.admissions"}, {"films", "y.films"}, {"reputation", "y.reputation"}, {"name", "co.name COLLATE NOCASE"}};
+                q.default_sort = r.kind == "studio_years" ? "year" : "place";
+                q.default_ascending = r.kind != "studio_years";
+                q.tiebreak = "y.place";
+                return true;
+            }
+            if (r.kind == "industry_years")
+            {
+                q.from = "(SELECT year,sum(films) AS films,sum(admissions) AS admissions FROM studio_year GROUP BY year) y";
+                q.select = "y.year,y.films,y.admissions,(SELECT count(*) FROM studio_year x WHERE x.year=y.year) AS studios";
+                q.sorts = {{"year", "y.year"}};
+                q.default_sort = "year";
+                q.default_ascending = false;
+                q.tiebreak = "y.year";
+                return true;
+            }
+            if (r.kind == "industry_changes")
+            {
+                q.select =
+                    "i.id,i.kind,i.at_minute AS changed_at,i.market_id,mk.code AS market_code,mk.name AS market_name,i.person_id,i.company_id AS studio_id,COALESCE(p.name,co.name) AS name,p.name AS person_name,co.name AS studio_name,i.value,i.detail,"
+                    "(i.at_minute-p.born_at)/525949 AS age,(SELECT pf.profession FROM person_profession pf WHERE pf.person_id=p.id AND pf.is_primary=1) AS profession,"
+                    "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=p.home_market_id ORDER BY pp.at_minute DESC LIMIT 1) AS popularity";
+                q.from = "industry_change i JOIN market mk ON mk.id=i.market_id LEFT JOIN person p ON p.id=i.person_id LEFT JOIN company co ON co.id=i.company_id";
+                // How many films a rival studio plans at a time is its own business.
+                q.where.push_back("i.kind NOT IN('studio_growing','studio_shrinking')");
+                if (r.role == "leaving") q.where.push_back("i.kind IN('retiring','retired')");
+                else if (r.role == "arriving") q.where.push_back("i.kind IN('newcomer','new_profession')");
+                else if (r.role == "studios") q.where.push_back("i.kind IN('studio_founded','studio_closed')");
+                else if (!r.role.empty()) add_text_param_filter(q, "i.kind=?", r.role);
+                if (r.market_id > 0) add_int_filter(q, "i.market_id=?", r.market_id);
+                add_text_filter(q, "COALESCE(p.name,'')||' '||COALESCE(co.name,'')", r.text);
+                q.sorts = {{"at", "i.at_minute"}, {"name", "name COLLATE NOCASE"}, {"popularity", "popularity"}};
+                q.default_sort = "at";
+                q.default_ascending = false;
+                q.tiebreak = "i.id DESC";
+                return true;
+            }
+            if (r.kind == "market_years")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "market_years requires entity_id (market).");
+                q.select =
+                    "y.year,y.population,y.admissions_per_capita_milli," + visits_sql("y") + " AS visits,"
+                    "y.avg_ticket_price_minor,m.currency_code,y.demand_index,y.inflation_bp,y.screens,y.films,y.admissions,y.gross_minor,y.best_movie_id,mv.title AS best_title,y.best_admissions";
+                q.from = "market_year y JOIN market m ON m.id=y.market_id LEFT JOIN movie mv ON mv.id=y.best_movie_id";
+                add_int_filter(q, "y.market_id=?", r.entity_id);
+                q.sorts = {{"year", "y.year"}};
+                q.default_sort = "year";
+                q.default_ascending = false;
+                q.tiebreak = "y.year";
+                return true;
+            }
             // ---------------------------------------------------------------- T5 profiles (public facts only)
             if (r.kind == "movie_profile")
             {
@@ -1882,7 +2340,10 @@ namespace greenlight::persistence::career
                 const std::string films =
                     "FROM movie_credit mc JOIN public_release hr ON hr.movie_id=mc.movie_id WHERE mc.person_id=p.id";
                 q.select =
-                    "p.id,p.name,p.status,p.born_at,p.debut_at,mk.id AS market_id,mk.code AS market_code,mk.name AS market_name,"
+                    "p.id,p.name,p.status,p.born_at,p.debut_at,p.stops_at,p.retired_at,(COALESCE(p.retired_at,now.current_minute)-p.born_at)/525949 AS age,"
+                    "(SELECT i.detail FROM industry_change i WHERE i.person_id=p.id AND i.kind='newcomer') AS came_from,(SELECT i.at_minute FROM industry_change i WHERE i.person_id=p.id AND i.kind='newcomer') AS came_at,"
+                    "(SELECT i.company_id FROM industry_change i WHERE i.person_id=p.id AND i.kind='studio_founded') AS founded_id,"
+                    "(SELECT c.name FROM industry_change i JOIN company c ON c.id=i.company_id WHERE i.person_id=p.id AND i.kind='studio_founded') AS founded_name,mk.id AS market_id,mk.code AS market_code,mk.name AS market_name,"
                     "(SELECT pf.profession FROM person_profession pf WHERE pf.person_id=p.id AND pf.is_primary=1) AS primary_profession,"
                     "(SELECT group_concat(pf.profession, ',' ORDER BY pf.is_primary DESC, pf.profession) FROM person_profession pf WHERE pf.person_id=p.id) AS professions,"
                     "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + std::to_string(home) +
@@ -1893,7 +2354,7 @@ namespace greenlight::persistence::career
                     "(SELECT max(hr.audience_score) " + films + ") AS best_score,"
                     "(SELECT max(hr.released_at) " + films + ") AS last_release_at,"
                     "(SELECT count(*) FROM talent_contract tc WHERE tc.person_id=p.id AND tc.status='active') AS active_contracts";
-                q.from = "person p JOIN market mk ON mk.id=p.home_market_id";
+                q.from = "person p JOIN market mk ON mk.id=p.home_market_id JOIN career now ON now.id=1";
                 add_int_filter(q, "p.id=?", r.entity_id);
                 q.sorts = {{"id", "p.id"}};
                 q.default_sort = "id";
@@ -1987,7 +2448,7 @@ namespace greenlight::persistence::career
                 else add_int_filter(q, "n.person_id=?", r.entity_id);
                 if (r.role == "wins") q.where.push_back("(" + won + ") IS NOT NULL");
                 if (r.market_id > 0) add_int_filter(q, "b.market_id=?", r.market_id);
-                q.sorts = {{"category", "e.ceremony_at DESC,c.display_order"}, {"ceremony", "e.ceremony_at"}};
+                q.sorts = {{"category", "e.ceremony_at DESC,c.display_order"}, {"wins", "((" + won + ") IS NULL),e.ceremony_at DESC,c.display_order"}, {"ceremony", "e.ceremony_at"}};
                 q.default_sort = "category";
                 q.tiebreak = "n.id";
                 return true;
@@ -2122,9 +2583,7 @@ namespace greenlight::persistence::career
     bool read_company_cash(SqliteConnection& reader, std::int64_t company_id, std::int64_t& out_minor, std::string* error_message)
     {
         auto st = reader.prepare(
-            "SELECT COALESCE(sum(l.debit_minor)-sum(l.credit_minor),0) FROM journal_line l "
-            "JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id "
-            "WHERE a.company_id=? AND a.code='1000' AND e.state='posted';");
+            "SELECT COALESCE(sum(t.balance_minor),0) FROM account a JOIN account_total t ON t.account_id=a.id WHERE a.company_id=? AND a.code='1000';");
         bool has_row = false;
         bool done = false;
         if (!st.is_valid() || !st.bind_int64(1, company_id) || !st.step(has_row, done) || !has_row)

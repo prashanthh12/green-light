@@ -1784,7 +1784,7 @@ namespace greenlight::application::career
         a.movie_id = hit.first;
         a.title = series_name(ctx.rng(), hit.second);
         if (!free_name(conn, a.title, e)) return false;
-        a.hero = make_person_name(ctx.rng(), name_style_of_market(c.home_market_id));
+        a.hero = make_person_name(ctx.rng(), name_style_of_market(conn, c.home_market_id));
         const OpResult r = apply_studio_action(ctx, company_id, StudioAction::CreateFranchise, a);
         if (!r.ok) return r.code == "failed" ? fail(e, r.message) : true;
         Series fresh;
@@ -1995,7 +1995,7 @@ namespace greenlight::application::career
             const Old& first = run.front();
             std::string name = series_name(rng, first.title);
             if (!free_name(conn, name, &e)) return abort(e);
-            const std::string hero = make_person_name(rng, name_style_of_market(first.market));
+            const std::string hero = make_person_name(rng, name_style_of_market(conn, first.market));
             Sql ins(conn, "INSERT INTO franchise(name,theme,owner_id,origin,created_at,standing,rule_version_id) VALUES(?,'',?,'generated_history',?,NULL,?);");
             ins.t(name).i(first.studio).i(first.released).i(kRuleFranchise);
             if (!ins.exec(&e)) return abort(e);

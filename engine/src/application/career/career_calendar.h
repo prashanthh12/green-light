@@ -119,7 +119,7 @@ namespace greenlight::application::career
     public:
         static constexpr std::int64_t kMaxEventsPerMinute = 10000;
         /** A write transaction groups whole minute batches for at most this long (wall clock)... */
-        static constexpr double kGroupWallMs = 50.0;
+        static constexpr double kGroupWallMs = 1'000.0;
         /** ...or this many minute batches, whichever comes first. */
         static constexpr std::int64_t kGroupMaxBatches = 256;
 
@@ -143,9 +143,14 @@ namespace greenlight::application::career
     /** Built-in T2 world events (also used by tests to rebuild expectations). */
     bool handle_market_monthly_review(EventContext& ctx, std::string* error_message);
     bool handle_world_year_start(EventContext& ctx, std::string* error_message);
+    /** Prices and demand of every country next to a year before: lines for a letter, and its data. */
+    bool describe_market_year(persistence::sqlite::SqliteConnection& conn, std::int64_t at_minute, std::string& body, std::string& payload_json, std::string* error_message);
 
     inline constexpr std::int32_t kPriorityYearStart = 50;
     inline constexpr std::int32_t kPriorityMarketReview = 100;
+    /** The books of the year that has ended are closed after last night's receipts (long_term.h). */
+    inline constexpr const char* kEventYearBooks = "industry.year";
+    inline constexpr std::int32_t kPriorityYearBooks = 140;
 }
 
 #endif

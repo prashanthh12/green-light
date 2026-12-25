@@ -72,6 +72,7 @@ The final theatrical split is **not approved** (ROADMAP T4.1, GDD §24). The ROA
 - **Circuits:**
   - Cinemas are aggregated into **circuits**, one row per exhibitor and market. Each circuit has a venue count, screens, average seats and the standard 2D format.
   - Each market's screen count is sized from its annual admissions (one screen per ~100,000 admissions a year).
+  - **Replaced by ADR 0023 (2026-12-25):** in new careers every country has its real number of screens.
   - Seats per screen are 110–280 and screens per venue 3–10.
 - **Show slots:**
   - Five 180-minute slots a day (09:00–24:00), or four 225-minute slots for long films.
@@ -111,6 +112,7 @@ The final theatrical split is **not approved** (ROADMAP T4.1, GDD §24). The ROA
   - Bookings are split over a 24-hour curve (exact largest-remainder apportionment) from booking open until the end of the opening weekend.
   - Hourly rows older than 14 days are deleted; `booking_day` keeps the daily totals.
   - CineBook shows an hour only once it has passed. The daily tick books a whole day at once, and `+1 Hour` reveals it hour by hour.
+  - Since T6.8 this holds for every CineBook figure, not only the hourly list; ADR 0022 also adds extra shows, which change the seats of a day.
 - **Revenue recognition (no double counting):**
   - Advance bookings are not revenue.
   - A show day is **recognised** once, the morning after it plays: admissions = sold − no-shows; gross = ticket sales after refunded cancellations (no-shows are not refunded); tax = gross × the market's ticket-tax rate; net = gross − tax.

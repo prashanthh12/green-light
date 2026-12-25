@@ -693,7 +693,7 @@ namespace
 
     bool pf001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
+        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
         const fs::path root = fresh_dir("pf001");
         std::string uuid;
         std::string networks;
@@ -858,6 +858,7 @@ namespace
             CHECK(c.execute("UPDATE format_partner SET available_from=available_from+1000000000;"), "no formats");
             CHECK(c.execute("UPDATE platform_profile SET launched_at=launched_at+1000000000;") && c.execute("DELETE FROM platform_subscribers;"), "no streaming");
             CHECK(c.execute("UPDATE company SET status='inactive' WHERE id IN(SELECT company_id FROM ancillary_buyer);"), "and nobody trades other rights");
+            CHECK(c.execute("UPDATE historical_release SET audience_score=min(audience_score,30);"), "and nobody asks for old films in cinemas");
             project = create_project(svc, "Paper Lanterns", "action", "low", why);
             CHECK(project != 0, why);
             REQUIRE(staff_core(svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
@@ -886,7 +887,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.4 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
+        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
         CHECK(text_scalar(c, digest) == before, "no show day, booking, programme or version is lost: " + before + " vs " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM show_day WHERE format<>'2d')+(SELECT count(*) FROM booking_day WHERE format<>'2d')+"
                         "(SELECT count(*) FROM programme_week WHERE format<>'2d')+(SELECT count(*) FROM movie_version WHERE method<>'original');") == 0,

@@ -48,6 +48,7 @@ Pay rises with the cube of fame, so a star costs many times as much as a newcome
 
 - These are for an average record; a good or poor one changes the lead's pay by up to 15%. Directors ask up to $18 million, writers up to $5 million, supporting parts a fifth of a lead.
 - Somebody from abroad asks for at least what their fame at home earns there.
+- **Added by ADR 0023 (2026-12-25):** in countries that sell fewer than 600 million tickets a year pay is lower, by the square root.
 
 ### The audience
 
@@ -60,6 +61,7 @@ A film's pull is still what T4 made it: how many know it, how much they want to 
 - **Size abroad:** a film counts abroad as the class its budget comes near to there. An Indian mega film costs $47 million, which is a mid film next to American ones.
 - **Small countries:** at home, in a country that sells fewer than 300 million tickets a year, a film counts as one class larger, up to high. The films next to it are smaller there too.
 - **Language:** mega films open dubbed (75% of the audience instead of 45%). People in some countries hardly watch films in other languages: the United States 35% of a usual country, the United Kingdom 40%, India and China 60%, South Korea, Nigeria and Egypt 70%, Japan 80%. Everywhere people are used to films in English. Films in any other language win half of that audience.
+- **Changed by ADR 0023 (2026-12-25):** Japan 45%, South Korea and Nigeria 50%, Egypt 35%, and films in Mandarin, Russian, Indonesian and Turkish travel less far than others.
 - **Distributors** ask for four times the share they asked for before, because every film has a larger one now. Otherwise they would never refuse anything.
 - **Returns to cinemas** keep the size of the film and its audience abroad, so a return stays smaller than the first run. A dub still helps, but it does not make a country curious about foreign films.
 - **India:** the films outside this world pull two and a half times as much as elsewhere, because India makes far more films, in more than twenty languages.
@@ -132,6 +134,6 @@ Three normal worlds, 36 months, no player, 350 films, of which 303 had finished.
 ## Open items (owner decisions)
 
 1. All numbers above, especially the share of films that lose money and how rich a player gets.
-2. Whether studios in small countries need more help, above all in the world with twelve countries.
+2. ~~Whether studios in small countries need more help, above all in the world with twelve countries.~~ Answered by ADR 0023: people there ask for less, and their own films are liked better at home.
 3. Exhibitor and distributor shares are still the test-only policy of ADR 0008. Real studios keep about half of the gross; the game's producers keep about the same, so results are realistic, but the policy itself is not approved.
 4. Whether mega films should cost more than ₹432 crore in India. The most expensive real project there costs far more.

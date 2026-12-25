@@ -30,12 +30,15 @@ namespace greenlight::persistence::sqlite
         int wal_autocheckpoint = 1000;
         std::int64_t page_size = 4096;
         std::int64_t cache_size = -2000;
+        bool stable_plans = false; // one plan per statement: new values never make SQLite prepare it again
         std::string label = "DELETE_FULL";
 
         static SqliteDatabaseConfig delete_full(int busy_ms = 5000) noexcept;
         static SqliteDatabaseConfig delete_extra(int busy_ms = 5000) noexcept;
         static SqliteDatabaseConfig wal_full(int busy_ms = 5000, int autocheckpoint = 1000) noexcept;
         static SqliteDatabaseConfig wal_normal(int busy_ms = 5000, int autocheckpoint = 1000) noexcept;
+        /** WAL+FULL as approved in T1, tuned for a world that is written all day (T6.9). What survives a crash is the same. */
+        static SqliteDatabaseConfig career() noexcept;
     };
 
     struct EffectiveSqliteConfig

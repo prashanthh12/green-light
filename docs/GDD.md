@@ -27,7 +27,7 @@ The player establishes and manages a film production house in a living global ci
 Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Database editor is a future option.
 
 New career flow:
-1. Select production-house country and operating currency. Countries, continents, currencies and exchange rates are real; people and companies are invented (ADR 0017, 0018).
+1. Select production-house country and operating currency. Countries, continents, currencies, exchange rates and numbers of cinema screens are real; people and companies are invented (ADR 0017, 0018, 0023). Any of the nineteen countries can be home.
 2. Enter studio name and founder details; select or create a logo.
 3. Choose starting capital (presets or custom amount proposed).
 4. Choose start year, database options and difficulty (proposed; rules pending).
@@ -38,9 +38,11 @@ A studio's country determines its home market, not a restriction on where it can
 
 ## 3. Living cinema world
 
-Each new career generates an internally consistent industry with established companies, actors, directors, writers, technicians, distributors, exhibitors, technology partners, OTT platforms, historical films, records, franchises and ongoing projects. Historical generation, new talent, ageing and retirement are proposed extensions of the confirmed autonomous world.
+Each new career generates an internally consistent industry with established companies, actors, directors, writers, technicians, distributors, exhibitors, technology partners, OTT platforms, historical films, records, franchises and ongoing projects. Historical generation is a proposed extension of the confirmed autonomous world.
 
 Companies have finances, reputation, capacity, preferences, relationships and independent strategies. They develop scripts, negotiate contracts, produce films, market them, release them, license streaming rights, form partnerships, build franchises and arrange re-releases without player involvement. They may expand or fail. The player can inspect publicly known projects, not confidential budgets or contracts unless disclosed or directly involved.
+
+Implemented in T6.7 with provisional rules (ADR 0021): newcomers replace those who retire, a rival studio without money for a year closes, new ones open, and every New Year the books of the past year are closed with a place for each studio. The player's studio never closes until the owner decides how a career can end.
 
 World generation must respect chronology, ages, debut dates, company founding dates, ownership, filmographies and franchise continuity. A deterministic seed is proposed for reproducibility.
 
@@ -54,13 +56,17 @@ Proposed cadence: hourly booking and live release updates; daily project progres
 
 Each market has population, cinema demand, income, inflation, ticket prices, screen capacity, exchange rates, taxes, OTT adoption and technology availability. Markets evolve over time. Studio accounts track cash, committed costs, receivables, liabilities, production spending, marketing and contractual revenues. Separate cash received, accrued earnings, gross revenue and profit. Model local currency settlements and conversion consistently.
 
+Implemented in T6.7 with provisional rules (ADR 0021): population grows at a rate for each country, cinema-going grows, holds or shrinks for some years at a time within limits, inflation and demand return to the country's own level, and cinemas build or close screens. Income, taxes and technology availability are not modelled.
+
+Implemented in T6.9 with provisional rules (ADR 0023): a normal world has nineteen countries with their real number of cinema screens, 198,168 of about 220,000 in the world. No single film gets all of them: at most half of a chain's standard screens. People ask for what the cinemas of their country can pay, and countries differ in how much they like films from abroad.
+
 Financing, loans, investor agreements and co-productions are proposed options. Co-production contracts distinguish funding contribution, ownership, IP rights, profit shares, creative authority, credits and decision rights. Never assume equal ownership just because two studios contribute equally.
 
 ## 6. Talent and careers
 
 Actors, directors, writers and technicians have independent careers and availability. Suggested attributes include acting or craft skill, genre suitability, market-specific popularity, professionalism, ambition, remuneration, creative preferences, reliability, relationships and hidden potential. Talent can accept or reject projects based on story, role, fee, schedule and personal preferences.
 
-Auditions, screen tests and chemistry reports help evaluate candidates without revealing exact hidden outcomes. Contracts may include fees, instalments, profit participation, billing, dates, creative approval and multi-film options. Scheduling conflicts must be respected. Newcomers can become stars; veterans can decline, recover, retire or change professions (proposed). Filmographies and awards update from actual simulated events.
+Auditions, screen tests and chemistry reports help evaluate candidates without revealing exact hidden outcomes. Contracts may include fees, instalments, profit participation, billing, dates, creative approval and multi-film options. Scheduling conflicts must be respected. Newcomers can become stars; veterans can decline, retire or change professions. Implemented in T6.7 with provisional rules (ADR 0021): people learn and fade, stars announce a year ahead that they will stop, and what is signed is always finished. A return from retirement is not built. Filmographies and awards update from actual simulated events.
 
 ## 7. Movie development and greenlight
 
@@ -113,6 +119,8 @@ Support regional, domestic, international, staggered, limited, festival and dire
 CineBook (working fictional name) is an in-game ticket booking service inspired by real booking platforms. Show interested counts, booking opening time, tickets in the last hour and last 24 hours, cumulative bookings, advance gross, occupancy, sold-out shows, rankings, cancellations, city/country/language/format filters and theatre seat-map previews. Data applies to the player's films and other studios' films. The release centre can advance time through hourly updates and display milestones, reviews and requests for additional shows.
 
 Bookings cannot exceed available seats. A ticket booked in advance is recognized in the appropriate screening's theatrical collection, not counted again as an additional revenue source. Refunds and cancellations adjust records. Seat maps may be generated from aggregate booking counts for performance.
+
+Implemented in T6.8 with provisional rules (ADR 0022): CineBook is a page of its own with rankings of every film on sale, shows and seats of a day, extra shows that each cinema chain grants or refuses, the films of one week side by side, and records of advance sales. The game has no cities, so CineBook lists cinema chains instead of a city filter. Staggered releases, and moving the date of one country, are not built yet.
 
 ## 13. Box office and word of mouth
 
@@ -174,7 +182,7 @@ A project-specific benchmark must verify Windows and Android native builds, data
 
 ## 23. First playable milestone
 
-Build a smaller fictional world (proposed: 5 markets, 25 studios, 200 actors, 50 directors, 75 writers, 15 distributors, 20 exhibitors, 5 OTT companies and 500 historical movies). World size is a test configuration, not a final cap. Complete one end-to-end movie cycle with basic autonomous studios, proposals, contracts, production, marketing, release, bookings, word of mouth, settlement and save/load. Use a simple share-based prototype only after defining or explicitly labeling provisional settlement rules. Add advanced formats, OTT depth, franchises, ceremonies and other interactions incrementally.
+Build a smaller world (proposed: 5 markets, 25 studios, 200 actors, 50 directors, 75 writers, 15 distributors, 20 exhibitors, 5 OTT companies and 500 historical movies). World size is a test configuration, not a final cap. (Since T6.9 this is the "Small" world; a normal one has nineteen countries, ADR 0023.) Complete one end-to-end movie cycle with basic autonomous studios, proposals, contracts, production, marketing, release, bookings, word of mouth, settlement and save/load. Use a simple share-based prototype only after defining or explicitly labeling provisional settlement rules. Add advanced formats, OTT depth, franchises, ceremonies and other interactions incrementally.
 
 Acceptance: the player can create a career, complete a movie, see other studios act independently, observe different outcomes from different choices/seeds, reconcile all financial records, and save/reload without state corruption. Desktop and landscape Android builds must be tested.
 
@@ -190,6 +198,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Cinematic universes, showcases, interactive news/social, awards, clashes | Confirmed feature direction |
 | Unpredictable sleeper hits, large global collection potential | Confirmed |
 | Hourly booking tracker and OTT negotiations | Confirmed feature direction |
+| CineBook: rankings, extra shows, clash comparison, advance-sale records | Implemented with provisional rules (T6.8, ADR 0022); numbers and the name await approval |
 | Share-based multi-distributor partnerships; no outright or state-wise rights sale | Confirmed |
 | Exact distribution/exhibition settlement and sleeper protection | Deferred / unresolved |
 | Streaming licences | Implemented with provisional rules (T6.2, ADR 0012); numbers await approval |
@@ -198,7 +207,10 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Re-releases, restored prints, director's cuts, dubs and marathons | Implemented with provisional rules (T6.5, ADR 0015); numbers await approval |
 | News, reviews, rumours, talk, showcases, records and milestones | Implemented with provisional rules (T6.6, ADR 0016); numbers await approval |
 | Premium screen formats | Implemented with provisional rules (T6.1, ADR 0011); numbers and negotiated premium slots await approval |
-| New talent, historical world depth, ageing, calendar controls | Proposed details |
+| New talent, ageing, retirement, studios that open and close, countries that change | Implemented with provisional rules (T6.7, ADR 0021); numbers await approval |
+| Nineteen countries with real cinema screens; a film never gets all screens | Confirmed by the owner (T6.9, ADR 0023); pay, taste and taxes of each country are provisional |
+| Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
+| Historical world depth, calendar controls | Proposed details |
 | Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |
 | Offline-first, initial platform order, world sizes, difficulty | Proposed |
 | Series, owned OTT/cinemas, cloud sync, database editor | Optional / future |

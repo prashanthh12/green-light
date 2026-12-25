@@ -42,6 +42,8 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kMarathonWeeks = 2;
     inline constexpr std::int64_t kReturnDecayBp = 3'500;      // curiosity lost every week, whatever people say about the film
     inline constexpr std::int64_t kReturnWomWeight = 200'000;  // the opinion of a known film hardly moves
+    /** Other films are expected to be as popular as in these days, but never to leave less than a tenth of the audience. */
+    inline constexpr std::int64_t kLatelyDays = 182, kMostShareLately = 9'000;
     /** Distributors advertise a return half as much as a premiere. */
     inline constexpr std::int64_t return_push_awareness(std::int64_t reputation) noexcept { return release_push_awareness(reputation) / 2; }
     /** Distributors expect little of a return: a fifth of what they ask of a new film. */

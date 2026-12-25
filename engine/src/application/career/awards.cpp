@@ -174,8 +174,8 @@ namespace greenlight::application::career
             return true;
         }
 
-        /** Schedules whichever of an open edition's events are missing (reminder only while still ahead). */
-        bool ensure_open_events(SqliteConnection& conn, const Scheduler& schedule, const EventInfo& ev, std::int64_t now, std::string* e)
+        /** Schedules whichever of an open edition's events are missing (reminder only while still ahead). A `fresh` edition has none yet. */
+        bool ensure_open_events(SqliteConnection& conn, const Scheduler& schedule, const EventInfo& ev, std::int64_t now, bool fresh, std::string* e)
         {
             struct Step
             {
@@ -192,7 +192,7 @@ namespace greenlight::application::career
             {
                 if (s.only_if_ahead && s.due <= now) continue;
                 bool exists = false;
-                if (!has_event(conn, s.kind, ev.id, exists, e)) return false;
+                if (!fresh && !has_event(conn, s.kind, ev.id, exists, e)) return false;
                 if (!exists && !schedule(s.kind, std::max(now, s.due), ev.id, e)) return false;
             }
             return true;
@@ -205,6 +205,7 @@ namespace greenlight::application::career
             BodyInfo b;
             if (!load_body(conn, body_id, b, e)) return false;
             const AwardSchedule s = schedule_for(b, year);
+            bool fresh = false;
             {
                 Sql ins(conn,
                     "INSERT OR IGNORE INTO award_event(body_id,edition,eligible_from,eligible_until,reminder_at,entries_close_at,nominations_at,"
@@ -212,6 +213,7 @@ namespace greenlight::application::career
                 ins.i(body_id).i(year).i(s.eligible_from).i(s.eligible_until).i(s.reminder_at).i(s.entries_close_at).i(s.nominations_at)
                     .opt(s.opens_at > 0 ? std::optional<std::int64_t>(s.opens_at) : std::nullopt).i(s.ceremony_at).i(kRuleAwards);
                 if (!ins.exec(e)) return false;
+                fresh = sqlite3_changes(conn.handle()) > 0;
             }
             std::int64_t event_id = 0;
             {
@@ -222,7 +224,7 @@ namespace greenlight::application::career
             }
             EventInfo ev;
             if (!load_event(conn, event_id, ev, e)) return false;
-            return ensure_open_events(conn, schedule, ev, now, e);
+            return ensure_open_events(conn, schedule, ev, now, fresh, e);
         }
 
         std::int64_t latest_popularity(SqliteConnection& conn, std::int64_t person, std::int64_t market, std::string* e, bool& ok)
@@ -1339,7 +1341,7 @@ namespace greenlight::application::career
             if (open_id > 0)
             {
                 EventInfo ev;
-                if (!load_event(conn, open_id, ev, &e) || !ensure_open_events(conn, schedule, ev, now, &e)) return abort(e);
+                if (!load_event(conn, open_id, ev, &e) || !ensure_open_events(conn, schedule, ev, now, false, &e)) return abort(e);
             }
             else
             {

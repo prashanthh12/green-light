@@ -11,6 +11,9 @@
  * editions of old films, and the monthly event. Games before T6.6 had no
  * press either: what reviews, talk, rumours and showcases did to the audience
  * stays behind, with the news events, their letters and the bills for showcases and editions.
+ * And before T6.9 cinemas were sized by visits: the rule about real screens stays behind.
+ * And before T6.7 nobody learned, retired or closed: the yearly and monthly
+ * events of the industry stay behind, with what they changed in people and names.
  */
 namespace older_saves
 {
@@ -51,11 +54,13 @@ namespace older_saves
             {"commitment", "source_key NOT LIKE 'rerelease:%'"},
             {"audience_snapshot", "source NOT IN('re_release','showcase','reviews','talk','rumour')"},
             {"movie_version", "method NOT IN('restoration','recut','dub')"},
-            {"scheduled_event", "kind NOT LIKE 'legacy.%' AND kind NOT LIKE 'media.%'"},
-            {"rule_version", "id NOT IN(24,25)"},
+            {"scheduled_event", "kind NOT LIKE 'legacy.%' AND kind NOT LIKE 'media.%' AND kind NOT IN('industry.year','industry.generations','industry.screens')"},
+            {"rule_version", "id NOT IN(24,25,28,29,30)"},
+            {"person_attribute", "rule_version_id<>28"},
+            {"reputation_history", "rule_version_id<>28"},
             {"journal_entry", "source_key NOT LIKE 'showcase:%' AND source_key NOT LIKE 'edition:%'"},
             {"journal_line", "entry_id NOT IN(SELECT id FROM src.journal_entry WHERE source_key LIKE 'showcase:%' OR source_key LIKE 'edition:%')"},
-            {"inbox_item", "(source_event_id IS NULL OR source_event_id NOT IN(SELECT id FROM src.scheduled_event WHERE kind LIKE 'legacy.%' OR kind LIKE 'media.%'))"},
+            {"inbox_item", "(source_event_id IS NULL OR source_event_id NOT IN(SELECT id FROM src.scheduled_event WHERE kind LIKE 'legacy.%' OR kind LIKE 'media.%' OR kind='industry.year'))"},
         };
         const auto it = kLeftOut.find(table);
         if (it == kLeftOut.end()) return own.empty() ? std::string() : " WHERE " + own;
@@ -67,11 +72,13 @@ namespace older_saves
     {
         static const std::map<std::string, std::string> kLeftOut = {
             {"audience_snapshot", "source NOT IN('showcase','reviews','talk','rumour')"},
-            {"scheduled_event", "kind NOT LIKE 'media.%'"},
-            {"rule_version", "id<>25"},
+            {"scheduled_event", "kind NOT LIKE 'media.%' AND kind NOT IN('industry.year','industry.generations','industry.screens')"},
+            {"rule_version", "id NOT IN(25,28,29,30)"},
+            {"person_attribute", "rule_version_id<>28"},
+            {"reputation_history", "rule_version_id<>28"},
             {"journal_entry", "source_key NOT LIKE 'showcase:%'"},
             {"journal_line", "entry_id NOT IN(SELECT id FROM src.journal_entry WHERE source_key LIKE 'showcase:%')"},
-            {"inbox_item", "(source_event_id IS NULL OR source_event_id NOT IN(SELECT id FROM src.scheduled_event WHERE kind LIKE 'media.%'))"},
+            {"inbox_item", "(source_event_id IS NULL OR source_event_id NOT IN(SELECT id FROM src.scheduled_event WHERE kind LIKE 'media.%' OR kind='industry.year'))"},
         };
         const auto it = kLeftOut.find(table);
         return it == kLeftOut.end() ? std::string() : " WHERE " + it->second;

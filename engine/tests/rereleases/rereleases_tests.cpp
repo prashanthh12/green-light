@@ -746,7 +746,7 @@ namespace
 
     bool rr001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
+        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
         const fs::path root = fresh_dir("rr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -855,7 +855,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
+        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
         CHECK(text_scalar(c, digest) == before && run_digest(c, s->run) == first && !first.empty(), "every run, version, snapshot and entry is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM release_run WHERE kind<>'original' OR marathon_id IS NOT NULL;") == 0 && scalar(c, "SELECT count(*) FROM release_market WHERE interest_bp<>10000;") == 0, "all of them first runs");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='legacy.monthly' AND state='pending';") == 1, "old films are looked at from now on");
@@ -882,8 +882,8 @@ namespace
         SqliteConnection& c = svc.writer();
         const std::int64_t now = state_of(svc).current_minute;
         // A film whose 20th anniversary comes in the second half of the year.
-        const std::int64_t movie = adopt(c, home_code(c) + " AND h.released_at BETWEEN " + n(cal::add_months(now + 200 * kDay, -240)) + " AND " + n(cal::add_months(now + 300 * kDay, -240)));
-        CHECK(movie > 0, "a film with an anniversary");
+        const std::int64_t movie = adopt(c, home_code(c) + " AND h.released_at BETWEEN " + n(cal::add_months(now, -280)) + " AND " + n(cal::add_months(now, -200)));
+        CHECK(movie > 0 && c.execute(("UPDATE historical_release SET released_at=" + n(cal::start_of_day(cal::add_months(now + 250 * kDay, -240))) + " WHERE movie_id=" + n(movie) + ";").c_str()), "a film with an anniversary: " + c.last_error());
         const std::int64_t opened = scalar(c, "SELECT released_at FROM historical_release WHERE movie_id=" + n(movie) + ";"), home = home_market(svc);
         const std::int64_t party = cal::add_months(opened, 240);
         std::int64_t day = cal::start_of_day(party);

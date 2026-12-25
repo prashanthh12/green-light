@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 
 namespace greenlight::persistence::sqlite
@@ -41,6 +42,38 @@ namespace greenlight::application::career
     using MoneyByMarket = std::map<std::int64_t, MarketMoney>;
 
     bool load_market_money(persistence::sqlite::SqliteConnection& conn, MoneyByMarket& out, std::string* error_message);
+
+    namespace rights_detail
+    {
+        struct MarketFacts; // film_facts.h
+    }
+
+    /**
+     * Prices and rates change in the monthly review and at no other time, but
+     * one event may ask for them hundreds of times. While one of these is
+     * alive, they are read from the save once and then remembered. The calendar
+     * holds one for every event; anybody else always gets them from the save.
+     */
+    class PriceMemory
+    {
+    public:
+        explicit PriceMemory(const persistence::sqlite::SqliteConnection& conn) noexcept;
+        ~PriceMemory() noexcept;
+        PriceMemory(const PriceMemory&) = delete;
+        PriceMemory& operator=(const PriceMemory&) = delete;
+
+        /** The one held for this connection on this thread, or nullptr. */
+        static PriceMemory* of(const persistence::sqlite::SqliteConnection& conn) noexcept;
+        /** Has to be called after new prices or rates were written. */
+        static void forget(const persistence::sqlite::SqliteConnection& conn) noexcept;
+
+        std::shared_ptr<const MoneyByMarket> money;
+        std::shared_ptr<const std::map<std::int64_t, rights_detail::MarketFacts>> facts;
+
+    private:
+        const persistence::sqlite::SqliteConnection* conn_;
+        PriceMemory* before_;
+    };
 
     /** A rate as an exact fraction of minor units: amount * numerator / denominator, rounded down. */
     struct ExchangeQuote

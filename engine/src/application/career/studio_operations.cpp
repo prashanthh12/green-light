@@ -1,9 +1,11 @@
 #include "studio_operations.h"
 
 #include "awards.h"
+#include "cinebook.h"
 #include "exchange_rates.h"
 
 #include "franchises.h"
+#include "long_term.h"
 #include "media.h"
 #include "rereleases.h"
 #include "premium_formats.h"
@@ -569,6 +571,33 @@ namespace greenlight::application::career
         return q.one(out, e);
     }
 
+    std::uint32_t name_style_of_market(SqliteConnection& conn, std::int64_t market_id)
+    {
+        Sql q(conn, "SELECT code FROM market WHERE id=?;");
+        q.i(market_id);
+        return name_style_of(q.next() ? q.col_t(0) : std::string(), market_id);
+    }
+
+    bool real_countries(SqliteConnection& conn, bool& out, std::string* e)
+    {
+        std::int64_t found = 0;
+        Sql q(conn, "SELECT count(*) FROM rule_version WHERE id=?;");
+        q.i(kRuleCountries);
+        if (!q.one(found, e)) return false;
+        out = found != 0;
+        return true;
+    }
+
+    bool pay_level(SqliteConnection& conn, std::int64_t market_id, std::int64_t& out_bp, std::string* e)
+    {
+        out_bp = 10'000;
+        Sql q(conn, "SELECT population/1000*admissions_per_capita_milli/10000*demand_index FROM market_snapshot WHERE market_id=? AND EXISTS(SELECT 1 FROM rule_version WHERE id=?) "
+                    "ORDER BY at_minute DESC LIMIT 1;");
+        q.i(market_id).i(kRuleCountries);
+        if (q.next()) out_bp = pay_level_bp(q.col_i(0));
+        return q.ok() ? true : q.fail_into(e);
+    }
+
     bool cost_worth(SqliteConnection& conn, std::int64_t company_id, std::int64_t tickets, std::int64_t& out_minor, std::string* e)
     {
         std::int64_t scale = kOldMoneyScale;
@@ -591,8 +620,9 @@ namespace greenlight::application::career
     {
         // Public: released credits and their audience scores, shrunk toward an unknown-newcomer prior.
         Sql q(conn,
-            "SELECT count(*),COALESCE(sum(h.audience_score),0) FROM movie_credit mc "
-            "JOIN public_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=?;");
+            "SELECT count(*),COALESCE(sum(score),0) FROM (" // the two halves of public_release, so that only this person's films are read
+            "SELECT h.audience_score AS score FROM movie_credit mc JOIN historical_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=?1 UNION ALL "
+            "SELECT f.audience_score FROM movie_credit mc JOIN film_result f ON f.movie_id=mc.movie_id WHERE mc.person_id=?1);");
         q.i(person_id);
         if (!q.next()) return q.ok() ? fail(e, "Track record query returned no row.") : q.fail_into(e);
         out = track_from(q.col_i(0), q.col_i(1));
@@ -615,20 +645,21 @@ namespace greenlight::application::career
         std::int64_t scale = kOldMoneyScale;
         if (!money_scale(conn, scale, e)) return false;
         const std::int64_t tickets = asking_tickets(role_kind, pop, record, scale);
-        std::int64_t home = 0, at_home = 0;
+        std::int64_t home = 0, at_home = 0, level = 10'000;
         {
             Sql q(conn, "SELECT home_market_id FROM person WHERE id=?;");
             q.i(person_id);
             if (!q.one(home, e)) return false;
         }
-        if (!tickets_worth(conn, company_id, tickets, out_fee_minor, e)) return false;
+        if (!pay_level(conn, c.home_market_id, level, e) || !tickets_worth(conn, company_id, tickets * level / 10'000, out_fee_minor, e)) return false;
         if (home == c.home_market_id) return true;
         // Nobody works abroad for less than the studio pays its own people, or for less than they could earn at home (ADR 0018).
         std::int64_t there = tickets;
         if (realistic(scale))
         {
             if (!person_popularity(conn, person_id, home, pop)) return fail(e, conn.last_error());
-            there = std::max(tickets, asking_tickets(role_kind, pop, record, scale));
+            if (!pay_level(conn, home, level, e)) return false;
+            there = std::max(tickets, asking_tickets(role_kind, pop, record, scale)) * level / 10'000;
         }
         if (!tickets_worth_in(conn, company_id, home, there, at_home, e)) return false;
         out_fee_minor = std::max(out_fee_minor, at_home);
@@ -786,6 +817,8 @@ namespace greenlight::application::career
             if (!q.ok()) return from_error(q.error());
         }
         if (name.empty()) return OpResult::error("invalid_command", "This person is not an active " + role_profession(role_kind) + ".");
+        if (!takes_no_new_work(conn, person_id, ctx.now(), flag, &e)) return from_error(e);
+        if (flag) return OpResult::error("invalid_command", name + " is retiring and takes no new work.");
         if (!person_on_project(conn, person_id, project_id, flag, &e)) return from_error(e);
         if (flag) return OpResult::error("invalid_command", name + " is already attached to this project.");
         if (fee_minor < kMinFeeMinor || fee_minor > 10'000'000'000'000LL)
@@ -1127,13 +1160,16 @@ namespace greenlight::application::career
             if (!q.ok()) return from_error(q.error());
         }
         if (name.empty()) return OpResult::error("invalid_command", "This person is not an active actor.");
+        std::string e;
+        bool stopping = false;
+        if (!takes_no_new_work(conn, person_id, ctx.now(), stopping, &e)) return from_error(e);
+        if (stopping) return OpResult::error("invalid_command", name + " is retiring and takes no new work.");
         {
             Sql q(conn, "SELECT 1 FROM audition WHERE project_role_id=? AND person_id=?;");
             q.i(role_id).i(person_id);
             if (q.next()) return OpResult::error("invalid_command", name + " already auditioned for this role.");
             if (!q.ok()) return from_error(q.error());
         }
-        std::string e;
         std::int64_t cost = 0;
         if (!cost_worth(conn, actor, kAuditionTickets, cost, &e)) return from_error(e);
         std::int64_t entry = 0;
@@ -2125,7 +2161,7 @@ namespace greenlight::application::career
             {StudioAction::PlanMarathon, "plan_marathon"}, {StudioAction::AcceptRerelease, "accept_rerelease"},
             {StudioAction::DeclineRerelease, "decline_rerelease"},
             {StudioAction::PlanShowcase, "plan_showcase"}, {StudioAction::CancelShowcase, "cancel_showcase"},
-            {StudioAction::DenyRumour, "deny_rumour"},
+            {StudioAction::DenyRumour, "deny_rumour"}, {StudioAction::AskExtraShows, "ask_extra_shows"},
         };
     }
 
@@ -2298,6 +2334,7 @@ namespace greenlight::application::career
         case StudioAction::PlanShowcase: r = op_plan_showcase(ctx, actor, a.title, a.scale, a.release_at, a.items); break;
         case StudioAction::CancelShowcase: r = op_cancel_showcase(ctx, actor, a.showcase_id); break;
         case StudioAction::DenyRumour: r = op_deny_rumour(ctx, actor, a.rumour_id); break;
+        case StudioAction::AskExtraShows: r = op_ask_extra_shows(ctx, actor, a.project_id, a.market_id); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());
@@ -2315,6 +2352,23 @@ namespace greenlight::application::career
         calendar.register_handler(kEventScriptDraft, &handle_script_draft);
         calendar.register_handler(kEventStageEnd, &handle_stage_end);
         calendar.register_handler(kEventCampaignWeek, &handle_campaign_week);
+    }
+
+    bool create_studio_profile(SqliteConnection& conn, std::uint32_t career_seed, std::int64_t company_id, std::string* error_message)
+    {
+        const auto& genres = genre_catalogue();
+        core::random::RandomEngine rng(core::hash::derive_seed32(career_seed, "studio_profile", static_cast<std::uint64_t>(company_id)));
+        const std::int64_t risk = uniform_i64(rng, 2000, 8000);
+        const std::int64_t focus = uniform_i64(rng, 3000, 9000);
+        const std::uint32_t g1 = uniform_index(rng, genres.size());
+        const std::uint32_t step = 1U + uniform_index(rng, genres.size() - 1U);
+        const std::uint32_t g2 = static_cast<std::uint32_t>((g1 + step) % genres.size());
+        const std::int64_t slate = uniform_i64(rng, 1, 4);
+        Sql ins(conn,
+            "INSERT INTO studio_profile(company_id,risk_appetite,quality_focus,genre_primary,genre_secondary,slate_target,rule_version_id) "
+            "VALUES(?,?,?,?,?,?,?);");
+        ins.i(company_id).i(risk).i(focus).t(genres[g1].code).t(genres[g2].code).i(slate).i(kRuleStudioAi);
+        return ins.exec(error_message);
     }
 
     bool ensure_studio_operations(SqliteConnection& conn, std::string* error_message)
@@ -2377,21 +2431,9 @@ namespace greenlight::application::career
             while (q.next()) studios.push_back(q.col_i(0));
             if (!q.ok()) return abort(q.error());
         }
-        const auto& genres = genre_catalogue();
         for (std::int64_t id : studios)
         {
-            core::random::RandomEngine rng(core::hash::derive_seed32(state.seed, "studio_profile", static_cast<std::uint64_t>(id)));
-            const std::int64_t risk = uniform_i64(rng, 2000, 8000);
-            const std::int64_t focus = uniform_i64(rng, 3000, 9000);
-            const std::uint32_t g1 = uniform_index(rng, genres.size());
-            const std::uint32_t step = 1U + uniform_index(rng, genres.size() - 1U);
-            const std::uint32_t g2 = static_cast<std::uint32_t>((g1 + step) % genres.size());
-            const std::int64_t slate = uniform_i64(rng, 1, 4);
-            Sql ins(conn,
-                "INSERT INTO studio_profile(company_id,risk_appetite,quality_focus,genre_primary,genre_secondary,slate_target,rule_version_id) "
-                "VALUES(?,?,?,?,?,?,?);");
-            ins.i(id).i(risk).i(focus).t(genres[g1].code).t(genres[g2].code).i(slate).i(kRuleStudioAi);
-            if (!ins.exec(&e)) return abort(e);
+            if (!create_studio_profile(conn, state.seed, id, &e)) return abort(e);
         }
 
         std::int64_t pending = 0;

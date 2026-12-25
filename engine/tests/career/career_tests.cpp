@@ -1,4 +1,4 @@
-// T2 career, living world, calendar and persistence tests (CR-001 .. CR-029).
+// T2 career, living world, calendar and persistence tests (CR-001 .. CR-031).
 //
 // Standalone harness in the project's test style: every case prints
 // [PASS] or [FAIL] with its id, and the exit code is the number of failures.
@@ -13,6 +13,7 @@
 #include "../../src/core/calendar/civil_calendar.h"
 #include "../../src/core/hash/fnv1a.h"
 #include "../../src/core/platform/utf8_path.h"
+#include "../../src/persistence/career/career_ledger.h"
 #include "../../src/persistence/career/career_queries.h"
 #include "../../src/persistence/career/career_repository.h"
 #include "../../src/persistence/career/career_schema.h"
@@ -50,8 +51,8 @@ namespace
 
     // Golden world-state fingerprints for MVP / IND / seed 2026 / start 2026.
     // Android ARM64 must print the same values (T2 exit gate).
-    constexpr std::uint64_t kGoldenMvpCreated = 0x908160590fdb8139ULL; // wider ratings (ADR 0020)
-    constexpr std::uint64_t kGoldenMvpOneYear = 0x3a16fa2c322178d0ULL;
+    constexpr std::uint64_t kGoldenMvpCreated = 0x6ac72bcdbc2a1487ULL; // nineteen countries (ADR 0023)
+    constexpr std::uint64_t kGoldenMvpOneYear = 0xf284661236b88b92ULL;
 
     constexpr std::int64_t kDay = cal::kCalMinutesPerDay;
 
@@ -214,7 +215,7 @@ namespace
     bool cr001_migrations_apply(std::string& why)
     {
         const auto& migrations = pc::career_migrations();
-        CHECK(migrations.size() == 15U, "fifteen reviewed migrations embedded");
+        CHECK(migrations.size() == 17U, "seventeen reviewed migrations embedded");
         for (std::size_t i = 0; i < migrations.size(); ++i)
         {
             CHECK(migrations[i].version == static_cast<int>(i) + 1, "contiguous versions");
@@ -226,11 +227,11 @@ namespace
         pc::MigrationReport report;
         std::string e;
         CHECK(pc::migrate_career_database(c, migrations, std::string(), &report, &e), "migrate: " + e);
-        CHECK(report.from_version == 0 && report.to_version == 15, "report versions");
-        CHECK((report.applied == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}), "all applied");
+        CHECK(report.from_version == 0 && report.to_version == 17, "report versions");
+        CHECK((report.applied == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}), "all applied");
         int v = 0;
         CHECK(pc::read_user_version(c, v, &e) && v == pc::latest_career_schema_version(), "user_version is latest");
-        CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 15, "history rows");
+        CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 17, "history rows");
         for (const auto& m : migrations)
         {
             const std::string got = text_scalar(c, "SELECT checksum FROM migration_history WHERE version=" + std::to_string(m.version) + ";");
@@ -258,7 +259,7 @@ namespace
             pc::MigrationReport report;
             CHECK(pc::migrate_career_database(c, pc::career_migrations(), u8(dir / "b.sqlite3"), &report, &e), "reopen migrate: " + e);
             CHECK(report.applied.empty(), "nothing re-applied");
-            CHECK(report.from_version == 15 && report.to_version == 15, "version stable");
+            CHECK(report.from_version == 17 && report.to_version == 17, "version stable");
             CHECK(!fs::exists(dir / "b.sqlite3"), "no backup when nothing to apply");
             CHECK(c.execute("UPDATE migration_history SET checksum='0000000000000000' WHERE version=2;"), "tamper");
         }
@@ -279,13 +280,13 @@ namespace
         CHECK(c.open(":memory:"), "open");
         std::string e;
         CHECK(pc::migrate_career_database(c, pc::career_migrations(), std::string(), nullptr, &e), "migrate: " + e);
-        CHECK(c.execute("INSERT INTO migration_history(version,name,checksum,applied_at_utc) VALUES(16,'future','ffffffffffffffff','2099-01-01T00:00:00Z');"),
+        CHECK(c.execute("INSERT INTO migration_history(version,name,checksum,applied_at_utc) VALUES(18,'future','ffffffffffffffff','2099-01-01T00:00:00Z');"),
               "insert future history");
-        CHECK(c.execute("PRAGMA user_version=16;"), "bump version");
+        CHECK(c.execute("PRAGMA user_version=18;"), "bump version");
         CHECK(!pc::migrate_career_database(c, pc::career_migrations(), std::string(), nullptr, &e), "newer schema rejected");
         CHECK(e.find("newer") != std::string::npos, "error says newer: " + e);
         int v = 0;
-        CHECK(pc::read_user_version(c, v, &e) && v == 16, "file untouched");
+        CHECK(pc::read_user_version(c, v, &e) && v == 18, "file untouched");
 
         SqliteConnection d;
         CHECK(d.open(":memory:"), "open unversioned");
@@ -308,7 +309,7 @@ namespace
             CHECK(c.execute("INSERT INTO currency(code,name,symbol,minor_scale) VALUES('QZZ','Test Mark','T',2);"), "seed row");
         }
         pc::Migration broken;
-        broken.version = 16;
+        broken.version = 18;
         broken.name = "broken_test";
         broken.sql = "CREATE TABLE half_done(id INTEGER PRIMARY KEY);\nINSERT INTO no_such_table VALUES(1);\n";
         broken.checksum = core::hash::to_hex64(core::hash::fnv1a64(broken.sql));
@@ -319,9 +320,9 @@ namespace
             pc::MigrationReport report;
             CHECK(!pc::migrate_career_database(c, migrations, backup, &report, &e), "broken migration fails");
             int v = 0;
-            CHECK(pc::read_user_version(c, v, &e) && v == 15, "user_version rolled back to 15");
+            CHECK(pc::read_user_version(c, v, &e) && v == 17, "user_version rolled back to 17");
             CHECK(scalar(c, "SELECT count(*) FROM sqlite_master WHERE name='half_done';") == 0, "partial DDL rolled back");
-            CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 15, "history unchanged");
+            CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 17, "history unchanged");
             CHECK(scalar(c, "SELECT count(*) FROM currency WHERE code='QZZ';") == 1, "existing data intact");
             CHECK(text_scalar(c, "PRAGMA integrity_check;") == "ok", "database intact");
         }
@@ -420,7 +421,7 @@ namespace
         CHECK(rejects(s), "unapproved difficulty");
 
         const auto choices = ac::list_home_market_choices(2026);
-        CHECK(choices.size() == 5U, "five curated home markets");
+        CHECK(choices.size() == 19U, "nineteen curated home markets");
         for (const auto& c : choices)
         {
             CHECK(c.currency_code.size() == 3U && !c.continent.empty() && !c.currency_symbol.empty(), "continent and currency of " + c.code);
@@ -560,16 +561,18 @@ namespace
             "IND India|Asia|INR 2|hin", "USA United States|North America|USD 2|eng", "JPN Japan|Asia|JPY 0|jpn",
             "DEU Germany|Europe|EUR 2|deu", "BRA Brazil|South America|BRL 2|por", "NGA Nigeria|Africa|NGN 2|eng",
             "AUS Australia|Oceania|AUD 2|eng", "CHN China|Asia|CNY 2|zho", "KOR South Korea|Asia|KRW 0|kor",
-            "GBR United Kingdom|Europe|GBP 2|eng", "MEX Mexico|North America|MXN 2|spa", "EGY Egypt|Africa|EGP 2|ara"};
+            "GBR United Kingdom|Europe|GBP 2|eng", "MEX Mexico|North America|MXN 2|spa", "EGY Egypt|Africa|EGP 2|ara",
+            "FRA France|Europe|EUR 2|fra", "ITA Italy|Europe|EUR 2|ita", "ESP Spain|Europe|EUR 2|spa",
+            "RUS Russia|Europe|RUB 2|rus", "IDN Indonesia|Asia|IDR 0|ind", "TUR Turkey|Asia|TRY 2|tur", "CAN Canada|North America|CAD 2|eng"};
         const auto& templates = ac::curated_market_templates();
-        CHECK(templates.size() == expected.size(), "twelve countries");
+        CHECK(templates.size() == expected.size(), "nineteen countries");
         std::set<std::string> continents;
         for (std::size_t i = 0; i < templates.size(); ++i)
         {
             const auto& t = templates[i];
             const std::string row = std::string(t.code) + " " + t.name + "|" + t.continent + "|" + t.currency_code + " " + std::to_string(t.minor_scale) + "|" + t.language_code;
             CHECK(row == expected[i], "country " + row);
-            CHECK(ac::find_market_template(t.code) == &t && t.name_style < ac::kNameStyleCount && ac::name_style_of_market(static_cast<std::int64_t>(i) + 1) == t.name_style, "lookups for " + row);
+            CHECK(ac::find_market_template(t.code) == &t && t.name_style < ac::kNameStyleCount && ac::name_style_of(t.code, 1) == t.name_style && t.screens > 300, "lookups for " + row);
             continents.insert(t.continent);
         }
         CHECK(continents.size() == 6U, "every inhabited continent");
@@ -577,16 +580,27 @@ namespace
         CHECK(ac::in_sentence("United States") == "the United States" && ac::in_sentence("India") == "India", "articles");
 
         const auto choices = ac::list_home_market_choices(2026);
-        CHECK(choices.size() == ac::kHomeMarketCount && choices.front().code == "IND" && choices.front().continent == "Asia", "home countries");
+        CHECK(choices.size() == templates.size() && choices.front().code == "IND" && choices.front().continent == "Asia", "home countries");
 
-        // The largest world holds all twelve; languages that countries share appear once.
+        // The largest world holds all of them; languages and currencies that countries share appear once.
         dc::CareerSetup medium = tiny_setup();
         medium.world_size = dc::WorldSize::Medium;
         const ac::WorldBuildResult big = ac::build_career_world(medium);
         CHECK(big.error.empty() && big.world.markets.size() == templates.size(), "medium world: " + big.error);
-        CHECK(big.world.languages.size() == 9U && big.world.currencies.size() == 12U, "languages and currencies of the medium world");
-        medium.home_market_code = "NGA";
-        CHECK(!ac::build_career_world(medium).error.empty(), "a home country is one of the five that every world has");
+        CHECK(big.world.languages.size() == 14U && big.world.currencies.size() == 16U, "languages and currencies of the medium world");
+        // A player's home is always there: in a world with five countries it takes the last place.
+        for (const auto& t : templates)
+        {
+            dc::CareerSetup home = tiny_setup();
+            home.home_market_code = t.code;
+            const ac::WorldBuildResult r = ac::build_career_world(home);
+            std::string why;
+            CHECK(r.error.empty() && r.world.markets.size() == 5U && ac::validate_career_world(r.world, &why), std::string("at home in ") + t.name + ": " + r.error + why);
+            const auto& mine = r.world.markets[static_cast<std::size_t>(r.world.player_market_id - 1)];
+            CHECK(mine.code == t.code && mine.name_style == t.name_style && r.world.markets.front().code == "IND", "the home of the player");
+        }
+        medium.home_market_code = "PRT";
+        CHECK(!ac::build_career_world(medium).error.empty(), "a home country is one of the list");
 
         // Companies stay invented, whatever the word lists could spell.
         core::random::RandomEngine rng(77U);
@@ -634,6 +648,83 @@ namespace
         return true;
     }
 
+    bool cr031_connection(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("cr031"));
+        std::string uuid, e;
+        CHECK(svc.create_career(tiny_setup(), uuid, &e), "create: " + e);
+        SqliteConnection& c = svc.writer();
+        int stable = 0;
+        CHECK(sqlite3_db_config(c.handle(), SQLITE_DBCONFIG_ENABLE_QPSG, -1, &stable) == SQLITE_OK && stable == 1, "plans do not depend on the values bound to them");
+        CHECK(text_scalar(c, "PRAGMA journal_mode;") == "wal" && scalar(c, "PRAGMA synchronous;") == 2 && scalar(c, "PRAGMA foreign_keys;") == 1, "every commit reaches the disk");
+        CHECK(scalar(c, "PRAGMA cache_size;") == -48'000 && scalar(c, "PRAGMA wal_autocheckpoint;") == 8'000, "room for a living world");
+        const ac::CommandResult moved = svc.execute(advance_cmd("cr031-months", day_of(75)));
+        CHECK(moved.ok, "two months: " + moved.error);
+        std::int64_t kept = 0, again = 0;
+        for (sqlite3_stmt* s = sqlite3_next_stmt(c.handle(), nullptr); s != nullptr; s = sqlite3_next_stmt(c.handle(), s))
+        {
+            ++kept;
+            again += sqlite3_stmt_status(s, SQLITE_STMTSTATUS_REPREPARE, 0);
+        }
+        CHECK(kept > 100 && again == 0, n(kept) + " statements, prepared again " + n(again) + " times");
+
+        // The table itself refuses to book the same thing twice, and the player is told which.
+        pc::LedgerPosting posting;
+        posting.company_id = scalar(c, "SELECT player_company_id FROM career;");
+        posting.currency_code = text_scalar(c, "SELECT currency_code FROM market WHERE id=(SELECT home_market_id FROM company WHERE id=" + n(posting.company_id) + ");");
+        posting.source_key = "cr031:once";
+        posting.business_group = "test";
+        posting.memo = "Test";
+        posting.at_minute = scalar(c, "SELECT current_minute FROM career;");
+        posting.lines = {{pc::kAccountCash, 500, 0}, {pc::kAccountEquity, 0, 500}};
+        CHECK(pc::post_entry(c, posting, nullptr, &e), "once: " + e);
+        const std::string entries = "SELECT count(*) FROM journal_entry;", lines = "SELECT count(*) FROM journal_line;";
+        const std::int64_t entries_before = scalar(c, entries), lines_before = scalar(c, lines);
+        CHECK(!pc::post_entry(c, posting, nullptr, &e) && e == "Source key cr031:once was already posted.", "twice: " + e);
+        CHECK(scalar(c, entries) == entries_before && scalar(c, lines) == lines_before, "nothing of the second one stays");
+
+        // The cache remembers where a text stood, but finds a statement by what it says.
+        using persistence::sqlite::SqliteStatement;
+        const auto value_of = [](SqliteStatement& s) {
+            bool row = false, done = false;
+            return s.step(row, done) && row ? s.column_int64(0) : -1;
+        };
+        SqliteConnection first;
+        CHECK(first.open(u8(fresh_dir("cr031_cache") / "a.sqlite3")), "open");
+        std::string text = "SELECT 1001;";
+        SqliteStatement* one = first.acquire_cached(text.c_str());
+        CHECK(one != nullptr && value_of(*one) == 1001, "a statement");
+        CHECK(first.acquire_cached(text.c_str()) == nullptr, "one user at a time");
+        text[10] = '2'; // the same place, another text
+        SqliteStatement* two = first.acquire_cached(text.c_str());
+        CHECK(two != nullptr && two != one && value_of(*two) == 1002, "another text at the same address");
+        first.release_cached(one);
+        first.release_cached(two);
+        const std::string elsewhere = "SELECT 1001;";
+        SqliteStatement* same = first.acquire_cached(elsewhere.c_str());
+        CHECK(same == one && value_of(*same) == 1001 && first.cached_statement_count() == 2, "the same text at another address");
+        first.release_cached(same);
+        for (int i = 0; i < 3'000; ++i) // more texts than places to remember, all built in the same buffer
+        {
+            text = "SELECT " + std::to_string(5'000 + i % 1'500) + ";";
+            SqliteStatement* s = first.acquire_cached(text.c_str());
+            CHECK(s != nullptr && value_of(*s) == 5'000 + i % 1'500, "statement " + std::to_string(i));
+            first.release_cached(s);
+        }
+        CHECK(first.cached_statement_count() == 1'502, "each text once");
+        SqliteConnection second = std::move(first);
+        SqliteStatement* after = second.acquire_cached(elsewhere.c_str());
+        CHECK(after == one && value_of(*after) == 1001 && first.acquire_cached(elsewhere.c_str()) == nullptr, "a moved connection takes its statements along");
+        second.release_cached(after);
+        second.close();
+        CHECK(second.cached_statement_count() == 0 && second.acquire_cached(elsewhere.c_str()) == nullptr, "nothing is left after closing");
+        CHECK(second.open(u8(fresh_dir("cr031_again") / "b.sqlite3")), "open again");
+        after = second.acquire_cached(elsewhere.c_str());
+        CHECK(after != nullptr && value_of(*after) == 1001, "and it works again");
+        second.release_cached(after);
+        return true;
+    }
+
     bool cr030_exchange_rates(std::string& why)
     {
         // The published rates of 23 December 2026, and tickets priced with them.
@@ -653,6 +744,10 @@ namespace
               "euro and yen: " + ac::exchange_text(germany, usa) + ", " + ac::exchange_text(japan, usa) + ", " + ac::exchange_text(japan, india));
         CHECK(ac::exchange_text(by_code.at("GBR"), usa) == "1 GBP = 1.2762 USD" && ac::exchange_text(by_code.at("BRA"), usa) == "1 USD = 5.65 BRL" &&
                   ac::exchange_text(by_code.at("NGA"), usa) == "1 USD = 1398.09 NGN", "pound, real and naira");
+        CHECK(ac::exchange_text(by_code.at("RUS"), usa) == "1 USD = 82.76 RUB" && ac::exchange_text(by_code.at("IDN"), usa) == "1 USD = 18425.65 IDR" && ac::exchange_text(by_code.at("TUR"), usa) == "1 USD = 51.46 TRY" &&
+                  ac::exchange_text(by_code.at("CAN"), usa) == "1 USD = 1.4381 CAD", "rouble, rupiah, lira and Canadian dollar");
+        for (const char* code : {"FRA", "ITA", "ESP"}) CHECK(by_code.at(code).per_dollar_micro == germany.per_dollar_micro && ac::quote_between(by_code.at(code), germany)(12'345) == 12'345, std::string("the euro of ") + code);
+        CHECK(ac::tickets_counted_in(3'000, germany, by_code.at("FRA")) == 4'000, "a German ticket costs more than a French one");
         CHECK(ac::quote_between(usa, india)(100'00) == 928'497 && ac::quote_between(india, usa)(9'284'979) == 100'000, "$100 in rupees, and Rs 92,849.79 in dollars");
         CHECK(ac::quote_between(usa, japan)(100) == 161 && ac::quote_between(japan, usa)(1'000) == 618, "a currency without decimals");
         CHECK(india.ticket_value() == 1'938'615 && usa.ticket_value() == 12'500'000, "an Indian ticket costs $1.94, an American one $12.50");
@@ -667,6 +762,7 @@ namespace
         std::string uuid, e;
         CHECK(svc.create_career(tiny_setup(), uuid, &e), "create: " + e);
         const std::string rupee = "SELECT per_dollar_micro FROM exchange_rate WHERE currency_code='INR' ORDER BY at_minute DESC LIMIT 1;";
+        const std::int64_t home_of_rupee = scalar(svc.writer(), "SELECT id FROM market WHERE currency_code='INR';");
         CHECK(scalar(svc.writer(), "SELECT count(*) FROM exchange_rate;") == 5 && scalar(svc.writer(), rupee) == 92'849'785, "five rates at the start");
         ac::MoneyByMarket before, after;
         CHECK(ac::load_market_money(svc.writer(), before, &e), e);
@@ -683,11 +779,34 @@ namespace
         }
         CHECK(scalar(c, rupee) > 94'000'000 && scalar(c, rupee) < 96'000'000, "the rupee follows its inflation: " + n(scalar(c, rupee)));
         CHECK(!c.execute("UPDATE exchange_rate SET per_dollar_micro=1;") && !c.execute("DELETE FROM exchange_rate;"), "past rates stay");
+        {
+            // One event reads them once. Whoever changes them says so, and nothing is remembered after the event.
+            ac::MoneyByMarket first, again;
+            SqliteConnection other;
+            CHECK(c.execute("SAVEPOINT prices;"), c.last_error());
+            {
+                const ac::PriceMemory memory(c);
+                CHECK(ac::PriceMemory::of(c) == &memory && ac::PriceMemory::of(other) == nullptr && ac::load_market_money(c, first, &e), "a memory for this connection: " + e);
+                CHECK(c.execute(("INSERT INTO exchange_rate(currency_code,at_minute,per_dollar_micro) VALUES('INR'," + n(day_of(3'000)) + ",99000000);").c_str()), c.last_error());
+                CHECK(ac::load_market_money(c, again, &e) && again.at(home_of_rupee).per_dollar_micro == first.at(home_of_rupee).per_dollar_micro, "read once: " + e);
+                ac::PriceMemory::forget(c);
+                CHECK(ac::load_market_money(c, again, &e) && again.at(home_of_rupee).per_dollar_micro == 99'000'000, "read again after a change: " + e);
+            }
+            CHECK(ac::PriceMemory::of(c) == nullptr && c.execute("ROLLBACK TO prices;") && c.execute("RELEASE prices;"), "the event is over");
+            CHECK(ac::load_market_money(c, again, &e) && again.at(home_of_rupee).per_dollar_micro == first.at(home_of_rupee).per_dollar_micro, "and was taken back: " + e);
+        }
 
         // People from abroad ask for what they could earn at home, if that is more (the studio is Indian).
         const std::int64_t player = scalar(c, "SELECT player_company_id FROM career;"), home = scalar(c, "SELECT home_market_id FROM company WHERE id=" + n(player) + ";");
         const std::int64_t american = scalar(c, "SELECT id FROM company WHERE home_market_id=2 AND is_player=0 ORDER BY id LIMIT 1;");
         CHECK(home == 1 && american > 0, "an Indian and an American company");
+        // Small film industries pay less, at home and for people from there (ADR 0023).
+        std::map<std::int64_t, std::int64_t> level;
+        for (const auto& [id, now] : after)
+        {
+            level[id] = ac::pay_level_bp(scalar(c, "SELECT population/1000*admissions_per_capita_milli/10000*demand_index FROM market_snapshot WHERE market_id=" + n(id) + " ORDER BY at_minute DESC LIMIT 1;"));
+        }
+        CHECK(level.at(1) == 10'000 && level.at(2) == 10'000 && level.at(3) < 7'000, "full pay in India and the United States, less in Japan: " + n(level.at(3)));
         std::int64_t seen = 0;
         const std::string directors = " FROM person_profession f JOIN person p ON p.id=f.person_id WHERE f.profession='director' AND p.status='active'";
         for (std::int64_t i = 0; i < scalar(c, "SELECT count(*)" + directors + ";"); ++i)
@@ -700,7 +819,9 @@ namespace
                 ac::studio_detail::person_popularity(c, person, market, pop);
                 ac::studio_detail::person_popularity(c, person, lives, fame); // what they are worth at home counts too (ADR 0019)
                 const std::int64_t tickets = ac::studio_detail::asking_tickets("director", pop, 0, ac::kMoneyScale);
-                const std::int64_t expected = std::max(ac::tickets_paid_in(tickets, after.at(market), after.at(market)), ac::tickets_paid_in(std::max(tickets, ac::studio_detail::asking_tickets("director", fame, 0, ac::kMoneyScale)), after.at(lives), after.at(market)));
+                const std::int64_t at_home = std::max(tickets, ac::studio_detail::asking_tickets("director", fame, 0, ac::kMoneyScale));
+                const std::int64_t expected = lives == market ? ac::tickets_paid_in(tickets * level.at(market) / 10'000, after.at(market), after.at(market))
+                    : std::max(ac::tickets_paid_in(tickets * level.at(market) / 10'000, after.at(market), after.at(market)), ac::tickets_paid_in(at_home * level.at(lives) / 10'000, after.at(lives), after.at(market)));
                 return ac::talent_quote(c, person, company, "director", fee, &e) && fee == expected;
             };
             CHECK(ask(player, home) && ask(american, 2), "what a director asks at home and abroad");
@@ -1150,7 +1271,7 @@ namespace
         std::string e;
         CHECK(svc.export_career(u8(out), &e), "export: " + e);
         const pc::CareerFileCheck check = pc::validate_career_file(u8(out));
-        CHECK(check.ok && check.career_uuid == uuid && check.schema_version == 15, "export validates: " + check.error);
+        CHECK(check.ok && check.career_uuid == uuid && check.schema_version == 17, "export validates: " + check.error);
         CHECK(!fs::exists(plat::with_suffix(out, "-wal")), "export is a single self-contained file");
 
         {
@@ -1247,7 +1368,7 @@ namespace
             {"unrelated schema", foreign},
             {"missing file", work / "does_not_exist.sqlite3"},
             {"foreign key violation", variant("fk.sqlite3", "UPDATE person SET home_market_id=999 WHERE id=1;")},
-            {"newer schema version", variant("newer.sqlite3", "PRAGMA user_version=16;")},
+            {"newer schema version", variant("newer.sqlite3", "PRAGMA user_version=18;")},
             {"tampered schema", variant("schema.sqlite3", "CREATE TABLE smuggled(x INTEGER);")},
             {"tampered checksum", variant("checksum.sqlite3", "UPDATE migration_history SET checksum='0' WHERE version=1;")},
             {"unsafe identity", variant("uuid.sqlite3", "UPDATE career SET uuid='../../outside' WHERE id=1;")},
@@ -1419,10 +1540,10 @@ namespace
         pc::PageRequest events;
         events.kind = "events";
         const pc::QueryPage ev = svc.page(events);
-        CHECK(ev.ok && ev.total == 5 + scalar(c, "SELECT count(*) FROM scheduled_event WHERE state='pending' AND kind LIKE 'awards.%';") &&
+        CHECK(ev.ok && ev.total == 7 + scalar(c, "SELECT count(*) FROM scheduled_event WHERE state='pending' AND kind LIKE 'awards.%';") &&
                   scalar(c, "SELECT count(*) FROM scheduled_event WHERE state='pending' AND kind='awards.nominations';") ==
                       scalar(c, "SELECT count(*) FROM award_body;"),
-              "pending events at start: market review, year start, industry review, premium screen review, platform review and each award body's entry and nomination events");
+              "pending events at start: market review, year start, industry review, premium screen review, platform review, newcomers and retirements, cinema openings and each award body's entry and nomination events");
         CHECK(field(ev.rows[0], "due_minute_date") != nullptr, "display date added");
 
         pc::PageRequest bad;
@@ -1757,6 +1878,7 @@ namespace
         {"CR-028", "listing reports Unix modified times, newest first", cr028_listing_modified_time},
         {"CR-029", "real countries, continents and currencies; invented companies", cr029_real_places},
         {"CR-030", "real exchange rates, prices abroad and older careers without rates", cr030_exchange_rates},
+        {"CR-031", "a career's connection: durable, statements found by their text and prepared once", cr031_connection},
     };
 }
 

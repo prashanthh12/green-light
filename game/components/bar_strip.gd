@@ -59,12 +59,14 @@ func _draw() -> void:
 		if values[i] > peak:
 			peak = values[i]
 			peak_at = i
-	var axis := font.get_string_size(_group(peak), HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 10.0
+	# Half of the peak can be the wider number: 1,309,095 needs more room than 2,618,191.
+	var axis := maxf(font.get_string_size(_group(peak), HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x, font.get_string_size(_group(peak / 2), HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x) + 10.0
 	_plot = Rect2(14.0 + axis, 66.0, size.x - 28.0 - axis, size.y - 66.0 - 26.0)
 	if values.is_empty() or _plot.size.y <= 4.0:
 		draw_string(font, Vector2(14, size.y * 0.6), "No figures yet", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, CareerTheme.TEXT_MUTED)
 		return
-	for half in 2:
+	# A low chart has no room for two figures on its scale.
+	for half in (2 if _plot.size.y >= 36.0 else 1):
 		var gy := _plot.position.y + _plot.size.y * half * 0.5
 		draw_line(Vector2(_plot.position.x, gy), Vector2(_plot.end.x, gy), Color(CareerTheme.BG_ACCENT, 0.4), 1.0)
 		draw_string(font, Vector2(14, gy + 4), _group(peak if half == 0 else peak / 2), HORIZONTAL_ALIGNMENT_RIGHT, axis - 8.0, 11, CareerTheme.TEXT_MUTED)

@@ -39,8 +39,9 @@ namespace greenlight::domain::career
     enum class WorldSize : std::uint8_t
     {
         Tiny = 0,   // fast automated tests
-        Mvp = 1,    // GDD §23 first-playable fixture
-        Medium = 2  // scaling check
+        Mvp = 1,    // GDD §23 first-playable fixture: the small world with five countries
+        Medium = 2, // scaling check
+        Standard = 3 // what players get: every country (ADR 0023)
     };
 
     struct WorldCounts
@@ -55,15 +56,18 @@ namespace greenlight::domain::career
         std::uint32_t ott_platforms = 0U;
         std::uint32_t historical_movies = 0U;
         std::uint32_t history_years = 0U;
+        std::uint32_t sure_cinema_companies = 1U; // distributors and cinema chains that every country has at least
 
         static constexpr WorldCounts for_size(WorldSize size) noexcept
         {
             switch (size)
             {
             case WorldSize::Tiny:
-                return WorldCounts{5U, 6U, 30U, 10U, 12U, 3U, 4U, 2U, 40U, 10U};
+                return WorldCounts{5U, 6U, 30U, 10U, 12U, 5U, 5U, 2U, 40U, 10U}; // a distributor and a cinema chain in every country
             case WorldSize::Medium:
-                return WorldCounts{12U, 100U, 1000U, 200U, 300U, 60U, 80U, 15U, 5000U, 40U};
+                return WorldCounts{19U, 100U, 1000U, 200U, 300U, 60U, 80U, 15U, 5000U, 40U};
+            case WorldSize::Standard:
+                return WorldCounts{19U, 42U, 380U, 95U, 145U, 42U, 46U, 8U, 900U, 25U, 2U};
             case WorldSize::Mvp:
             default:
                 return WorldCounts{5U, 25U, 200U, 50U, 75U, 15U, 20U, 5U, 500U, 25U};
@@ -77,6 +81,7 @@ namespace greenlight::domain::career
         {
         case WorldSize::Tiny: return "tiny";
         case WorldSize::Medium: return "medium";
+        case WorldSize::Standard: return "standard";
         case WorldSize::Mvp:
         default: return "mvp";
         }

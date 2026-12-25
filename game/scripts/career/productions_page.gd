@@ -62,6 +62,7 @@ var _campaign_budget: SpinBox
 var _release_dialog: ConfirmationDialog
 var _release_date: OptionButton
 var _release_rows: VBoxContainer
+var _release_count: Label
 var _release_lines: Array = []  # [{market_id, check, distributors, quote}]
 var _release_project: int = 0
 var _release_formats: Label
@@ -741,7 +742,7 @@ func _build_dialogs() -> void:
 	_cast_table = PagedTable.new()
 	_cast_table.money_lookup = hq._money_lookup
 	cast_box.add_child(_cast_table)
-	_cast_table.configure(client, {"kind": "people", "role": "actor"}, [
+	_cast_table.configure(client, {"kind": "people", "role": "actor", "state": "working"}, [
 		{"key": "name", "title": "Name", "sort": "name", "width": 200},
 		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
 		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100, "bar": true},
@@ -858,6 +859,7 @@ func _build_dialogs() -> void:
 		int(rules.get("min_lead_days", 14)), int(rules.get("max_lead_days", 365)), int(rules.get("booking_window_days", 7)), int(rules.get("max_run_weeks", 16))], 12))
 	rbox.add_child(CareerTheme.heading("Markets and distributors", 16))
 	rbox.add_child(CareerTheme.muted("A distributor takes a film only if its forecast share of the market is worth the screens. Each market needs one.", 12))
+	_release_count = hq.market_shortcuts(rbox, choose_markets)
 	var rscroll := ScrollContainer.new()
 	rscroll.custom_minimum_size = Vector2(0, 200)
 	rscroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1106,6 +1108,7 @@ func _open_release(p: Dictionary) -> void:
 		dists.item_selected.connect(func(_i: int) -> void: _update_quote(entry))
 		check.toggled.connect(func(_on: bool) -> void:
 			_update_quote(entry)
+			_count_markets()
 			_update_fatigue())
 		# Start on the best-regarded distributor that would take the film.
 		for i in dists.item_count:
@@ -1114,8 +1117,30 @@ func _open_release(p: Dictionary) -> void:
 				dists.select(i)
 				break
 		_update_quote(entry)
+	_count_markets()
 	_update_fatigue()
 	_release_dialog.popup_centered()
+
+
+# Ticks every market where the distributor beside it takes the film, or the home market alone.
+func choose_markets(everywhere: bool) -> void:
+	var home := int(hq._home_market_id())
+	for entry in _release_lines:
+		var dists: OptionButton = entry["distributors"]
+		if dists.item_count == 0:
+			continue
+		var takes: bool = everywhere and bool(client.native.get_distribution_quote(_release_project, int(entry["market_id"]), int(dists.get_item_metadata(dists.selected))).get("accepts", false))
+		entry["check"].set_pressed_no_signal(takes or int(entry["market_id"]) == home)
+		_update_quote(entry)
+	_count_markets()
+	_update_fatigue()
+
+
+func _count_markets() -> void:
+	var chosen := 0
+	for entry in _release_lines:
+		chosen += 1 if entry["check"].button_pressed else 0
+	_release_count.text = "Opens in %d of %d markets." % [chosen, _release_lines.size()]
 
 
 # How much anticipation the franchise's recent films cost this one on the chosen date, market by market.
@@ -1170,12 +1195,20 @@ func _update_quote(entry: Dictionary) -> void:
 		quote.text = String(q.get("error", "No quote."))
 		quote.add_theme_color_override("font_color", CareerTheme.CORAL_ERR)
 	elif bool(q.get("accepts", false)):
-		quote.text = "Will distribute: forecast %.1f%% of the market (needs %.1f%%)." % [
-			CareerTheme.rounded(float(q.get("forecast_share_bp", 0)) / 100.0, 1), CareerTheme.rounded(float(q.get("required_share_bp", 0)) / 100.0, 1)]
+		var forecast := _share_text(int(q.get("forecast_share_bp", 0)))
+		quote.text = "Will distribute: forecast %s of the market (needs %s)." % [forecast, _share_text(int(q.get("required_share_bp", 0)))] if int(q.get("required_share_bp", 0)) > 0 \
+			else "Will distribute any film: forecast %s of the market." % forecast
 		quote.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
 	else:
 		quote.text = "Declines: %s" % q.get("reason", "")
 		quote.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+
+
+# A share of a market: 12.3%, 0.04% or "almost nothing".
+func _share_text(bp: int) -> String:
+	if bp <= 0:
+		return "almost nothing"
+	return "%.2f%%" % (float(bp) / 100.0) if bp < 10 else "%.1f%%" % CareerTheme.rounded(float(bp) / 100.0, 1)
 
 
 func _plan_release() -> void:

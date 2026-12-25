@@ -37,15 +37,22 @@ namespace greenlight::persistence::career
                                     // T5: reputation_history, movie_profile, movie_credits, movie_markets, person_profile,
                                     // person_popularity
                                     // T6.4: award_editions, award_nominations, movie_awards, person_awards, award_entries
+                                    // T6.7: company_profile, studio_years, studio_ranking, industry_years, industry_changes, market_years
+                                    // T6.8: cinebook_films, cinebook_countries, cinebook_days, cinebook_chains, cinebook_requests, cinebook_daily,
+                                    // cinebook_records, cinebook_milestones
                                     // T6.1: formats, format_networks, box_office_formats, movie_versions, mastering_jobs
         std::int64_t offset = 0;
         std::int32_t limit = 50;    // 1..500
         std::string sort;           // whitelisted per kind; empty = default
         bool ascending = true;
         std::int64_t market_id = 0; // 0 = any
-        std::string role;           // companies: studio/distributor/exhibitor/ott; people: actor/director/writer
+        std::string role;           // companies: studio/distributor/exhibitor/ott; people: actor/director/writer;
+                                    // box_office_daily, cinebook, cinebook_hourly: "all" for one row for all countries together
         std::string text;           // name/title contains (case-insensitive ASCII)
+        std::string state;          // people: working/leaving/retired; companies: active/closed; empty = all
         std::int64_t entity_id = 0; // market_history: market; filmography: person; movies: studio
+        std::string format;         // CineBook: a screen format code; empty = all
+        std::string language;       // CineBook: a language code; empty = all
     };
 
     struct QueryPage

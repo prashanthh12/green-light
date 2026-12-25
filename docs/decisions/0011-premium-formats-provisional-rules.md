@@ -50,6 +50,7 @@ The roadmap's T6.1 gate asks for technical preparation, partnerships, format com
 
 - Premium screens are part of a circuit's screens, never extra ones, and at most **50%** of them. A premium screen can show its format or a standard 2D film.
 - Not every circuit carries every format, and circuits with fewer than 8 screens carry none.
+- **Added by ADR 0023 (2026-12-25):** with real screen numbers, a circuit's premium screens are counted as if each of its screens sold 100,000 tickets a year, so they follow the visitors. Films together never get more premium screens of a format than the circuit has. Before, every film was rounded up, and a chain could give out more than it owned.
 - Networks grow after launch and are reviewed every 1 January (`format.network_review`). Changes are new rows, so past weeks stay on record.
 
 ### Preparing a film

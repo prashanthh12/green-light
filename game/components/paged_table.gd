@@ -18,7 +18,8 @@ extends VBoxContainer
 #        all of them (large text, small windows); the highest number goes first
 #        and, among equals, the last column
 # Figures, dates and codes widen their column when they need to; only names and
-# other text are cut to the column's width.
+# other text are cut to the column's width, and to less where nothing is left
+# to leave out. A table never scrolls sideways.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const Icons = preload("res://components/icons.gd")
@@ -45,6 +46,8 @@ var _page: Dictionary = {}  # the answer on screen
 var _refit_waiting := false
 var _all_columns: Array = []
 var _fitted_for := 0.0  # width of the table when its columns were last chosen
+var _widths: PackedFloat32Array = []  # what every column takes
+var _least: PackedFloat32Array = []   # and what it could do with
 var _tree: Tree
 var _pager: Label
 var _prev: Button
@@ -72,10 +75,9 @@ func _init() -> void:
 	add_child(_tree)
 	_empty = CareerTheme.muted("Nothing to show here yet.", 14)
 	_empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_empty.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
-	_empty.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	_empty.grow_vertical = Control.GROW_DIRECTION_BOTH
-	_empty.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_empty.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 10)
+	_empty.offset_top = 40.0  # below the titles
 	_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_tree.add_child(_empty)
 
@@ -143,7 +145,7 @@ func _fewer_columns() -> Array:
 
 # A new width may have room for more columns, or for fewer.
 func _on_resized() -> void:
-	if client == null or absf(_tree.size.x - _fitted_for) < 1.0 or not _all_columns.any(func(c: Dictionary) -> bool: return int(c.get("spare", 0)) > 0):
+	if client == null or absf(_tree.size.x - _fitted_for) < 1.0:
 		return
 	# A page being laid out resizes its tables many times: one look afterwards is enough.
 	if not _refit_waiting:
@@ -169,6 +171,14 @@ func _refit() -> void:
 
 func set_filter(key: String, value) -> void:
 	base_request[key] = value
+	_offset = 0
+	refresh()
+
+
+## Orders the table by one of the read model's sort names, whether or not a column shows it.
+func sort_by(key: String, ascending: bool) -> void:
+	_sort = key
+	_ascending = ascending
 	_offset = 0
 	refresh()
 
@@ -228,9 +238,7 @@ func _fill() -> void:
 			var tones: Dictionary = columns[i].get("tones", {})
 			if tones.has(str(row.get(columns[i].get("key", "")))):
 				item.set_custom_color(i, tones[str(row.get(columns[i]["key"]))])
-	if _fit_columns() > 0.0 and _fewer_columns().size() < columns.size():
-		_use_columns(_fewer_columns())
-		_fill()
+	if _fit():
 		return
 	_empty.visible = _total == 0 and not _error.visible
 	var first := 0 if _total == 0 else _offset + 1
@@ -245,6 +253,25 @@ func _fill() -> void:
 	page_loaded.emit(_total)
 
 
+# Where there is too little room the column missed least goes; when none can go, names are cut shorter.
+# True when the rows were drawn again with fewer columns.
+func _fit() -> bool:
+	var over := _fit_columns()
+	if over <= 0.0:
+		return false
+	if _fewer_columns().size() < columns.size():
+		_use_columns(_fewer_columns())
+		_fill()
+		return true
+	var spare := 0.0
+	for i in columns.size():
+		spare += _widths[i] - _least[i]
+	if spare > 0.0:
+		for i in columns.size():
+			_tree.set_column_custom_minimum_width(i, floori(_widths[i] - (_widths[i] - _least[i]) * minf(1.0, over / spare)))
+	return false
+
+
 # A cut figure or code reads as a different one, so these are always shown whole.
 static func _whole(c: Dictionary) -> bool:
 	return bool(c.get("whole", false)) or String(c.get("fmt", "text")) != "text" or String(c.get("key", "")).ends_with("code")
@@ -257,10 +284,11 @@ func _fit_columns() -> float:
 	var root := _tree.get_root()
 	var gap := _tree.get_theme_constant("inner_item_margin_left") + _tree.get_theme_constant("inner_item_margin_right") + _tree.get_theme_constant("h_separation")
 	var font_size := _tree.get_theme_font_size("font_size")
-	var title_font := _tree.get_theme_font("title_button_font")
-	var title_size := _tree.get_theme_font_size("title_button_font_size")
+	var text_font := _tree.get_theme_font("font") # the Tree reserves room for titles in this font, although it draws them in a smaller one
 	var title_gap := _tree.get_theme_stylebox("title_button_normal").get_minimum_size().x
 	var needs := 0.0
+	_widths.resize(columns.size())
+	_least.resize(columns.size())
 	for i in columns.size():
 		var width := float(columns[i].get("width", 80))
 		if root != null and _whole(columns[i]):
@@ -268,13 +296,16 @@ func _fit_columns() -> float:
 			for item in root.get_children():
 				var font := item.get_custom_font(i)
 				if font == null:
-					font = _tree.get_theme_font("font")
+					font = text_font
 				width = maxf(width, font.get_string_size(item.get_text(i), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + room)
 		_tree.set_column_custom_minimum_width(i, ceili(width))
-		needs += maxf(ceilf(width), title_font.get_string_size(_tree.get_column_title(i), HORIZONTAL_ALIGNMENT_LEFT, -1, title_size).x + title_gap)
+		var title := ceilf(text_font.get_string_size(_tree.get_column_title(i), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + title_gap)
+		_widths[i] = maxf(ceilf(width), title)
+		_least[i] = _widths[i] if _whole(columns[i]) else maxf(ceilf(width * 0.6), title)
+		needs += _widths[i]
 	if _tree.size.x <= 0.0:
 		return 0.0  # not on screen yet
-	var room := _tree.size.x - _tree.get_theme_stylebox("panel").get_minimum_size().x - 12.0  # the Tree keeps a little for itself
+	var room := _tree.size.x - _tree.get_theme_stylebox("panel").get_minimum_size().x - 1.0
 	for bar in _tree.get_children(true):
 		if bar is VScrollBar:
 			room -= bar.get_combined_minimum_size().x
@@ -284,9 +315,8 @@ func _fit_columns() -> float:
 func _notification(what: int) -> void:
 	# A table filled before it is on screen was measured without the career font.
 	if what == NOTIFICATION_THEME_CHANGED and _tree != null:
-		if _fit_columns() > 0.0 and client != null and _fewer_columns().size() < columns.size():
-			_use_columns(_fewer_columns())
-			_fill()
+		if client != null:
+			_fit()
 
 
 static func _right(c: Dictionary) -> bool:

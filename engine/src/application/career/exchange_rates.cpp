@@ -46,6 +46,26 @@ namespace greenlight::application::career
             second = *y;
             return true;
         }
+
+        thread_local PriceMemory* held_memory = nullptr;
+    }
+
+    PriceMemory::PriceMemory(const SqliteConnection& conn) noexcept : conn_(&conn), before_(held_memory) { held_memory = this; }
+
+    PriceMemory::~PriceMemory() noexcept { held_memory = before_; }
+
+    PriceMemory* PriceMemory::of(const SqliteConnection& conn) noexcept
+    {
+        return held_memory != nullptr && held_memory->conn_ == &conn ? held_memory : nullptr;
+    }
+
+    void PriceMemory::forget(const SqliteConnection& conn) noexcept
+    {
+        if (PriceMemory* memory = of(conn); memory != nullptr)
+        {
+            memory->money.reset();
+            memory->facts.reset();
+        }
     }
 
     std::int64_t MarketMoney::ticket_value() const
@@ -57,6 +77,12 @@ namespace greenlight::application::career
 
     bool load_market_money(SqliteConnection& conn, MoneyByMarket& out, std::string* e)
     {
+        PriceMemory* memory = PriceMemory::of(conn);
+        if (memory != nullptr && memory->money != nullptr)
+        {
+            out = *memory->money;
+            return true;
+        }
         out.clear();
         bool rated = true;
         Sql q(conn,
@@ -81,6 +107,7 @@ namespace greenlight::application::career
         {
             for (auto& entry : out) entry.second.per_dollar_micro = entry.second.ticket_minor * (kOneDollarMicro / entry.second.unit);
         }
+        if (memory != nullptr) memory->money = std::make_shared<const MoneyByMarket>(out);
         return true;
     }
 
@@ -155,7 +182,6 @@ namespace greenlight::application::career
 
     std::int64_t tickets_counted_in(std::int64_t tickets, const MarketMoney& sold_in, const MarketMoney& counted_in)
     {
-        if (sold_in.currency == counted_in.currency) return tickets;
         std::int64_t out = 0;
         return core::math::mul_div_floor(tickets, sold_in.ticket_value(), counted_in.ticket_value(), out) ? out : 0;
     }
@@ -203,7 +229,7 @@ namespace greenlight::application::career
         struct Row
         {
             std::string currency;
-            std::int64_t rate, inflation;
+            std::int64_t rate, inflation, countries = 1; // the inflation of all its countries together
         };
         std::vector<Row> rows;
         std::int64_t dollar_inflation = 0;
@@ -215,8 +241,16 @@ namespace greenlight::application::career
             while (q.next())
             {
                 if (q.col_null(1)) return true; // a career without rates
-                rows.push_back(Row{q.col_t(0), q.col_i(1), q.col_i(2)});
-                if (rows.back().currency == "USD") dollar_inflation = rows.back().inflation;
+                const std::string currency = q.col_t(0);
+                const auto known = std::find_if(rows.begin(), rows.end(), [&](const Row& r) { return r.currency == currency; });
+                if (known != rows.end())
+                {
+                    known->inflation += q.col_i(2);
+                    ++known->countries;
+                    continue;
+                }
+                rows.push_back(Row{currency, q.col_i(1), q.col_i(2)});
+                if (currency == "USD") dollar_inflation = rows.back().inflation;
             }
             if (!q.ok()) return q.fail_into(e);
         }
@@ -224,11 +258,12 @@ namespace greenlight::application::career
         {
             const std::int64_t base = kMonthsBp + dollar_inflation;
             std::int64_t next = 0;
-            if (!core::math::mul_div_floor(r.rate, kMonthsBp + r.inflation, base, next)) return fail(e, "The exchange rate overflows.");
+            if (!core::math::mul_div_floor(r.rate, kMonthsBp + r.inflation / r.countries, base, next)) return fail(e, "The exchange rate overflows.");
             Sql ins(conn, "INSERT INTO exchange_rate(currency_code,at_minute,per_dollar_micro) VALUES(?,?,?);");
             ins.t(r.currency).i(at).i(std::max<std::int64_t>(1, next));
             if (!ins.exec(e)) return false;
         }
+        PriceMemory::forget(conn);
         return true;
     }
 }

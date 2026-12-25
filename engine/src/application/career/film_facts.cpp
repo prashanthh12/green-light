@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <utility>
 
 namespace greenlight::application::career::rights_detail
@@ -99,7 +100,7 @@ namespace greenlight::application::career::rights_detail
     bool event_pending(SqliteConnection& conn, const char* kind, bool& out, std::string* e)
     {
         std::int64_t n = 0;
-        Sql q(conn, "SELECT count(*) FROM scheduled_event WHERE kind=? AND state='pending';");
+        Sql q(conn, "SELECT EXISTS(SELECT 1 FROM scheduled_event WHERE kind=? AND state='pending');");
         q.t(kind);
         if (!q.one(n, e)) return false;
         out = n > 0;
@@ -108,6 +109,12 @@ namespace greenlight::application::career::rights_detail
 
     bool load_markets(SqliteConnection& conn, std::map<std::int64_t, MarketFacts>& out, std::string* e)
     {
+        PriceMemory* memory = PriceMemory::of(conn);
+        if (memory != nullptr && memory->facts != nullptr)
+        {
+            out = *memory->facts;
+            return true;
+        }
         out.clear();
         Sql q(conn,
             "SELECT m.id,m.name,m.language_code,l.name,s.population FROM market m JOIN language l ON l.code=m.language_code "
@@ -124,6 +131,7 @@ namespace greenlight::application::career::rights_detail
             facts.money = money[id];
             facts.money_scale = scale;
         }
+        if (memory != nullptr) memory->facts = std::make_shared<const std::map<std::int64_t, MarketFacts>>(out);
         return true;
     }
 
@@ -169,7 +177,7 @@ namespace greenlight::application::career::rights_detail
         };
         {
             Sql q(conn,
-                "SELECT f.standing,(SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id JOIN public_release h ON h.movie_id=m.id WHERE x.franchise_id=f.id) "
+                "SELECT f.standing,(SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id WHERE x.franchise_id=f.id AND EXISTS(SELECT 1 FROM public_release h WHERE h.movie_id=m.id)) "
                 "FROM franchise_film ff JOIN franchise f ON f.id=ff.franchise_id WHERE ff.project_id=?;");
             q.i(f.project_id);
             if (q.next())
@@ -238,8 +246,8 @@ namespace greenlight::application::career::rights_detail
         }
         {
             Sql q(conn,
-                "SELECT a.market_id,a.awareness FROM audience_snapshot a WHERE a.project_id=? AND a.id="
-                "(SELECT max(x.id) FROM audience_snapshot x WHERE x.project_id=a.project_id AND x.market_id=a.market_id);");
+                "SELECT a.market_id,a.awareness FROM market m JOIN audience_snapshot a ON a.id="
+                "(SELECT max(x.id) FROM audience_snapshot x WHERE x.project_id=? AND x.market_id=m.id);");
             q.i(f.project_id);
             while (q.next()) f.awareness[q.col_i(0)] = q.col_i(1);
             if (!q.ok()) return q.fail_into(e);

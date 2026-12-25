@@ -70,6 +70,8 @@ namespace godot
         /** args: movie_id, version_id (0: best print), release_at, movies [id, ...] of a marathon. */
         Dictionary get_rerelease_outlook(const Dictionary &args);
         Dictionary get_edition_options(int64_t movie_id);
+        /** T6.8: the films of one week (from a Friday) in one country, side by side. */
+        Dictionary get_clash_outlook(int64_t market_id, int64_t week_from);
         Dictionary get_showcase_options();
         Dictionary get_crossover_quote(int64_t film_id);
         int64_t submit_export(const String &destination_path);

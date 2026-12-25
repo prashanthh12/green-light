@@ -4,16 +4,46 @@
 
 namespace greenlight::persistence::sqlite
 {
+    namespace
+    {
+        /**
+         * Undo data of a savepoint stays in memory up to this size, in one block of which only the part in use takes
+         * real memory. More than that goes to a temporary file, and then every later statement of the transaction
+         * writes there: the busiest minute of a ten-year-old world needs 24 to 32 MB. Nothing of it is needed after a
+         * crash, so this changes speed and nothing else (T6.9).
+         */
+        constexpr int kUndoBytesInMemory = 64 * 1024 * 1024;
+
+        /** Small blocks every connection keeps ready for running statements, so that they need not ask the system for memory. */
+        constexpr int kReadyBlockBytes = 1'200;
+        constexpr int kReadyBlocks = 200;
+
+        /**
+         * Settings of the library itself. They have to be made before it is used for the first time; if that is too
+         * late, its defaults stay and everything works as well, only slower.
+         */
+        void configure_library() noexcept
+        {
+            static const bool done = []() noexcept {
+                sqlite3_config(SQLITE_CONFIG_STMTJRNL_SPILL, kUndoBytesInMemory);
+                sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 0); // nobody asks how much memory it uses, and counting takes a lock each time
+                return true;
+            }();
+            (void)done;
+        }
+    }
+
     SqliteConnection::~SqliteConnection() noexcept
     {
         close();
     }
 
     SqliteConnection::SqliteConnection(SqliteConnection&& other) noexcept
-        : db_(other.db_), last_error_(std::move(other.last_error_)), cache_(std::move(other.cache_))
+        : db_(other.db_), last_error_(std::move(other.last_error_)), cache_(std::move(other.cache_)), recent_(other.recent_)
     {
         other.db_ = nullptr;
         other.cache_.clear();
+        other.recent_.fill(nullptr);
     }
 
     SqliteConnection& SqliteConnection::operator=(SqliteConnection&& other) noexcept
@@ -24,8 +54,10 @@ namespace greenlight::persistence::sqlite
             db_ = other.db_;
             last_error_ = std::move(other.last_error_);
             cache_ = std::move(other.cache_);
+            recent_ = other.recent_;
             other.db_ = nullptr;
             other.cache_.clear();
+            other.recent_.fill(nullptr);
         }
         return *this;
     }
@@ -39,9 +71,10 @@ namespace greenlight::persistence::sqlite
             return false;
         }
 
-        const int flags = read_write_create
-            ? (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
-            : SQLITE_OPEN_READONLY;
+        // No lock inside the connection: like the statements it keeps, it belongs to one thread at a time.
+        const int flags = SQLITE_OPEN_NOMUTEX | (read_write_create ? (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) : SQLITE_OPEN_READONLY);
+
+        configure_library();
 
         sqlite3* raw = nullptr;
         const int rc = sqlite3_open_v2(path.c_str(), &raw, flags, nullptr);
@@ -52,6 +85,7 @@ namespace greenlight::persistence::sqlite
             close();
             return false;
         }
+        sqlite3_db_config(db_, SQLITE_DBCONFIG_LOOKASIDE, nullptr, kReadyBlockBytes, kReadyBlocks);
 
         last_error_.clear();
         return true;
@@ -59,6 +93,7 @@ namespace greenlight::persistence::sqlite
 
     void SqliteConnection::close() noexcept
     {
+        recent_.fill(nullptr);
         cache_.clear(); // finalizes every cached statement first
         if (db_ != nullptr)
         {
@@ -70,16 +105,23 @@ namespace greenlight::persistence::sqlite
     SqliteStatement* SqliteConnection::acquire_cached(const char* sql)
     {
         if (db_ == nullptr || sql == nullptr) return nullptr;
-        auto it = cache_.find(sql);
-        if (it == cache_.end())
+        // The address saves hashing the text, but is only a hint: another text may have been built at the same place.
+        CachedStatement*& recent = recent_[(reinterpret_cast<std::uintptr_t>(sql) >> 3) % recent_.size()];
+        if (recent == nullptr || *recent->text != sql)
         {
-            auto entry = std::make_unique<CachedStatement>(prepare(sql));
-            if (!entry->is_valid()) return nullptr;
-            it = cache_.emplace(sql, std::move(entry)).first;
+            auto it = cache_.find(sql);
+            if (it == cache_.end())
+            {
+                auto entry = std::make_unique<CachedStatement>(prepare_with(sql, SQLITE_PREPARE_PERSISTENT));
+                if (!entry->is_valid()) return nullptr;
+                it = cache_.emplace(sql, std::move(entry)).first;
+                it->second->text = &it->first;
+            }
+            recent = it->second.get();
         }
-        if (it->second->busy) return nullptr;
-        it->second->busy = true;
-        return it->second.get();
+        if (recent->busy) return nullptr;
+        recent->busy = true;
+        return recent;
     }
 
     void SqliteConnection::release_cached(SqliteStatement* statement) noexcept
@@ -171,6 +213,11 @@ namespace greenlight::persistence::sqlite
 
     SqliteStatement SqliteConnection::prepare(const char* sql)
     {
+        return prepare_with(sql, 0U);
+    }
+
+    SqliteStatement SqliteConnection::prepare_with(const char* sql, unsigned int flags)
+    {
         if (db_ == nullptr)
         {
             last_error_ = "Database is not open.";
@@ -178,7 +225,7 @@ namespace greenlight::persistence::sqlite
         }
 
         sqlite3_stmt* raw_stmt = nullptr;
-        const int rc = sqlite3_prepare_v2(db_, sql, -1, &raw_stmt, nullptr);
+        const int rc = sqlite3_prepare_v3(db_, sql, -1, flags, &raw_stmt, nullptr);
         if (rc != SQLITE_OK)
         {
             last_error_ = sqlite3_errmsg(db_);
