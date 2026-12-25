@@ -18,12 +18,15 @@ const RightsPage = preload("res://scripts/career/rights_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
 
-const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
-const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer"}
-const QUOTE_ROLE := {"actor": "lead_actor", "director": "director", "writer": "writer"}
+const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting",
+	"cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
+const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer", "cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
+const QUOTE_ROLE := {"actor": "lead_actor", "director": "director", "writer": "writer", "cinematographer": "cinematographer", "composer": "composer", "editor": "editor"}
+const EFFECTS_LEVELS := {"1": "Some", "2": "A lot", "3": "Huge"}
 # Where a newcomer was known from before the first film.
 const ORIGIN_LABELS := {"acting_school": "acting school", "theatre": "the stage", "short_films": "short films", "television": "television", "music": "music",
-	"modelling": "modelling", "film_school": "film school", "commercials": "commercials", "novels": "novels", "journalism": "journalism"}
+	"modelling": "modelling", "film_school": "film school", "commercials": "commercials", "novels": "novels", "journalism": "journalism",
+	"camera_crew": "camera crews", "photography": "photography", "music_school": "music school", "bands": "bands", "cutting_room": "cutting rooms"}
 const RUN_STATUS := {"planned": "Release planned", "booking": "CineBook selling", "playing": "In cinemas", "completed": "Run complete"}
 
 var hq = null
@@ -226,6 +229,9 @@ func _render_movie(movie_id: int) -> void:
 	if m.get("studio_id") != null:
 		var studio := int(m.get("studio_id", 0))
 		about.add_child(_link("About %s" % m.get("studio_name", ""), func() -> void: show_company(studio)))
+	if m.get("effects_id") != null:
+		var house := int(m.get("effects_id", 0))
+		about.add_child(_link("Visual effects by %s" % m.get("effects_name", ""), func() -> void: show_company(house)))
 	if m.get("critics") != null:
 		_card(grid, "Critics", "%d / 100" % int(m.get("critics", 0)), "Average of %d reviews" % int(m.get("reviews", 0)))
 
@@ -368,7 +374,8 @@ func _render_person(person_id: int) -> void:
 		var q: Dictionary = client.native.get_talent_quote(person_id, QUOTE_ROLE[primary])
 		if bool(q.get("ok", false)):
 			fee_text = hq._home_money(int(q.get("fee_minor", 0)))
-			fee_note = "Asking fee as %s" % ROLE_LABELS.get(QUOTE_ROLE[primary], primary).to_lower()
+			var job := String(ROLE_LABELS.get(QUOTE_ROLE[primary], primary))
+			fee_note = "Asking fee as %s" % (job if job == "DOP" else job.to_lower())
 		else:
 			fee_note = String(q.get("error", ""))
 	_card(grid, "Asking fee", fee_text, fee_note)
@@ -450,7 +457,7 @@ func _render_company(company_id: int) -> void:
 	var years: Array = client.query({"kind": "studio_years", "entity_id": company_id, "sort": "year", "ascending": true, "limit": 200}).get("rows", [])
 	var grid := _cards(4)
 	var fame := float(c.get("reputation", 0)) / 100.0
-	grid.add_child(CareerTheme.stat("Reputation, of 100", "%.1f" % CareerTheme.rounded(fame, 1), "When it closed" if closed else "Falls a little every year, more without a film", 18, fame / 100.0))
+	grid.add_child(CareerTheme.stat("Reputation, of 100", "%.1f" % CareerTheme.rounded(fame, 1), "When it closed" if closed else ("Grows with good work" if c.get("effects_teams") != null else "Falls a little every year, more without a film"), 18, fame / 100.0))
 	if "studio" in String(c.get("roles", "")).split(","):
 		if years.is_empty():
 			_card(grid, "Place", "-", "No year is closed yet")
@@ -459,6 +466,8 @@ func _render_company(company_id: int) -> void:
 			_card(grid, "Place in %d" % int(last.get("year", 0)), str(int(last.get("place", 0))), "Best so far: %d" % int(c.get("best_place", 0)))
 		_card(grid, "Released films", str(int(c.get("films", 0))), "%s tickets in all" % PagedTable._group(int(c.get("admissions", 0))))
 		_card(grid, "Audience scores", "%d avg" % int(c.get("avg_score", 0)) if c.get("avg_score") != null else "-", "Of its released films")
+	if c.get("effects_teams") != null:
+		_effects_company(c, grid, closed)
 	if not years.is_empty():
 		_body.add_child(CareerTheme.heading("Year by year", 18))
 		var sold := PackedInt64Array()
@@ -493,6 +502,32 @@ func _render_company(company_id: int) -> void:
 		], "released", false, 190)
 		films.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
 		_body.add_child(CareerTheme.muted("Double-click a film for its profile.", 12))
+
+
+# A company that makes visual effects: its size, how busy it is and the films it worked on.
+func _effects_company(c: Dictionary, grid: GridContainer, closed: bool) -> void:
+	var teams := int(c.get("effects_teams", 0))
+	var busy := int(c.get("effects_busy", 0))
+	var films := int(c.get("effects_films", 0))
+	if not closed:
+		_card(grid, "Teams", "%d" % teams, "All free today" if busy == 0 else ("All at work" if busy >= teams else "%d of them at work" % busy))
+	var late := int(c.get("effects_late", 0))
+	_card(grid, "Films", str(films), "None finished yet" if films == 0 else ("Never late" if late == 0 else "%d of them late" % late))
+	_card(grid, "Audience scores", "%d avg" % int(c.get("effects_score", 0)) if c.get("effects_score") != null else "-", "Of films it worked on")
+	if films == 0:
+		return
+	_body.add_child(CareerTheme.heading("Its work", 18))
+	var t = _table({"kind": "effects_films", "entity_id": int(c.get("id", 0))}, [
+		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 105, "expand": false, "blank": true},
+		{"key": "title", "title": "Title", "sort": "title", "width": 220, "art": "poster"},
+		{"key": "genre_name", "title": "Genre", "width": 110},
+		{"key": "level", "title": "Effects", "sort": "level", "width": 80, "labels": EFFECTS_LEVELS},
+		{"key": "studio_name", "title": "Studio", "width": 170},
+		{"key": "late_days", "title": "Days late", "fmt": "int", "width": 80},
+		{"key": "audience_score", "title": "Score", "fmt": "int", "sort": "score", "width": 60},
+	], "released", false, 190)
+	t.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
+	_body.add_child(CareerTheme.muted("Double-click a film for its profile. Films that are not out yet are shown only if they are yours.", 12))
 
 
 # Nominations and wins at the national awards; a result shows once its ceremony is held.

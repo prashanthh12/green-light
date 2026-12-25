@@ -278,6 +278,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_clash_outlook", "market_id", "week_from"), &GreenlightCareer::get_clash_outlook);
     ClassDB::bind_method(D_METHOD("get_showcase_options"), &GreenlightCareer::get_showcase_options);
     ClassDB::bind_method(D_METHOD("get_crossover_quote", "film_id"), &GreenlightCareer::get_crossover_quote);
+    ClassDB::bind_method(D_METHOD("get_effects_options", "project_id"), &GreenlightCareer::get_effects_options);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -583,6 +584,9 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     read_franchise_args(args, a);
     read_rerelease_args(args, a);
     read_media_args(args, a);
+    // T6.10 visual effects: level for ask_effects, bid_id for accept_effects and bargain_effects (with amount_minor).
+    a.level = int64_t(args.get("level", int64_t(0)));
+    a.bid_id = int64_t(args.get("bid_id", int64_t(0)));
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
     {
@@ -1113,6 +1117,39 @@ Dictionary GreenlightCareer::get_crossover_quote(int64_t film_id)
     return d;
 }
 
+Dictionary GreenlightCareer::get_effects_options(int64_t project_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::EffectsOptions o;
+    std::string error;
+    d["ok"] = runtime_->effects_options_for_player(project_id, o, error);
+    d["error"] = to_godot(error);
+    d["project_id"] = o.project_id;
+    d["chosen"] = o.chosen;
+    d["expected"] = o.expected;
+    d["currency_code"] = to_godot(o.currency);
+    d["problem"] = to_godot(o.problem);
+    Array choices;
+    for (const ac::EffectsChoice &c : o.choices)
+    {
+        Dictionary cd;
+        cd["level"] = c.level;
+        cd["low_minor"] = c.low_minor;
+        cd["high_minor"] = c.high_minor;
+        cd["days"] = c.days;
+        cd["houses"] = c.houses;
+        choices.push_back(cd);
+    }
+    d["choices"] = choices;
+    return d;
+}
+
 Dictionary GreenlightCareer::get_studio_catalogue() const
 {
     Dictionary d;
@@ -1188,6 +1225,14 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     franchise["cameo_fee_pct"] = ac::kCameoFeePct;
     franchise["dropped_cost"] = ac::kDroppedPlanCost;
     d["franchise"] = franchise;
+    // T6.10 visual effects (ADR 0024).
+    Dictionary effects;
+    effects["signing_pct"] = ac::kHousePaySigningPct;
+    effects["start_pct"] = ac::kHousePayStartPct;
+    effects["penalty_pct"] = ac::kPenaltyPctPerDay;
+    effects["penalty_most_pct"] = ac::kPenaltyMostPct;
+    effects["valid_days"] = ac::kBidValidDays;
+    d["effects"] = effects;
     // T6.5 re-releases (ADR 0015).
     Dictionary legacy;
     legacy["weeks"] = ac::kReturnWeeks;

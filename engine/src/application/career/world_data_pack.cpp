@@ -123,6 +123,7 @@ namespace greenlight::application::career
         const std::array<const char*, 4> kTelevisionSuffix = {"Television", "TV", "Broadcasting", "Channel"};
         const std::array<const char*, 4> kMusicSuffix = {"Records", "Music", "Sound", "Recordings"};
         const std::array<const char*, 4> kGoodsSuffix = {"Toys", "Goods", "Collectibles", "Brands"};
+        const std::array<const char*, 5> kEffectsSuffix = {"Effects", "VFX", "Visual Works", "Digital", "Image Lab"};
 
         /** Film and television companies that exist and that the lists above can spell. */
         bool is_real_company(const std::string& compound, const std::string& name)
@@ -380,6 +381,11 @@ namespace greenlight::application::career
         case CompanyKind::Goods:
         {
             const std::string tail = pick(rng, kGoodsSuffix);
+            return compound + " " + tail;
+        }
+        case CompanyKind::Effects:
+        {
+            const std::string tail = pick(rng, kEffectsSuffix);
             return compound + " " + tail;
         }
         case CompanyKind::Studio:

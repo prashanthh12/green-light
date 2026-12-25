@@ -1,4 +1,5 @@
 #include "ancillary_rights.h"
+#include "crew.h"
 
 #include "film_facts.h"
 #include "franchises.h"
@@ -191,6 +192,12 @@ namespace greenlight::application::career
                 if (it == markets.end()) continue;
                 std::int64_t u = scaled(scaled(it->second.population, known_in(f, markets, m), 10'000), rate, 1'000'000'000);
                 if (music && it->second.language != f.language) u = scaled(u, kForeignSongsBp, 10'000);
+                if (music && !f.composer.empty())
+                {
+                    const auto fame = f.composer.find(m);
+                    u = scaled(u, kSoundtrackBaseBp + (fame == f.composer.end() ? 0 : fame->second) * kSoundtrackPerFamePct / 100, 10'000);
+                }
+                else if (music && f.music_counts) u = scaled(u, kUnknownSoundtrackBp, 10'000);
                 sales.units += u;
                 sales.worth += counted_in(markets, u, m, b.market_id);
             }
@@ -2040,7 +2047,19 @@ namespace greenlight::application::career
             if (!film_star_power(conn, g->movie_id, at.buyer->market_id, star, e) || !film_genre_fit(conn, at.buyer->market_id, at.film->genre, genre, e)) return false;
             appeal = appeal_from((at.film->audience + quality) / 2, star, genre);
         }
-        else appeal = clampv(sales_appeal(quality, hidden_craft(ctx.state().seed, g->kind, g->movie_id)), 0, 10'000);
+        else
+        {
+            std::int64_t craft = hidden_craft(ctx.state().seed, g->kind, g->movie_id);
+            if (g->kind == RightsKind::Music)
+            {
+                // Since ADR 0024 it is the music somebody wrote.
+                Sql q(conn, "SELECT c.score FROM quality_component c JOIN quality_assessment a ON a.id=c.assessment_id WHERE a.movie_id=? AND c.component='music' ORDER BY a.id DESC LIMIT 1;");
+                q.i(g->movie_id);
+                if (q.next()) craft = q.col_i(0);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            appeal = clampv(sales_appeal(quality, craft), 0, 10'000);
+        }
         if (!set_state(conn, g->id, "active", e)) return false;
         Sql ins(conn, "INSERT INTO ancillary_performance(grant_id,appeal,reported_until) VALUES(?,?,?);");
         ins.i(g->id).i(appeal).i(g->starts_at);

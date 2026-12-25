@@ -39,6 +39,9 @@ namespace greenlight::application::career
         if (role_kind == "lead_actor") return billing <= 1 ? 100 : 80;
         if (role_kind == "director") return 70;
         if (role_kind == "supporting_actor") return 50;
+        if (role_kind == "composer") return 40; // T6.10
+        if (role_kind == "cinematographer") return 25;
+        if (role_kind == "editor") return 15;
         return 30; // writer
     }
 

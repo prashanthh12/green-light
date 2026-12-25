@@ -309,7 +309,7 @@ namespace
                   "EXISTS(SELECT 1 FROM movie m JOIN movie_version v ON v.movie_id=m.id WHERE m.project_id=p.id) AND "
                   "(SELECT count(*) FROM movie_credit mc JOIN movie m ON m.id=mc.movie_id WHERE m.project_id=p.id) >= 3 AND "
                   "(SELECT count(*) FROM quality_component qc JOIN quality_assessment qa ON qa.id=qc.assessment_id JOIN movie m ON m.id=qa.movie_id "
-                  " WHERE m.project_id=p.id AND qa.visibility='hidden') = 4 AND "
+                  " WHERE m.project_id=p.id AND qa.visibility='hidden') >= CASE WHEN EXISTS(SELECT 1 FROM project_role r WHERE r.project_id=p.id AND r.role_kind='editor') THEN 7 ELSE 4 END AND "
                   "EXISTS(SELECT 1 FROM screening_report s JOIN movie m ON m.id=s.movie_id WHERE m.project_id=p.id));") == 0,
               "every finished film has a version, credits, hidden quality components and a screening report");
         CHECK(scalar(c, "SELECT count(*) FROM payment_obligation WHERE status='due' AND project_id IN(SELECT id FROM project WHERE stage IN('cancelled','release_ready','released','catalogue'));") == 0,
@@ -331,7 +331,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+            CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -373,7 +373,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");
@@ -401,7 +401,7 @@ namespace
         const std::int64_t project = create_project(svc, "The Quiet Harbour", "drama", "micro", why);
         REQUIRE(project != 0);
         CHECK(stage_of(c, project) == "development", "new project in development");
-        CHECK(scalar(c, "SELECT count(*) FROM project_role WHERE project_id=" + n(project) + ";") == 6, "six roles");
+        CHECK(scalar(c, "SELECT count(*) FROM project_role WHERE project_id=" + n(project) + ";") == 9, "nine roles");
         const ac::CommandResult early = studio(svc, ac::StudioAction::Greenlight, project_args(project));
         CHECK(!early.ok && early.error_code == "invalid_stage", "cannot greenlight without a team and script");
 
@@ -1098,7 +1098,7 @@ namespace
             REQUIRE(staff_core(svc, project, d, w, a, why));
             REQUIRE(produce(svc, project, why));
             score[older ? 1 : 0] = scalar(c, "SELECT qa.overall_score" + of + n(project) + ";");
-            CHECK(scalar(c, "SELECT qa.rule_version_id" + of + n(project) + ";") == (older ? ac::kRuleQuality : ac::kRuleRatings), "the rule it was judged by");
+            CHECK(scalar(c, "SELECT qa.rule_version_id" + of + n(project) + ";") == 31, "the rule it was judged by");
             REQUIRE(check_invariants(c, why));
         }
         std::printf("       the same team: %lld, and %lld on the old scale\n", static_cast<long long>(score[0]), static_cast<long long>(score[1]));

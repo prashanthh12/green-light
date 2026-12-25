@@ -1,4 +1,5 @@
 #include "release_operations.h"
+#include "crew.h"
 
 #include "cinebook.h"
 #include "exchange_rates.h"
@@ -611,12 +612,17 @@ namespace greenlight::application::career
     {
         out = 0;
         std::vector<std::int64_t> people;
+        std::int64_t composer = 0;
         {
             Sql q(conn,
-                "SELECT person_id FROM movie_credit WHERE movie_id=? AND (role_kind='director' OR (role_kind='lead_actor' AND billing_order<=2)) "
+                "SELECT person_id,role_kind='composer' FROM movie_credit WHERE movie_id=? AND (role_kind IN('director','composer') OR (role_kind='lead_actor' AND billing_order<=2)) "
                 "ORDER BY role_kind,billing_order;");
             q.i(movie_id);
-            while (q.next()) people.push_back(q.col_i(0));
+            while (q.next())
+            {
+                if (q.col_i(1) != 0) composer = q.col_i(0);
+                else people.push_back(q.col_i(0));
+            }
             if (!q.ok()) return q.fail_into(e);
         }
         if (people.empty()) return true;
@@ -628,6 +634,16 @@ namespace greenlight::application::career
             sum += pop;
         }
         out = sum / static_cast<std::int64_t>(people.size());
+        if (composer == 0) return true;
+        // Songs sell a film before anybody has seen it, in some countries far more than in others (ADR 0024).
+        std::string country;
+        std::int64_t fame = 0;
+        Sql q(conn, "SELECT code FROM market WHERE id=?;");
+        q.i(market_id);
+        if (q.next()) country = q.col_t(0);
+        if (!q.ok()) return q.fail_into(e);
+        if (!studio_detail::person_popularity(conn, composer, market_id, fame)) return fail(e, conn.last_error());
+        out = std::min<std::int64_t>(10'000, out + fame * music_matters_bp(country) / 10'000 * kComposerStarPct / 100);
         return true;
     }
 

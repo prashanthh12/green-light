@@ -7,12 +7,13 @@ extends "res://scripts/career/deals_page.gd"
 # Every number is provisional (t6-longterm-1, ADR 0021).
 
 const TABS := ["Films", "Studios by Year", "Comings and Goings"]
-const CHANGE_VIEWS := [["Everything", ""], ["People who stop", "leaving"], ["New faces", "arriving"], ["Studios", "studios"]]
+const CHANGE_VIEWS := [["Everything", ""], ["People who stop", "leaving"], ["New faces", "arriving"], ["Companies", "studios"]]
 const CHANGE_LABELS := {"newcomer": "New face", "retiring": "Says goodbye", "retired": "Retired", "new_profession": "Wants to direct",
-	"studio_founded": "Studio opened", "studio_closed": "Studio closed"}
-const CHANGE_TONES := {"newcomer": CareerTheme.ICE_PASS, "new_profession": CareerTheme.ICE_PASS, "studio_founded": CareerTheme.ICE_PASS,
-	"retiring": CareerTheme.AMBER_WARN, "studio_closed": CareerTheme.CORAL_ERR}
-const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer"}
+	"studio_founded": "Studio opened", "studio_closed": "Studio closed",
+	"effects_founded": "VFX opened", "effects_closed": "VFX closed"}
+const CHANGE_TONES := {"newcomer": CareerTheme.ICE_PASS, "new_profession": CareerTheme.ICE_PASS, "studio_founded": CareerTheme.ICE_PASS, "effects_founded": CareerTheme.ICE_PASS,
+	"retiring": CareerTheme.AMBER_WARN, "studio_closed": CareerTheme.CORAL_ERR, "effects_closed": CareerTheme.CORAL_ERR}
+const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer", "cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
 
 var _film_table = null
 var _rank_table = null
@@ -87,7 +88,7 @@ func _build() -> void:
 		{"key": "profession", "title": "Known as", "width": 90, "labels": PROFESSION_LABELS, "blank": true, "spare": 2},
 		{"key": "age", "title": "Age", "fmt": "int", "width": 56, "blank": true, "spare": 2},
 		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100, "bar": true, "blank": true, "spare": 1},
-		{"key": "studio_name", "title": "Studio", "width": 180, "blank": true, "spare": 1},
+		{"key": "studio_name", "title": "Company", "width": 180, "blank": true, "spare": 1},
 		{"key": "market_name", "title": "Country", "width": 120},
 	], "at", false, 50)
 	_change_table._empty.text = "Nobody has come or gone yet. The industry changes slowly, a few people a month."

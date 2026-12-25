@@ -2,6 +2,7 @@
 
 #include "awards.h"
 #include "cinebook.h"
+#include "crew.h"
 #include "exchange_rates.h"
 
 #include "franchises.h"
@@ -465,6 +466,25 @@ namespace greenlight::application::career
                 start = now;
                 end = std::max(anchor, now + days(60));
             }
+            else if (is_crew_role(role_kind))
+            {
+                // Planned from the start of pre-production, or from the real dates once the film is being made.
+                const std::int64_t from = p.shoot_from != 0 ? p.shoot_from : anchor + pre;
+                const std::int64_t until = p.shoot_from != 0 ? p.shoot_until : from + shoot;
+                const std::int64_t finished = p.shoot_from != 0 ? p.post_until : until + post;
+                if (role_kind == "cinematographer")
+                {
+                    start = from - days(kCameraLeadInDays);
+                    end = until + days(kCameraBufferDays);
+                }
+                else
+                {
+                    start = role_kind == "editor" ? until - days(kEditorLeadInDays) : from - days(kComposerLeadInDays);
+                    end = finished;
+                }
+                if (p.shoot_from != 0) start = std::max(start, now);
+                end = std::max(end, start + kMinutesPerDay);
+            }
             else
             {
                 start = anchor + pre - days(kCastLeadInDays);
@@ -472,7 +492,7 @@ namespace greenlight::application::career
             }
         }
 
-        bool role_is_exclusive(const std::string& role_kind) { return role_kind != "writer"; }
+        bool role_is_exclusive(const std::string& role_kind) { return role_kind != "writer" && role_kind != "composer"; }
 
         std::int64_t track_from(std::int64_t credits, std::int64_t audience_score_sum)
         {
@@ -487,11 +507,17 @@ namespace greenlight::application::career
                 const auto pay = [popularity](std::int64_t base, std::int64_t most) { return base + most * popularity / 10'000 * popularity / 10'000 * popularity / 10'000; };
                 if (role_kind == "director") return pay(kDirectorPayBase, kDirectorPayMost);
                 if (role_kind == "writer") return pay(kWriterPayBase, kWriterPayMost);
+                if (role_kind == "cinematographer") return pay(kCinematographerPayBase, kCinematographerPayMost);
+                if (role_kind == "composer") return pay(kComposerPayBase, kComposerPayMost);
+                if (role_kind == "editor") return pay(kEditorPayBase, kEditorPayMost);
                 const std::int64_t star = pay(kLeadPayBase, kLeadPayMost) * (8'500 + track_record * 3 / 10) / 10'000;
                 return role_kind == "supporting_actor" ? star * kSupportingPayPct / 100 : star;
             }
             if (role_kind == "director") return kDirectorFeeBase + kDirectorFeePerPopularity * popularity;
             if (role_kind == "writer") return kWriterFeeBase + kWriterFeePerPopularity10 * popularity / 10;
+            if (role_kind == "cinematographer") return kCinematographerFeeBase + kCinematographerFeePer10 * popularity / 10;
+            if (role_kind == "composer") return kComposerFeeBase + kComposerFeePer10 * popularity / 10;
+            if (role_kind == "editor") return kEditorFeeBase + kEditorFeePer10 * popularity / 10;
             const std::int64_t lead = kLeadFeeBase + kLeadFeePerPopularity * popularity + track_record;
             return role_kind == "supporting_actor" ? lead * kSupportingFeePct / 100 : lead;
         }
@@ -499,7 +525,7 @@ namespace greenlight::application::career
         std::string role_profession(const std::string& role_kind)
         {
             if (role_kind == "director") return "director";
-            if (role_kind == "writer") return "writer";
+            if (role_kind == "writer" || is_crew_role(role_kind)) return role_kind;
             return "actor";
         }
 
@@ -755,7 +781,8 @@ namespace greenlight::application::career
                 std::int64_t required;
             };
             constexpr RoleSpec roles[] = {{"director", 1, 1}, {"writer", 1, 1}, {"lead_actor", 1, 1},
-                                          {"lead_actor", 2, 0}, {"supporting_actor", 1, 0}, {"supporting_actor", 2, 0}};
+                                          {"lead_actor", 2, 0}, {"supporting_actor", 1, 0}, {"supporting_actor", 2, 0},
+                                          {"cinematographer", 1, 0}, {"composer", 1, 0}, {"editor", 1, 0}};
             for (const RoleSpec& rs : roles)
             {
                 Sql role(conn, "INSERT INTO project_role(project_id,role_kind,billing_order,required) VALUES(?,?,?,?);");
@@ -799,7 +826,12 @@ namespace greenlight::application::career
         ProjectInfo p;
         OpResult r = load_owned(ctx, actor, project_id, c, p);
         if (!r.ok) return r;
-        if (p.stage != "development") return OpResult::error("invalid_stage", "Casting happens during development.");
+        if (!role_can_be_filled(p.stage, role_kind))
+        {
+            return OpResult::error("invalid_stage", !is_crew_role(role_kind) ? "Casting happens during development."
+                                                    : role_kind == "cinematographer" ? "A director of photography joins before shooting begins."
+                                                                                     : std::string(role_kind == "composer" ? "A music director" : "An editor") + " joins before shooting ends.");
+        }
 
         bool flag = false;
         if (!role_is_filled(conn, role_id, flag, &e)) return from_error(e);
@@ -816,7 +848,7 @@ namespace greenlight::application::career
             if (q.next()) name = q.col_t(0);
             if (!q.ok()) return from_error(q.error());
         }
-        if (name.empty()) return OpResult::error("invalid_command", "This person is not an active " + role_profession(role_kind) + ".");
+        if (name.empty()) return OpResult::error("invalid_command", std::string("This person is not a working ") + role_words(role_kind) + ".");
         if (!takes_no_new_work(conn, person_id, ctx.now(), flag, &e)) return from_error(e);
         if (flag) return OpResult::error("invalid_command", name + " is retiring and takes no new work.");
         if (!person_on_project(conn, person_id, project_id, flag, &e)) return from_error(e);
@@ -828,7 +860,13 @@ namespace greenlight::application::career
 
         std::int64_t start = 0;
         std::int64_t end = 0;
+        if (!load_production_dates(conn, p, &e)) return from_error(e);
         role_window(p, role_kind, plan_anchor(p, ctx.now()), ctx.now(), start, end);
+        if (role_kind == "composer")
+        {
+            if (!composer_is_full(conn, person_id, flag, &e)) return from_error(e);
+            if (flag) return OpResult::error("schedule_conflict", name + " is already writing music for " + num(kComposerFilms) + " films.");
+        }
         if (role_is_exclusive(role_kind))
         {
             bool conflict = false;
@@ -915,6 +953,8 @@ namespace greenlight::application::career
                 if (signing_obligation == 0) signing_obligation = pc::last_insert_id(conn);
             }
             if (!pay_obligation(ctx, signing_obligation, p.title, e)) return false;
+            // Whoever joins while the cameras roll is paid that part at once.
+            if (p.stage == "shooting" && !pay_obligation(ctx, signing_obligation + 1, p.title, e)) return false;
 
             // A writer's signing starts the first draft.
             if (role_kind == "writer" && !p.draft_due)
@@ -981,15 +1021,22 @@ namespace greenlight::application::career
         std::string reason;
         bool filled = false;
         if (!role_is_filled(conn, role_id, filled, error_message)) return false;
-        if (p.stage != "development" || filled || !c.active) reason = "project_unavailable";
+        if (!role_can_be_filled(p.stage, role_kind) || filled || !c.active) reason = "project_unavailable";
 
         std::int64_t start = 0, end = 0;
+        if (!load_production_dates(conn, p, error_message)) return false;
         role_window(p, role_kind, plan_anchor(p, ctx.now()), ctx.now(), start, end);
         if (reason.empty() && role_is_exclusive(role_kind))
         {
             bool conflict = false;
             if (!exclusive_conflict(conn, person_id, start, end, p.id, conflict, error_message)) return false;
             if (conflict) reason = "schedule_conflict";
+        }
+        if (reason.empty() && role_kind == "composer")
+        {
+            bool full = false;
+            if (!composer_is_full(conn, person_id, full, error_message)) return false;
+            if (full) reason = "schedule_conflict";
         }
         if (reason.empty())
         {
@@ -1252,15 +1299,15 @@ namespace greenlight::application::career
             blocker = 0;
             for (const ContractRow& k : contracts)
             {
-                if (!role_is_exclusive(k.role_kind))
+                if (k.role_kind == "writer")
                 {
-                    out.push_back({k.id, 0, 0, true});
+                    out.push_back({k.id, 0, 0, true}); // the script is written
                     continue;
                 }
                 std::int64_t start = 0, end = 0;
                 role_window(planned, k.role_kind, anchor, now, start, end);
                 bool conflict = false;
-                if (!exclusive_conflict(conn, k.person_id, start, end, p.id, conflict, &e)) return false;
+                if (role_is_exclusive(k.role_kind) && !exclusive_conflict(conn, k.person_id, start, end, p.id, conflict, &e)) return false;
                 if (conflict && blocker == 0) blocker = k.person_id;
                 out.push_back({k.id, start, end, false});
             }
@@ -1323,7 +1370,7 @@ namespace greenlight::application::career
         {
             Sql upd(conn,
                 "UPDATE talent_offer SET status='withdrawn',responded_at=?,response_reason='project_greenlit' "
-                "WHERE status='pending' AND project_role_id IN(SELECT id FROM project_role WHERE project_id=?);");
+                "WHERE status='pending' AND project_role_id IN(SELECT id FROM project_role WHERE project_id=? AND role_kind NOT IN('cinematographer','composer','editor'));");
             upd.i(now).i(p.id);
             if (!upd.exec(&e)) return from_error(e);
         }
@@ -1436,8 +1483,19 @@ namespace greenlight::application::career
             if (!franchise_film_finished(ctx, p.id, movie_id, e)) return false;
             std::int64_t scale = 1;
             if (!money_scale(conn, scale, e)) return false;
-            QualityResult q = compute_quality(in);
-            if (realistic(scale)) widen(q);
+            CrewWork crew;
+            if (!load_crew_work(conn, p.id, crew, e)) return false;
+            BudgetTier tier = BudgetTier::Mid;
+            parse_budget_tier(p.budget_tier, tier);
+            CrewQuality made;
+            if (crew.applies) made = compute_crew_quality(in, crew, p.genre, tier);
+            else made.film = compute_quality(in);
+            QualityResult& q = made.film;
+            if (realistic(scale))
+            {
+                widen(q);
+                for (std::int64_t* score : {&made.cinematography, &made.editing, &made.music, &made.effects}) *score = wide_rating(*score);
+            }
             const std::int64_t overall = q.overall;
             const std::int64_t screenplay = q.screenplay;
             const std::int64_t direction = q.direction;
@@ -1445,12 +1503,22 @@ namespace greenlight::application::career
             const std::int64_t technical = q.technical;
 
             Sql qa(conn, "INSERT INTO quality_assessment(movie_id,rule_version_id,assessed_at,overall_score,visibility) VALUES(?,?,?,?,'hidden');");
-            qa.i(movie_id).i(realistic(scale) ? kRuleRatings : kRuleQuality).i(now).i(overall);
+            qa.i(movie_id).i(crew.applies ? kRuleCrew : (realistic(scale) ? kRuleRatings : kRuleQuality)).i(now).i(overall);
             if (!qa.exec(e)) return false;
             const std::int64_t assessment = pc::last_insert_id(conn);
-            const std::tuple<const char*, std::int64_t, std::int64_t> parts[] = {
-                {"screenplay", screenplay, kWeightScreenplayPct}, {"direction", direction, kWeightDirectionPct},
-                {"acting", acting, kWeightActingPct}, {"technical", technical, kWeightTechnicalPct}};
+            std::vector<std::tuple<const char*, std::int64_t, std::int64_t>> parts;
+            if (crew.applies)
+            {
+                const QualityWeights& w = made.weights;
+                parts = {{"screenplay", screenplay, w.screenplay}, {"direction", direction, w.direction}, {"acting", acting, w.acting}, {"technical", technical, w.technical},
+                         {"cinematography", made.cinematography, w.cinematography}, {"editing", made.editing, w.editing}, {"music", made.music, w.music}};
+                if (w.effects > 0) parts.emplace_back("effects", made.effects, w.effects);
+            }
+            else
+            {
+                parts = {{"screenplay", screenplay, kWeightScreenplayPct}, {"direction", direction, kWeightDirectionPct},
+                         {"acting", acting, kWeightActingPct}, {"technical", technical, kWeightTechnicalPct}};
+            }
             for (const auto& part : parts)
             {
                 Sql qc(conn, "INSERT INTO quality_component(assessment_id,component,score,weight_pct) VALUES(?,?,?,?);");
@@ -1517,7 +1585,22 @@ namespace greenlight::application::career
             {
                 return false;
             }
-            if (std::string(next_kind) == "shooting" && !pay_project_obligations(ctx, p.id, "shooting_start", p.title, e)) return false;
+            if (std::string(next_kind) == "shooting")
+            {
+                Sql late(conn,
+                    "UPDATE talent_offer SET status='withdrawn',responded_at=?,response_reason='too_late' "
+                    "WHERE status='pending' AND project_role_id IN(SELECT id FROM project_role WHERE project_id=? AND role_kind='cinematographer');");
+                late.i(now).i(p.id);
+                if (!late.exec(e) || !pay_project_obligations(ctx, p.id, "shooting_start", p.title, e) || !effects_shooting_started(ctx, p, e)) return false;
+            }
+            else
+            {
+                Sql late(conn,
+                    "UPDATE talent_offer SET status='withdrawn',responded_at=?,response_reason='too_late' "
+                    "WHERE status='pending' AND project_role_id IN(SELECT id FROM project_role WHERE project_id=?);");
+                late.i(now).i(p.id);
+                if (!late.exec(e) || !effects_shooting_ended(ctx, p.id, e)) return false;
+            }
             if (!ctx.schedule(now + length, kPriorityStageEnd, kEventStageEnd, next.id, "{}", e)) return false;
             return ctx.notify_player(p.company_id, "production_update", p.title + ": " + stage_label(next_kind) + " started",
                 std::string(stage_label(task.kind)) + " wrapped. " + stage_label(next_kind) + " is planned for " +
@@ -1537,7 +1620,7 @@ namespace greenlight::application::career
             while (q.next())
             {
                 const std::string role = q.col_t(2);
-                if (role == "director" || stage_kind != "postproduction") out.emplace_back(q.col_i(0), q.col_i(1));
+                if (role == "director" || role == "editor" || stage_kind != "postproduction") out.emplace_back(q.col_i(0), q.col_i(1));
             }
             return q.ok() ? true : q.fail_into(e);
         }
@@ -1709,6 +1792,25 @@ namespace greenlight::application::career
             }
         }
         if (!load_project(conn, task.project_id, p, error_message)) return false;
+        if (task.kind == "postproduction")
+        {
+            // A film is not finished before its effects are.
+            std::optional<std::int64_t> until;
+            std::string house;
+            if (!effects_waited_for(conn, p.id, ctx.now(), until, house, error_message)) return false;
+            if (until.has_value())
+            {
+                const std::int64_t wait = std::max<std::int64_t>(1, (*until - ctx.now() + kMinutesPerDay - 1) / kMinutesPerDay);
+                bool extended = false; // the director and the editor stay with the film if they can
+                if (!try_extend(conn, p, task.kind, wait, extended, error_message)) return false;
+                Sql t(conn, "UPDATE production_task SET planned_end=?,delay_days=delay_days+? WHERE id=?;");
+                t.i(*until).i(wait).i(task.id);
+                return t.exec(error_message) && ctx.schedule(*until, kPriorityStageEnd, kEventStageEnd, task.id, "{\"after_incident\":1}", error_message) &&
+                       ctx.notify_player(p.company_id, "production_update", p.title + " waits for its effects",
+                                         "Everything else is finished. " + house + " still needs " + num(wait) + (wait == 1 ? " day." : " days."),
+                                         "{\"project_id\":" + num(p.id) + ",\"task_id\":" + num(task.id) + "}", error_message);
+            }
+        }
         return advance_stage(ctx, p, task, error_message);
     }
 
@@ -1835,7 +1937,7 @@ namespace greenlight::application::career
         Sql st(conn, "UPDATE project SET stage='cancelled' WHERE id=?;");
         st.i(p.id);
         if (!st.exec(&e)) return from_error(e);
-        if (!franchise_cancelled(ctx, p.id, &e)) return from_error(e);
+        if (!franchise_cancelled(ctx, p.id, &e) || !effects_cancelled(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id, "{\"pay_or_play_minor\":" + num(paid_out) + "}");
     }
 
@@ -1855,16 +1957,27 @@ namespace greenlight::application::career
         std::string e;
         std::vector<ContractRow> contracts;
         if (!active_contracts(conn, p.id, contracts, &e)) return from_error(e);
-        std::int64_t pop_sum = 0, pop_n = 0;
+        std::int64_t pop_sum = 0, pop_n = 0, music = 0;
         for (const ContractRow& k : contracts)
         {
+            if (k.role_kind == "composer")
+            {
+                // Where songs carry films, a known music director is news too.
+                std::string country;
+                Sql q(conn, "SELECT code FROM market WHERE id=?;");
+                q.i(c.home_market_id);
+                if (q.next()) country = q.col_t(0);
+                std::int64_t fame = 0;
+                if (!q.ok() || !person_popularity(conn, k.person_id, c.home_market_id, fame)) return from_error(conn.last_error());
+                music = fame * music_matters_bp(country) / 10'000 / kComposerBuzzDivisor;
+            }
             if (k.role_kind != "director" && k.role_kind != "lead_actor") continue;
             std::int64_t pop = 0;
             if (!person_popularity(conn, k.person_id, c.home_market_id, pop)) return from_error(conn.last_error());
             pop_sum += pop;
             ++pop_n;
         }
-        const std::int64_t buzz = pop_n > 0 ? pop_sum / pop_n / 20 : 0;
+        const std::int64_t buzz = (pop_n > 0 ? pop_sum / pop_n / 20 : 0) + music;
         const std::int64_t now = ctx.now();
         Sql camp(conn,
             "INSERT INTO campaign(project_id,company_id,market_id,kind,budget_minor,currency_code,weeks,started_at,ends_at,status) "
@@ -2162,6 +2275,8 @@ namespace greenlight::application::career
             {StudioAction::DeclineRerelease, "decline_rerelease"},
             {StudioAction::PlanShowcase, "plan_showcase"}, {StudioAction::CancelShowcase, "cancel_showcase"},
             {StudioAction::DenyRumour, "deny_rumour"}, {StudioAction::AskExtraShows, "ask_extra_shows"},
+            {StudioAction::AskEffects, "ask_effects"}, {StudioAction::AcceptEffects, "accept_effects"},
+            {StudioAction::BargainEffects, "bargain_effects"},
         };
     }
 
@@ -2237,6 +2352,7 @@ namespace greenlight::application::career
                 s += "|w" + num(a.showcase_id) + ":" + num(a.rumour_id) + ":" + num(static_cast<std::int64_t>(a.scale.size())) + ":" + a.scale;
                 for (const auto& [kind, id] : a.items) s += "|i" + num(static_cast<std::int64_t>(kind.size())) + ":" + kind + ":" + num(id);
             }
+            if (a.level != 0 || a.bid_id != 0) s += "|e" + num(a.level) + ":" + num(a.bid_id);
             return s;
         }
     }
@@ -2335,6 +2451,9 @@ namespace greenlight::application::career
         case StudioAction::CancelShowcase: r = op_cancel_showcase(ctx, actor, a.showcase_id); break;
         case StudioAction::DenyRumour: r = op_deny_rumour(ctx, actor, a.rumour_id); break;
         case StudioAction::AskExtraShows: r = op_ask_extra_shows(ctx, actor, a.project_id, a.market_id); break;
+        case StudioAction::AskEffects: r = op_ask_effects(ctx, actor, a.project_id, a.level); break;
+        case StudioAction::AcceptEffects: r = op_accept_effects(ctx, actor, a.bid_id); break;
+        case StudioAction::BargainEffects: r = op_bargain_effects(ctx, actor, a.bid_id, a.amount_minor); break;
         default: r = OpResult::error("invalid_command", "Unknown studio action."); break;
         }
         if (r.ok && !sp.release()) return OpResult::error("failed", ctx.conn().last_error());

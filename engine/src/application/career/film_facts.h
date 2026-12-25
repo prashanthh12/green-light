@@ -80,6 +80,8 @@ namespace greenlight::application::career::rights_detail
         std::map<std::int64_t, std::int64_t> awareness;  // from the film's own publicity
         std::optional<std::int64_t> franchise_standing;  // T6.3: of the series it belongs to, if any
         std::int64_t franchise_films = 0;                // how many of them the public has seen
+        bool music_counts = false;                       // T6.10: planned with a composer in mind
+        std::map<std::int64_t, std::int64_t> composer;   // the fame of the composer by market; empty when there is none
     };
     bool load_film(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t now, std::optional<Film>& out, std::string* e);
 

@@ -187,6 +187,20 @@ namespace greenlight::application::career::rights_detail
             }
             if (!q.ok()) return q.fail_into(e);
         }
+        {
+            Sql q(conn, "SELECT EXISTS(SELECT 1 FROM project_role WHERE project_id=? AND role_kind='composer');");
+            q.i(f.project_id);
+            std::int64_t counts = 0;
+            if (!q.one(counts, e)) return false;
+            f.music_counts = counts != 0;
+        }
+        {
+            Sql q(conn,
+                "SELECT r.market_id,r.rating FROM movie_credit c JOIN person_popularity r ON r.person_id=c.person_id WHERE c.movie_id=? AND c.role_kind='composer' ORDER BY r.market_id,r.at_minute;");
+            q.i(movie_id);
+            while (q.next()) f.composer[q.col_i(0)] = q.col_i(1);
+            if (!q.ok()) return q.fail_into(e);
+        }
         std::int64_t scored = 0, score_sum = 0;
         {
             Sql q(conn,

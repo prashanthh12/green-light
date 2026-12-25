@@ -11,12 +11,18 @@ const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
+const EffectsSection = preload("res://scripts/career/effects_section.gd")
 
 const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-production", "shooting": "Shooting",
 	"postproduction": "Post-production", "suspended": "Suspended", "release_ready": "Ready for release",
 	"cancelled": "Cancelled", "released": "Released", "catalogue": "Catalogue"}
-const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
-const ROLE_PROFESSION := {"director": "director", "writer": "writer", "lead_actor": "actor", "supporting_actor": "actor"}
+const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting",
+	"cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
+const CREW_WORK := {"cinematographer": "The DOP (director of photography) decides how the film looks.",
+	"composer": "The music director writes the songs and the score. A famous one makes more people wait for the film, in India above all, and sells its soundtrack.",
+	"editor": "The editor gives the film its pace."}
+const ROLE_PROFESSION := {"director": "director", "writer": "writer", "lead_actor": "actor", "supporting_actor": "actor",
+	"cinematographer": "cinematographer", "composer": "composer", "editor": "editor"}
 const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole", "mega": "Mega"}
 const TASK_LABELS := {"preproduction": "Pre-production", "shooting": "Shooting", "postproduction": "Post-production"}
 const SLATE_FILTERS := [["Active slate", "active"], ["Finished films", "finished"], ["Cancelled", "cancelled"], ["Everything", ""]]
@@ -27,6 +33,7 @@ var app = null
 
 var _projects = null
 var _detail: VBoxContainer
+var _effects = null  # the effects section on screen, or null
 var _selected_id: int = 0
 var _money: Dictionary = {"symbol": "", "scale": 2}
 var _catalogue: Dictionary = {}
@@ -240,6 +247,11 @@ func _render_detail() -> void:
 
 	_render_formats(p)
 	_render_team(p)
+	_effects = EffectsSection.new()
+	_detail.add_child(_effects)
+	if not _effects.setup(self, p, _catalogue.get("effects", {})):
+		_effects.queue_free()
+		_effects = null
 	_render_history(p)
 
 
@@ -491,10 +503,14 @@ func _render_team(p: Dictionary) -> void:
 		line.add_theme_constant_override("separation", 8)
 		_detail.add_child(line)
 		var kind := String(r.get("role_kind", ""))
-		var label := "%s%s" % [ROLE_LABELS.get(kind, kind), " %d" % int(r.get("billing_order", 1)) if kind != "director" and kind != "writer" else ""]
+		var crew := CREW_WORK.has(kind)
+		var label := "%s%s" % [ROLE_LABELS.get(kind, kind), " %d" % int(r.get("billing_order", 1)) if kind in ["lead_actor", "supporting_actor"] else ""]
 		var role_lbl := Label.new()
 		role_lbl.text = label + (" *" if int(r.get("required", 0)) == 1 else "")
-		role_lbl.custom_minimum_size = Vector2(110, 32)
+		role_lbl.custom_minimum_size = Vector2(122, 32)
+		if crew:
+			role_lbl.tooltip_text = CREW_WORK[kind]
+			role_lbl.mouse_filter = Control.MOUSE_FILTER_PASS
 		role_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		role_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
 		line.add_child(role_lbl)
@@ -514,18 +530,20 @@ func _render_team(p: Dictionary) -> void:
 			line.add_child(withdraw)
 		else:
 			who.text = "Open" if r.get("performer_name") == null else "Open, last played by %s" % r.get("performer_name")
+			if crew:
+				who.text = "Open. Without one, your studio's own people do it" if int(r.get("can_fill", 0)) == 1 else "Your studio's own people"
 			who.tooltip_text = who.text
 			who.mouse_filter = Control.MOUSE_FILTER_PASS
 			who.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
-			if castable:
+			if int(r.get("can_fill", 0)) == 1:
 				var cast := Button.new()
-				cast.text = "Cast…"
+				cast.text = "Hire…" if crew else "Cast…"
 				var role_row: Dictionary = r
 				cast.pressed.connect(func() -> void: _open_cast(role_row, String(p.get("title", ""))))
 				line.add_child(cast)
 		if not characters.is_empty() and kind in ["lead_actor", "supporting_actor"]:
 			_character_choice(line, r, characters)
-	_detail.add_child(CareerTheme.muted("* required before a greenlight. Directors and cast are booked exclusively for their production dates.", 11))
+	_detail.add_child(CareerTheme.muted("* required before a greenlight. The cast signs before it; a DOP can join until shooting starts, a music director and an editor until it ends. A music director works on several films at a time, everybody else on one.", 11))
 
 
 # The characters a film of a franchise can use: its own, and those of the franchise it meets.
@@ -958,7 +976,7 @@ func _open_cast(role_row: Dictionary, project_title: String) -> void:
 	_cast_person = {}
 	_cast_quote = 0
 	var kind := String(role_row.get("role_kind", ""))
-	_cast_dialog.title = "Casting - %s for %s" % [ROLE_LABELS.get(kind, kind), project_title]
+	_cast_dialog.title = "%s - %s for %s" % ["Hiring" if CREW_WORK.has(kind) else "Casting", ROLE_LABELS.get(kind, kind), project_title]
 	_cast_table.set_filter("role", ROLE_PROFESSION.get(kind, "actor"))
 	_cast_pct.value = 100
 	_cast_audition_btn.visible = kind == "lead_actor" or kind == "supporting_actor"
@@ -982,7 +1000,8 @@ func _update_cast_info() -> void:
 	_cast_offer_btn.disabled = not ready
 	_cast_audition_btn.disabled = _cast_person.is_empty()
 	if _cast_person.is_empty():
-		_cast_info.text = "Pick someone to see their asking fee. Popularity and past audience reception drive what they ask."
+		_cast_info.text = "%sPick someone to see their asking fee. Popularity and past audience reception drive what they ask." % (
+			String(CREW_WORK.get(String(_cast_role.get("role_kind", "")), "")) + " " if CREW_WORK.has(String(_cast_role.get("role_kind", ""))) else "")
 	elif _cast_quote <= 0:
 		_cast_info.text = "%s: no quote available." % _cast_person.get("name", "")
 	else:

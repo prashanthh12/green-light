@@ -758,7 +758,7 @@ namespace
 
     bool md001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
         const fs::path root = fresh_dir("md001");
         std::string uuid, outlets;
         std::uint64_t print = 0;
@@ -842,6 +842,7 @@ namespace
         CHECK(pc::migrate_career_database(c, t65, std::string(), nullptr, &e), "migrate to 12: " + e);
         std::string path = plat::utf8_from_path(from);
         for (std::size_t i = path.find('\''); i != std::string::npos; i = path.find('\'', i + 2)) path.insert(i, "'");
+        REQUIRE(older_saves::remove_crew_from<SqliteConnection>(path, &why));
         CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("ATTACH '" + path + "' AS src;").c_str()), "attach: " + c.last_error());
         CHECK(c.execute("BEGIN;"), "begin");
         std::vector<std::string> triggers;
@@ -873,7 +874,7 @@ namespace
         const fs::path root = fresh_dir("md003");
         fs::create_directories(root / s->uuid);
         REQUIRE(downgrade_to_12(s->root / s->uuid / "career.sqlite3", root / s->uuid / "career.sqlite3", why));
-        const std::string digest = "SELECT (SELECT count(*)||':'||sum(id)||':'||sum(awareness)||':'||sum(anticipation)||':'||sum(COALESCE(campaign_id,0)) FROM audience_snapshot)||'/'||(SELECT count(*)||':'||sum(debit_minor) FROM journal_line)||'/'||"
+        const std::string digest = "SELECT (SELECT count(*)||':'||sum(id)||':'||sum(awareness)||':'||sum(anticipation)||':'||sum(COALESCE(campaign_id,0)) FROM audience_snapshot)||'/'||(SELECT count(*)||':'||sum(debit_minor) FROM " + std::string(older_saves::kLines) + ")||'/'||"
                                    "(SELECT count(*)||':'||sum(greenlit_at) FROM project_plan)||'/'||(SELECT count(*) FROM release_run)||'/'||(SELECT count(*)||':'||sum(due_minute) FROM scheduled_event)||'/'||(SELECT count(*) FROM inbox_item);";
         std::string before;
         {
@@ -887,8 +888,8 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
-        CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='media.daily' AND state='pending';") == 1 && c.execute("SAVEPOINT x;") && c.execute("DELETE FROM scheduled_event WHERE kind IN('media.daily','industry.generations','industry.screens');"), "the press starts work");
+        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
+        CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='media.daily' AND state='pending';") == 1 && c.execute("SAVEPOINT x;") && c.execute("DELETE FROM scheduled_event WHERE kind IN('media.daily','industry.generations','industry.screens','effects.year');"), "the press starts work");
         CHECK(text_scalar(c, digest) == before, "every snapshot, entry, plan, run, event and letter is as it was");
         CHECK(c.execute("ROLLBACK TO x;") && c.execute("RELEASE x;"), "put back");
         CHECK(news(c, "1") == 0, "it does not write about the past");
@@ -1249,6 +1250,17 @@ namespace
             const ac::CommandResult r = plan_show(*svc, "Lantern Night", "stream", held, {{"reveal", s->next}});
             CHECK(r.ok, r.error);
             if (v == 2) CHECK(c.execute(("UPDATE rumour SET denied_at=" + n(state_of(*svc).current_minute) + " WHERE id=" + n(talk) + ";").c_str()), "denied");
+            REQUIRE(advance_to(*svc, held - kDay, why));
+            if (v == 0)
+            {
+                // In three weeks somebody may well guess it by chance. In the world of the secret such a guess names another studio.
+                const std::string rival = "(SELECT min(s.company_id) FROM studio_profile s JOIN company o ON o.id=s.company_id WHERE o.status='active' AND s.company_id<>" + kPlayer + ")";
+                const std::string fixed = text_scalar(c, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='rumour_fixed';");
+                CHECK(!fixed.empty() && c.execute("DROP TRIGGER rumour_fixed;"), "the test may change what was said");
+                CHECK(c.execute(("UPDATE rumour SET company_id=" + rival + " WHERE status='open' AND claim='project' AND company_id=" + kPlayer + ";").c_str()), "guesses: " + c.last_error());
+                CHECK(c.execute((fixed + ";").c_str()), "from here on nobody may");
+                CHECK(scalar(c, "SELECT count(*) FROM rumour WHERE status='open' AND claim='project' AND company_id=" + kPlayer + ";") == 0, "nobody knows on the eve");
+            }
             REQUIRE(advance_to(*svc, held, why));
             reaction[v] = scalar(c, "SELECT reaction FROM showcase_item WHERE showcase_id=" + n(r.entity_id) + ";");
             awareness[v] = change_by(c, s->next, home_market(*svc), "showcase").awareness;

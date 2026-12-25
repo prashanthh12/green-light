@@ -117,7 +117,8 @@ namespace greenlight::application::career
         Ott = 3,
         Television = 4,
         Music = 5,
-        Goods = 6
+        Goods = 6,
+        Effects = 7
     };
 
     /** Never one of the real companies the word lists could spell by chance. */

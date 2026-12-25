@@ -693,7 +693,7 @@ namespace
 
     bool pf001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
         const fs::path root = fresh_dir("pf001");
         std::string uuid;
         std::string networks;
@@ -798,6 +798,7 @@ namespace
         CHECK(pc::migrate_career_database(c, t64, std::string(), nullptr, &e), "migrate to 7: " + e);
         std::string path = plat::utf8_from_path(from);
         for (std::size_t i = path.find('\''); i != std::string::npos; i = path.find('\'', i + 2)) path.insert(i, "'");
+        REQUIRE(older_saves::remove_crew_from<SqliteConnection>(path, &why));
         CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("ATTACH '" + path + "' AS src;").c_str()), "attach: " + c.last_error());
         CHECK(scalar(c, older_saves::kOpenedReturns) == 0, "no return has opened its bookings yet");
         CHECK(c.execute("BEGIN;"), "begin");
@@ -887,7 +888,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.4 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
         CHECK(text_scalar(c, digest) == before, "no show day, booking, programme or version is lost: " + before + " vs " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM show_day WHERE format<>'2d')+(SELECT count(*) FROM booking_day WHERE format<>'2d')+"
                         "(SELECT count(*) FROM programme_week WHERE format<>'2d')+(SELECT count(*) FROM movie_version WHERE method<>'original');") == 0,

@@ -701,7 +701,7 @@ namespace
 
     bool fr001_history(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
         const fs::path root = fresh_dir("fr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -788,6 +788,7 @@ namespace
         CHECK(pc::migrate_career_database(c, t62, std::string(), nullptr, &e), "migrate to 10: " + e);
         std::string path = plat::utf8_from_path(from);
         for (std::size_t i = path.find('\''); i != std::string::npos; i = path.find('\'', i + 2)) path.insert(i, "'");
+        REQUIRE(older_saves::remove_crew_from<SqliteConnection>(path, &why));
         CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("ATTACH '" + path + "' AS src;").c_str()), "attach: " + c.last_error());
         CHECK(scalar(c, older_saves::kOpenedReturns) == 0, "no return has opened its bookings yet");
         CHECK(c.execute("BEGIN;"), "begin");
@@ -849,7 +850,7 @@ namespace
         fs::create_directories(root10 / uuid);
         REQUIRE(downgrade_to_10(root11 / uuid / "career.sqlite3", root10 / uuid / "career.sqlite3", why));
         const std::string digest = "SELECT (SELECT group_concat(title,'|') FROM (SELECT title FROM movie ORDER BY id))||'/'||(SELECT group_concat(working_title,'|') FROM (SELECT working_title FROM project ORDER BY id))||'/'||"
-                                   "(SELECT count(*)||':'||sum(debit_minor) FROM journal_line)||'/'||(SELECT count(*)||':'||COALESCE(sum(awareness),0)||':'||COALESCE(sum(anticipation),0) FROM audience_snapshot)||'/'||"
+                                   "(SELECT count(*)||':'||sum(debit_minor) FROM " + std::string(older_saves::kLines) + ")||'/'||(SELECT count(*)||':'||COALESCE(sum(awareness),0)||':'||COALESCE(sum(anticipation),0) FROM audience_snapshot)||'/'||"
                                    "(SELECT count(*)||':'||sum(production_budget_minor)||':'||count(greenlit_at) FROM project_plan);";
         std::string before;
         {
@@ -862,7 +863,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(c, "PRAGMA user_version;") == 18, "upgraded to schema 18");
         CHECK(text_scalar(c, digest) == before, "every title, entry, plan and snapshot is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE origin='generated_history';") >= 5, "series are found among the old films");
         REQUIRE(check_all(c, why));

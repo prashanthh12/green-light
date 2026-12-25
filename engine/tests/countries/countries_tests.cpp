@@ -550,7 +550,7 @@ namespace
             const std::int64_t m = market_of(c, t.code), screens = screens_in(c, m);
             CHECK(m > 0 && screens == t.screens, std::string(t.name) + " has " + n(screens) + " screens, not " + n(t.screens));
             CHECK(count_in(c, m, "distributor") >= 2U && count_in(c, m, "exhibitor") >= 2U && count_in(c, m, "studio") >= 1U, std::string("companies in ") + t.name);
-            CHECK(scalar(c, "SELECT count(DISTINCT f.profession) FROM person p JOIN person_profession f ON f.person_id=p.id AND f.is_primary=1 WHERE p.home_market_id=" + n(m) + ";") == 3, std::string("actors, directors and writers in ") + t.name);
+            CHECK(scalar(c, "SELECT count(DISTINCT f.profession) FROM person p JOIN person_profession f ON f.person_id=p.id AND f.is_primary=1 WHERE p.home_market_id=" + n(m) + ";") == 6, std::string("six professions in ") + t.name);
             CHECK(scalar(c, "SELECT count(*) FROM market_genre_affinity WHERE market_id=" + n(m) + ";") > 0 && scalar(c, "SELECT count(*) FROM market_exhibition WHERE market_id=" + n(m) + ";") == 1, std::string("taste and taxes in ") + t.name);
             CHECK(std::string(t.currency_code) == "USD" || scalar(c, "SELECT count(*) FROM exchange_rate WHERE currency_code='" + std::string(t.currency_code) + "';") > 0, std::string("a rate for ") + t.currency_code);
             // Special halls follow the visitors: about as many as busy cinemas would have, and none where there is no chain large enough.
@@ -815,6 +815,8 @@ namespace
             // Subtitled or dubbed, in English or in another language: each foreign film meets the taste of the country.
             const std::string foreign = " FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie_version v ON v.id=r.version_id JOIN company co ON co.id=r.producer_id WHERE rm.market_id=" + n(egypt) +
                                         " AND r.kind='original' AND v.language_code<>'ara' AND co.home_market_id<>" + n(egypt);
+            // In a world of four countries a few months can pass without one, so it waits for up to half a year more.
+            for (int month = 0; month < 6 && scalar(w, "SELECT count(*)" + foreign + ";") == 0; ++month) REQUIRE(advance_days(*svc, 30, why));
             const std::int64_t films = scalar(w, "SELECT count(*)" + foreign + ";");
             const auto taste_for = [&](const std::string& language) {
                 const std::int64_t taste = svc == &now ? 3'500 : 7'000;

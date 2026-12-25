@@ -303,7 +303,7 @@ namespace
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
             const std::int64_t markets = scalar(c, "SELECT count(*) FROM market;");
-            CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+            CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
             CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=19;") == "t6-awards-1/provisional",
                   "awards rule version registered as provisional");
             CHECK(scalar(c, "SELECT count(*) FROM award_body WHERE scope='national';") == markets, "one national body per market");
@@ -393,7 +393,7 @@ namespace
         std::string e;
         CHECK(svc5.open_career(uuid5, &e), "open T5 save: " + e);
         SqliteConnection& c5 = svc5.writer();
-        CHECK(scalar(c5, "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(c5, "PRAGMA user_version;") == 18, "upgraded to schema 18");
         CHECK(text_scalar(c5, "SELECT reason||'/'||run_id||'/'||after_rating FROM reputation_history;") == "release_verdict/77/5240",
               "reputation history kept through the table rebuild");
         CHECK(text_scalar(c5, "SELECT awareness||'/'||anticipation||'/'||source FROM audience_snapshot WHERE project_id=9001;") == "1234/2345/announcement",
@@ -438,7 +438,7 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM award_body b WHERE (SELECT count(*) FROM award_event e WHERE e.body_id=b.id AND e.status='open')<>1;") == 0,
               "every body has its next edition open");
         CHECK(scalar(c, "SELECT count(*) FROM award_event e JOIN award_body b ON b.id=e.body_id WHERE e.status IN('nominated','complete') AND "
-                        "(SELECT count(*) FROM award_category c WHERE c.award_event_id=e.id)<>CASE b.scope WHEN 'festival' THEN 2 ELSE 5 END;") == 0,
+                        "(SELECT count(*) FROM award_category c WHERE c.award_event_id=e.id AND c.code NOT IN('best_cinematography','best_music','best_editing','best_effects'))<>CASE b.scope WHEN 'festival' THEN 2 ELSE 5 END;") == 0,
               "five categories per held award, two prizes per held festival");
         CHECK(scalar(c, "SELECT count(*) FROM award_category c JOIN award_event e ON e.id=c.award_event_id WHERE e.status='skipped';") == 0,
               "skipped editions have no categories");
@@ -482,7 +482,7 @@ namespace
                   "SELECT count(*) FROM award_nomination n JOIN award_category c ON c.id=n.category_id WHERE c.subject_kind='person' AND NOT EXISTS("
                   "SELECT 1 FROM movie_credit mc WHERE mc.movie_id=n.movie_id AND mc.person_id=n.person_id AND mc.role_kind="
                   "CASE c.code WHEN 'best_director' THEN 'director' WHEN 'best_lead' THEN 'lead_actor' WHEN 'best_supporting' THEN 'supporting_actor' "
-                  "ELSE 'writer' END);") == 0,
+                  "WHEN 'best_cinematography' THEN 'cinematographer' WHEN 'best_music' THEN 'composer' WHEN 'best_editing' THEN 'editor' ELSE 'writer' END);") == 0,
               "person nominees hold the judged credit on that film");
         CHECK(scalar(c, "SELECT count(*) FROM award_nomination n JOIN award_category c ON c.id=n.category_id WHERE (c.subject_kind='movie')<>(n.person_id IS NULL);") == 0,
               "film categories nominate films, craft categories people");
@@ -496,19 +496,25 @@ namespace
               "a film premieres at one festival at most");
         // Effects: one reputation entry per nomination, selection and win, each tied to its nomination.
         const std::string award_scope = "JOIN award_category c ON c.id=n.category_id JOIN award_event e ON e.id=c.award_event_id JOIN award_body b ON b.id=e.body_id";
-        CHECK(scalar(c, "SELECT count(*) FROM reputation_history WHERE reason='award_nomination';") ==
+        // A company that made the visual effects shares in its film's nomination and win (T6.10); its own entries are looked at apart.
+        const std::string studios = " AND company_id NOT IN(SELECT company_id FROM effects_house)";
+        CHECK(scalar(c, "SELECT count(*) FROM reputation_history WHERE reason='award_nomination'" + studios + ";") ==
                   scalar(c, "SELECT count(*) FROM award_nomination n " + award_scope + " WHERE b.scope<>'festival';"),
               "one reputation entry per award nomination");
+        CHECK(scalar(c, "SELECT count(*) FROM reputation_history h WHERE h.reason LIKE 'award%' AND h.company_id IN(SELECT company_id FROM effects_house) AND NOT EXISTS(SELECT 1 FROM award_nomination an "
+                        "JOIN award_category k ON k.id=an.category_id AND k.code='best_effects' JOIN movie mv ON mv.id=an.movie_id JOIN effects_contract x ON x.project_id=mv.project_id AND x.status='delivered' "
+                        "WHERE an.id=h.award_nomination_id AND x.house_id=h.company_id);") == 0,
+              "effects companies gain by the films they worked on");
         CHECK(scalar(c, "SELECT count(*) FROM reputation_history WHERE reason='festival_selection';") ==
                   scalar(c, "SELECT count(*) FROM award_nomination n JOIN award_category c ON c.id=n.category_id WHERE c.code='grand_prize';"),
               "one reputation entry per festival selection");
-        CHECK(scalar(c, "SELECT count(*) FROM reputation_history WHERE reason IN('award_win','festival_prize');") == scalar(c, "SELECT count(*) FROM award_result;"),
+        CHECK(scalar(c, "SELECT count(*) FROM reputation_history WHERE reason IN('award_win','festival_prize')" + studios + ";") == scalar(c, "SELECT count(*) FROM award_result;"),
               "one reputation entry per win");
-        CHECK(scalar(c, "SELECT count(*) FROM reputation_history h JOIN award_nomination an ON an.id=h.award_nomination_id WHERE h.company_id<>an.company_id;") == 0,
+        CHECK(scalar(c, "SELECT count(*) FROM reputation_history h JOIN award_nomination an ON an.id=h.award_nomination_id WHERE h.company_id<>an.company_id AND h.company_id NOT IN(SELECT company_id FROM effects_house);") == 0,
               "reputation moves for the nominated studio");
         CHECK(scalar(c, "SELECT count(*) FROM reputation_history h JOIN award_result ar ON ar.nomination_id=h.award_nomination_id "
                         "JOIN award_category ac ON ac.id=ar.category_id JOIN award_event e ON e.id=ac.award_event_id JOIN award_body b ON b.id=e.body_id "
-                        "WHERE h.reason IN('award_win','festival_prize') AND h.after_rating<10000 AND h.after_rating-h.before_rating<>"
+                        "WHERE h.reason IN('award_win','festival_prize') AND h.company_id NOT IN(SELECT company_id FROM effects_house) AND h.after_rating<10000 AND h.after_rating-h.before_rating<>"
                         "CASE WHEN ac.code='grand_prize' THEN 120 WHEN ac.code='jury_prize' THEN 60 WHEN b.scope='international' THEN "
                         "CASE ac.code WHEN 'best_film' THEN 250 ELSE 80 END ELSE CASE ac.code WHEN 'best_film' THEN 150 ELSE 50 END END;") == 0,
               "wins move reputation by their scope and category");
@@ -606,7 +612,8 @@ namespace
                   "replayed reads agree");
             winners += int_of(a.rows[i], "is_winner");
         }
-        CHECK(winners == 5, "five winners shown for a held award");
+        CHECK(winners >= 5 && winners == scalar(svc->writer(), "SELECT count(*) FROM award_category WHERE award_event_id=(SELECT award_event_id FROM award_category c JOIN award_nomination o ON o.category_id=c.id WHERE o.id=" + n(int_of(a.rows[0], "id")) + ");"),
+              "a winner shown for every category of a held award");
         return true;
     }
 
@@ -737,7 +744,7 @@ namespace
                     (long long)films.size(), nominations_ms, ceremony_ms);
         CHECK(text_scalar(ca, "SELECT status FROM award_event WHERE id=" + n(ev) + ";") == "complete", "ceremony held");
         CHECK(scalar(ca, "SELECT count(*) FROM award_result r JOIN award_category c ON c.id=r.category_id WHERE c.award_event_id=" + n(ev) +
-                         " AND r.prize_minor>0;") == 5,
+                         " AND r.prize_minor>0;") == scalar(ca, "SELECT count(*) FROM award_category WHERE award_event_id=" + n(ev) + ";"),
               "every winner paid a prize");
         CHECK(nominations_ms < 2000.0 && ceremony_ms < 2000.0, "award days within budget");
         return true;

@@ -1,4 +1,5 @@
 #include "awards.h"
+#include "crew.h"
 
 #include "exchange_rates.h"
 
@@ -56,6 +57,7 @@ namespace greenlight::application::career
             const char* name;
             const char* subject_kind;
             const char* role_kind; // credited role judged (nullptr: the film)
+            const char* component = nullptr; // T6.10: the part of the film judged; only films that have it can win
         };
         const CategoryDef kAwardCategories[] = {
             {"best_film", "Best Film", "movie", nullptr},
@@ -63,6 +65,10 @@ namespace greenlight::application::career
             {"best_lead", "Best Lead Performance", "person", "lead_actor"},
             {"best_supporting", "Best Supporting Performance", "person", "supporting_actor"},
             {"best_screenplay", "Best Screenplay", "person", "writer"},
+            {"best_cinematography", "Best Cinematography", "person", "cinematographer", "cinematography"},
+            {"best_music", "Best Music", "person", "composer", "music"},
+            {"best_editing", "Best Editing", "person", "editor", "editing"},
+            {"best_effects", "Best Visual Effects", "movie", nullptr, "effects"},
         };
         const CategoryDef kFestivalCategories[] = {
             {"grand_prize", "Grand Prize", "movie", nullptr},
@@ -541,7 +547,7 @@ namespace greenlight::application::career
             };
             if (cat.role_kind == nullptr)
             {
-                out = f.overall;
+                out = cat.component == nullptr ? f.overall : (comp(cat.component) * 85 + f.overall * 15) / 100;
                 return true;
             }
             const std::string code = cat.code;
@@ -556,6 +562,10 @@ namespace greenlight::application::career
             {
                 out = (comp("screenplay") * 60 + f.overall * 25 + craft * 15) / 100;
             }
+            else if (cat.component != nullptr)
+            {
+                out = (comp(cat.component) * 60 + f.overall * 25 + craft * 15) / 100;
+            }
             else
             {
                 std::int64_t performance = craft;
@@ -568,6 +578,16 @@ namespace greenlight::application::career
                 out = (performance * 50 + comp("acting") * 30 + f.overall * 20) / 100;
             }
             return true;
+        }
+
+        /** The company that made a film's effects; 0 when nobody was hired. */
+        bool effects_house_of(SqliteConnection& conn, std::int64_t movie, std::int64_t& out, std::string* e)
+        {
+            out = 0;
+            Sql q(conn, "SELECT k.house_id FROM effects_contract k JOIN movie mv ON mv.project_id=k.project_id WHERE mv.id=? AND k.status='delivered';");
+            q.i(movie);
+            if (q.next()) out = q.col_i(0);
+            return q.ok() ? true : q.fail_into(e);
         }
 
         std::string list_line(const std::string& category, const std::string& person, const std::string& title)
@@ -908,11 +928,6 @@ namespace greenlight::application::career
             for (std::size_t ci = 0; ci < cat_count; ++ci)
             {
                 const CategoryDef& cat = cats[ci];
-                Sql ic(conn, "INSERT INTO award_category(award_event_id,code,name,subject_kind,display_order) VALUES(?,?,?,?,?);");
-                ic.i(ev.id).t(cat.code).t(cat.name).t(cat.subject_kind).i(++order);
-                if (!ic.exec(e)) return false;
-                const std::int64_t category_id = pc::last_insert_id(conn);
-
                 std::vector<Candidate> pool;
                 if (fest && ci > 0)
                 {
@@ -920,7 +935,7 @@ namespace greenlight::application::career
                 }
                 else
                 {
-                    const std::int64_t audience_w = fest ? 0 : (cat.role_kind == nullptr ? kFilmAudienceWeightPct : kCraftAudienceWeightPct);
+                    const std::int64_t audience_w = fest ? 0 : (cat.role_kind == nullptr && cat.component == nullptr ? kFilmAudienceWeightPct : kCraftAudienceWeightPct);
                     for (const Film& f : films)
                     {
                         std::int64_t half = 0, bonus = 0;
@@ -930,6 +945,13 @@ namespace greenlight::application::career
                             bonus = campaign_bonus(*f.campaign, half);
                         }
                         std::vector<std::int64_t> people;
+                        if (cat.component != nullptr && f.components.count(cat.component) == 0U) continue;
+                        if (cat.role_kind == nullptr && cat.component != nullptr)
+                        {
+                            std::int64_t house = 0;
+                            if (!effects_house_of(conn, f.movie_id, house, e)) return false;
+                            if (house == 0) continue;
+                        }
                         if (cat.role_kind == nullptr) people.push_back(0);
                         else if (!credited(conn, f.movie_id, cat.role_kind, people, e)) return false;
                         for (std::int64_t person : people)
@@ -951,6 +973,12 @@ namespace greenlight::application::career
                     if (static_cast<std::int64_t>(pool.size()) > keep) pool.resize(static_cast<std::size_t>(keep));
                     if (fest) lineup = pool;
                 }
+                // The year's films may have been made before there were music directors or effects companies to name.
+                if (cat.component != nullptr && pool.empty()) continue;
+                Sql ic(conn, "INSERT INTO award_category(award_event_id,code,name,subject_kind,display_order) VALUES(?,?,?,?,?);");
+                ic.i(ev.id).t(cat.code).t(cat.name).t(cat.subject_kind).i(++order);
+                if (!ic.exec(e)) return false;
+                const std::int64_t category_id = pc::last_insert_id(conn);
                 for (const Candidate& c : pool)
                 {
                     Sql in(conn,
@@ -998,12 +1026,18 @@ namespace greenlight::application::career
                         if (!move_reputation(conn, c.producer_id, now, kReputationPerNomination, "award_nomination", nomination_id, e)) return false;
                         if (c.person_id > 0 && !raise_popularity(conn, c.person_id, ev.market_id, now, kPopularityPerNomination, e)) return false;
                     }
+                    if (!fest && cat.role_kind == nullptr && cat.component != nullptr)
+                    {
+                        std::int64_t house = 0;
+                        if (!effects_house_of(conn, c.movie_id, house, e)) return false;
+                        if (house != 0 && house != c.producer_id && !move_reputation(conn, house, now, kHouseReputationPerNomination, "award_nomination", nomination_id, e)) return false;
+                    }
                     if (c.producer_id == player)
                     {
                         ++my_count;
                         mine += fest ? "\n- " + title : list_line(cat.name, person_name, title);
                     }
-                    if (cat.role_kind == nullptr) headline += "\n- " + title + " (" + company_name(conn, c.producer_id) + ")";
+                    if (cat.role_kind == nullptr && cat.component == nullptr) headline += "\n- " + title + " (" + company_name(conn, c.producer_id) + ")";
                 }
             }
             {
@@ -1128,6 +1162,12 @@ namespace greenlight::application::career
                 const bool grand = w.code == "grand_prize";
                 return add_buzz(conn, w.movie_id, ev.market_id, now, grand ? kBuzzGrandPrizeHost : kBuzzGrandPrizeHost / 2,
                                 grand ? kBuzzGrandPrizeAbroad : kBuzzGrandPrizeAbroad / 2, e);
+            }
+            if (w.code == "best_effects")
+            {
+                std::int64_t house = 0;
+                if (!effects_house_of(conn, w.movie_id, house, e)) return false;
+                return house == 0 || house == w.company_id || move_reputation(conn, house, now, kHouseReputationPerWin, "award_win", w.id, e);
             }
             if (w.person_id <= 0) return true;
             if (!ev.international()) return raise_popularity(conn, w.person_id, ev.market_id, now, pop, e);

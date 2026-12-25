@@ -74,6 +74,7 @@ namespace godot
         Dictionary get_clash_outlook(int64_t market_id, int64_t week_from);
         Dictionary get_showcase_options();
         Dictionary get_crossover_quote(int64_t film_id);
+        Dictionary get_effects_options(int64_t project_id);
         int64_t submit_export(const String &destination_path);
         int64_t submit_import(const String &source_path, bool replace_existing = false);
         void request_cancel();

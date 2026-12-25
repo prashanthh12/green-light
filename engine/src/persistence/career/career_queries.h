@@ -40,13 +40,14 @@ namespace greenlight::persistence::career
                                     // T6.7: company_profile, studio_years, studio_ranking, industry_years, industry_changes, market_years
                                     // T6.8: cinebook_films, cinebook_countries, cinebook_days, cinebook_chains, cinebook_requests, cinebook_daily,
                                     // cinebook_records, cinebook_milestones
+                                    // T6.10: effects_bids, effects_contracts, effects_films
                                     // T6.1: formats, format_networks, box_office_formats, movie_versions, mastering_jobs
         std::int64_t offset = 0;
         std::int32_t limit = 50;    // 1..500
         std::string sort;           // whitelisted per kind; empty = default
         bool ascending = true;
         std::int64_t market_id = 0; // 0 = any
-        std::string role;           // companies: studio/distributor/exhibitor/ott; people: actor/director/writer;
+        std::string role;           // companies: studio/distributor/exhibitor/ott/effects; people: actor/director/writer/cinematographer/composer/editor;
                                     // box_office_daily, cinebook, cinebook_hourly: "all" for one row for all countries together
         std::string text;           // name/title contains (case-insensitive ASCII)
         std::string state;          // people: working/leaving/retired; companies: active/closed; empty = all

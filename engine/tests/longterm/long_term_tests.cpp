@@ -24,6 +24,7 @@
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
 #include "../support/exchange_checks.h"
+#include "../support/older_saves.h"
 
 #include <algorithm>
 #include <chrono>
@@ -477,7 +478,7 @@ namespace
                         "AND p.status='active';") == 0, "a first film is a debut");
         // Studios.
         CHECK(scalar(c, "SELECT count(*) FROM company WHERE (status='failed')<>(closed_at IS NOT NULL);") == 0 && status_of(c, "company", scalar(c, std::string("SELECT ") + kPlayer + ";")) == "active", "the player's studio never closes");
-        CHECK(scalar(c, "SELECT count(*) FROM company c WHERE (c.status='failed')<>EXISTS(SELECT 1 FROM industry_change i WHERE i.company_id=c.id AND i.kind='studio_closed' AND i.at_minute=c.closed_at);") == 0, "every closing is on record");
+        CHECK(scalar(c, "SELECT count(*) FROM company c WHERE (c.status='failed')<>EXISTS(SELECT 1 FROM industry_change i WHERE i.company_id=c.id AND i.kind IN('studio_closed','effects_closed') AND i.at_minute=c.closed_at);") == 0, "every closing is on record");
         CHECK(scalar(c, "SELECT count(*) FROM company c JOIN project p ON p.lead_company_id=c.id WHERE c.status='failed' AND (p.stage NOT IN('released','catalogue','cancelled') OR p.created_at>c.closed_at);") == 0, "a closed studio leaves nothing half done");
         CHECK(scalar(c, "SELECT count(*) FROM company c WHERE c.status='failed' AND (EXISTS(SELECT 1 FROM project_pitch t WHERE t.to_company_id=c.id AND t.status='pending') OR EXISTS(SELECT 1 FROM license_negotiation x WHERE x.producer_id=c.id AND x.status='open') OR "
                         "EXISTS(SELECT 1 FROM ancillary_talk x WHERE x.status='open' AND c.id IN(x.seller_id,x.buyer_id)) OR EXISTS(SELECT 1 FROM release_run r WHERE r.producer_id=c.id AND r.status IN('planned','booking','playing')));") == 0,
@@ -552,7 +553,7 @@ namespace
 
     bool lt001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
+        CHECK(pc::latest_career_schema_version() == 18, "migration 018 is the latest");
         const fs::path root = fresh_dir("lt001");
         std::string uuid, courses;
         std::uint64_t print = 0;
@@ -563,7 +564,7 @@ namespace
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
             const std::int64_t markets = scalar(c, "SELECT count(*) FROM market;");
-            CHECK(scalar(c, "SELECT count(*) FROM industry_base;") == 4 * markets && scalar(c, "SELECT sum(number) FROM industry_base WHERE kind='actor';") == 200 && scalar(c, "SELECT sum(number) FROM industry_base WHERE kind='director';") == 50 &&
+            CHECK(scalar(c, "SELECT count(*) FROM industry_base;") == 7 * markets && scalar(c, "SELECT sum(number) FROM industry_base WHERE kind='actor';") == 200 && scalar(c, "SELECT sum(number) FROM industry_base WHERE kind='director';") == 50 &&
                       scalar(c, "SELECT sum(number) FROM industry_base WHERE kind='writer';") == 75 && scalar(c, "SELECT sum(number) FROM industry_base WHERE kind='studio';") == 25, "everybody is counted once, the player's studio not at all");
             CHECK(scalar(c, "SELECT count(*) FROM market_course WHERE from_minute=(SELECT start_minute FROM career) AND from_admissions_milli=(SELECT admissions_per_capita_milli FROM market_snapshot s WHERE s.market_id=market_course.market_id);") == markets, "every country starts on a course");
             for (const char* t : {"industry_change", "market_year", "studio_year"}) CHECK(scalar(c, std::string("SELECT count(*) FROM ") + t + ";") == 0, std::string("nothing has changed yet: ") + t);
@@ -637,6 +638,7 @@ namespace
             CHECK(pc::migrate_career_database(c, before, std::string(), nullptr, &e), "migrate to 15: " + e);
             std::string path = plat::utf8_from_path(s->root / s->uuid / "career.sqlite3");
             for (std::size_t i = path.find('\''); i != std::string::npos; i = path.find('\'', i + 2)) path.insert(i, "'");
+            REQUIRE(older_saves::remove_crew_from<SqliteConnection>(path, &why));
             CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("ATTACH '" + path + "' AS src;").c_str()) && c.execute("BEGIN;"), "attach: " + c.last_error());
             CHECK(scalar(c, "SELECT count(*) FROM src.industry_change;") == scalar(c, "SELECT count(*) FROM src.industry_change WHERE kind='newcomer';"), "only newcomers so far");
             std::vector<std::string> triggers;
@@ -660,8 +662,8 @@ namespace
             for (const std::string& sql : triggers) CHECK(c.execute(sql.c_str()), "trigger: " + c.last_error());
             CHECK(c.execute("COMMIT;") && scalar(c, "SELECT count(*) FROM pragma_foreign_key_check;") == 0 && scalar(c, "PRAGMA user_version;") == 15, "a consistent schema 15 save");
         }
-        const std::string digest = "SELECT (SELECT count(*)||':'||sum(born_at)||':'||count(debut_at) FROM person)||'/'||(SELECT count(*)||':'||sum(value) FROM person_attribute)||'/'||(SELECT count(*)||':'||sum(rating) FROM person_popularity)||'/'||"
-                                   "(SELECT count(*)||':'||sum(reputation) FROM company)||'/'||(SELECT count(*)||':'||sum(debit_minor) FROM journal_line)||'/'||(SELECT count(*)||':'||sum(population) FROM market_snapshot)||'/'||(SELECT sum(screens) FROM cinema_circuit)||'/'||"
+        const std::string digest = "SELECT (SELECT count(*)||':'||sum(born_at)||':'||count(debut_at) FROM " + std::string(older_saves::kPeople) + ")||'/'||(SELECT count(*)||':'||sum(value) FROM person_attribute WHERE person_id IN(SELECT id FROM " + std::string(older_saves::kPeople) + "))||'/'||(SELECT count(*)||':'||sum(rating) FROM person_popularity WHERE person_id IN(SELECT id FROM " + std::string(older_saves::kPeople) + "))||'/'||"
+                                   "(SELECT count(*)||':'||sum(reputation) FROM " + std::string(older_saves::kCompanies) + ")||'/'||(SELECT count(*)||':'||sum(debit_minor) FROM " + std::string(older_saves::kLines) + ")||'/'||(SELECT count(*)||':'||sum(population) FROM market_snapshot)||'/'||(SELECT sum(screens) FROM cinema_circuit)||'/'||"
                                    "(SELECT count(*)||':'||total(after_rating) FROM reputation_history)||'/'||(SELECT count(*)||':'||total(weight)||':'||total(id) FROM news_item)||'/'||(SELECT count(*) FROM inbox_item);";
         std::string kept;
         {
@@ -674,7 +676,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 17 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
+        CHECK(scalar(c, "PRAGMA user_version;") == 18 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT count(*) FROM market_course WHERE from_minute=(SELECT max(at_minute) FROM market_snapshot);") == scalar(c, "SELECT count(*) FROM market;") && changes(c, "1") == 0, "countries take a course from today's figures; nothing is made up about the past");
         REQUIRE(advance_to(svc, date(2027, 2U, 2U), why));
         CHECK(scalar(c, "SELECT count(*) FROM market_year WHERE year=2026;") == scalar(c, "SELECT count(*) FROM market;") && scalar(c, "SELECT count(*) FROM inbox_item WHERE title='Industry outlook 2027';") == 1, "its first January");
@@ -844,11 +846,12 @@ namespace
         std::map<std::int64_t, std::int64_t> before;
         std::set<std::int64_t> seen;
         for (const pc::QueryRow& r : page(c, "companies", 0, "studio").rows) before[cell(r, "id")] = cell(r, "reputation");
+        REQUIRE(advance_to(*svc, date(2027, 1U, 1U), why));
         for (const auto& [id, reputation] : before)
         {
+            // A film that opens on the first of January itself counts too: cinemas open before the year is judged.
             if (scalar(c, "SELECT count(*) FROM release_run WHERE producer_id=" + n(id) + " AND status IN('playing','completed');") > 0) seen.insert(id);
         }
-        REQUIRE(advance_to(*svc, date(2027, 1U, 1U), why));
         for (const auto& [id, reputation] : before)
         {
             const bool quiet = seen.count(id) == 0U;
