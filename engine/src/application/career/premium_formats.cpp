@@ -575,12 +575,19 @@ namespace greenlight::application::career
             if (!latest_circuit_formats(conn, at, current, e)) return false;
             struct Row
             {
-                std::int64_t id, screens, seats;
+                std::int64_t id, screens, seats, busy;
             };
             std::vector<Row> circuits;
+            bool real = false;
+            if (!real_countries(conn, real, e)) return false;
             {
-                Sql q(conn, "SELECT id,screens,avg_seats FROM cinema_circuit ORDER BY id;");
-                while (q.next()) circuits.push_back(Row{q.col_i(0), q.col_i(1), q.col_i(2)});
+                Sql q(conn, "SELECT c.id,c.screens,c.avg_seats,m.code FROM cinema_circuit c JOIN market m ON m.id=c.market_id ORDER BY c.id;");
+                while (q.next())
+                {
+                    // Where cinemas have many empty screens, special halls follow the visitors (ADR 0023).
+                    const MarketTemplate* country = real ? find_market_template(q.col_t(3)) : nullptr;
+                    circuits.push_back(Row{q.col_i(0), q.col_i(1), q.col_i(2), country == nullptr ? q.col_i(1) : busy_screens(q.col_i(1), *country)});
+                }
                 if (!q.ok()) return q.fail_into(e);
             }
             for (const Row& c : circuits)
@@ -589,7 +596,7 @@ namespace greenlight::application::career
                 for (std::size_t f = 1; f < kFormatCount; ++f)
                 {
                     const std::int64_t have = current[c.id][f].screens;
-                    const std::int64_t target = std::min(room, std::max(have, network_screens(seed, c.id, c.screens, f, year)));
+                    const std::int64_t target = std::min(room, std::max(have, network_screens(seed, c.id, c.busy, f, year)));
                     room -= std::max(have, target);
                     if (target <= have) continue;
                     Sql ins(conn, "INSERT INTO circuit_format(circuit_id,format_code,effective_from,screens,avg_seats) VALUES(?,?,?,?,?);");

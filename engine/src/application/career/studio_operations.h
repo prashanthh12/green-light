@@ -145,7 +145,8 @@ namespace greenlight::application::career
         DeclineRerelease = 42,
         PlanShowcase = 43,  // T6.6 news, rumours and showcases (media.h)
         CancelShowcase = 44,
-        DenyRumour = 45
+        DenyRumour = 45,
+        AskExtraShows = 46 // T6.8 CineBook (cinebook.h)
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -271,6 +272,8 @@ namespace greenlight::application::career
      * the first industry review. Runs its own transaction.
      */
     bool ensure_studio_operations(persistence::sqlite::SqliteConnection& conn, std::string* error_message);
+    /** The character of a rival studio: its taste, its courage and how many films it makes at a time. */
+    bool create_studio_profile(persistence::sqlite::SqliteConnection& conn, std::uint32_t career_seed, std::int64_t company_id, std::string* error_message);
 
     // ------------------------------------------------------------ public quotes
     /** The person's asking fee for a role, in the company's currency (public information only). */
@@ -280,6 +283,12 @@ namespace greenlight::application::career
     /** Price of `tickets` cinema tickets in the company's home market, at its latest snapshot. */
     /** How large amounts of money are in this career (ADR 0019): 1 in careers from before schema 15. */
     bool money_scale(persistence::sqlite::SqliteConnection& conn, std::int64_t& out, std::string* error_message);
+    /** The pool that people and founders from a market are named from. */
+    std::uint32_t name_style_of_market(persistence::sqlite::SqliteConnection& conn, std::int64_t market_id);
+    /** True for careers whose cinemas have the real number of screens (ADR 0023). */
+    bool real_countries(persistence::sqlite::SqliteConnection& conn, bool& out, std::string* error_message);
+    /** What people ask in a country, next to the largest film industries: 10,000 there, and in careers made before ADR 0023. */
+    bool pay_level(persistence::sqlite::SqliteConnection& conn, std::int64_t market_id, std::int64_t& out_bp, std::string* error_message);
     /** A price from the rules in the company's currency, at the career's size of money. */
     bool cost_worth(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t tickets, std::int64_t& out_minor, std::string* error_message);
     /** A number of tickets in the company's currency, at the price of its home. */

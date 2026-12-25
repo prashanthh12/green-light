@@ -552,7 +552,7 @@ namespace
             {"marathon", "SELECT id FROM marathon"}, {"industry_record", "SELECT id FROM industry_record"}, {"milestone", "SELECT id FROM milestone"}, {"award_event", "SELECT id FROM award_event"},
             {"rights_grant", "SELECT id FROM rights_grant"}, {"ancillary_grant", "SELECT id FROM ancillary_grant"}, {"franchise_film", "SELECT id FROM franchise_film"}, {"viral_moment", "SELECT id FROM viral_moment"},
             {"showcase", "SELECT id FROM showcase"}, {"showcase_item", "SELECT id FROM showcase_item"}, {"press_review", "SELECT id FROM press_review"}, {"rumour", "SELECT id FROM rumour"},
-            {"social_summary", "SELECT week_start FROM social_summary"},
+            {"social_summary", "SELECT week_start FROM social_summary"}, {"industry_change", "SELECT id FROM industry_change"}, {"market_year", "SELECT market_id*10000+year FROM market_year"},
         };
         std::string known;
         for (const auto& [kind, ids] : kSources)
@@ -758,7 +758,7 @@ namespace
 
     bool md001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
+        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
         const fs::path root = fresh_dir("md001");
         std::string uuid, outlets;
         std::uint64_t print = 0;
@@ -887,8 +887,8 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
-        CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='media.daily' AND state='pending';") == 1 && c.execute("SAVEPOINT x;") && c.execute("DELETE FROM scheduled_event WHERE kind='media.daily';"), "the press starts work");
+        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
+        CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='media.daily' AND state='pending';") == 1 && c.execute("SAVEPOINT x;") && c.execute("DELETE FROM scheduled_event WHERE kind IN('media.daily','industry.generations','industry.screens');"), "the press starts work");
         CHECK(text_scalar(c, digest) == before, "every snapshot, entry, plan, run, event and letter is as it was");
         CHECK(c.execute("ROLLBACK TO x;") && c.execute("RELEASE x;"), "put back");
         CHECK(news(c, "1") == 0, "it does not write about the past");
@@ -926,6 +926,9 @@ namespace
         CHECK(!about.empty() && (moved >= 300) == (about.find("excites") != std::string::npos) && (moved <= -300) == (about.find("cold") != std::string::npos), "what the trailer did (" + n(moved) + "): " + about);
         CHECK(headline(c, "template_key='franchise.promised' AND source_id=" + n(s->plan)).find("The Tide Returns") != std::string::npos, "the promise");
         CHECK(studio(*svc, ac::StudioAction::DropFilm, plan).ok && studio(*svc, ac::StudioAction::CancelProject, project_args(s->next)).ok, "change of mind");
+        // Rivals mostly sign their stars before anybody knows of the film. Here the public knows of all of them.
+        CHECK(c.execute(("UPDATE project_plan SET announced_at=" + n(state_of(*svc).current_minute) + " WHERE announced_at IS NULL AND greenlit_at IS NULL AND cancelled_at IS NULL AND project_id IN(SELECT id FROM project WHERE stage='development' AND lead_company_id<>" +
+                         kPlayer + ");").c_str()), "known films: " + c.last_error());
         const std::int64_t opening = friday_after(*svc, 30);
         REQUIRE(release_at_home(*svc, s->project, opening, why));
         REQUIRE(advance_days(*svc, 1, why));

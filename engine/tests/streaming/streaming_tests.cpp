@@ -775,7 +775,7 @@ namespace
 
     bool ot001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
+        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
         const fs::path root = fresh_dir("ot001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(platform_id||':'||market_id||':'||share_bp) FROM platform_market)||(SELECT group_concat(subscribers) FROM platform_subscribers)"
@@ -903,6 +903,7 @@ namespace
             // Nobody streams, as in a T6.1 game.
             CHECK(c.execute("UPDATE platform_profile SET launched_at=launched_at+1000000000;") && c.execute("DELETE FROM platform_subscribers;"), "no streaming");
             CHECK(c.execute("UPDATE company SET status='inactive' WHERE id IN(SELECT company_id FROM ancillary_buyer);"), "and nobody trades other rights");
+            CHECK(c.execute("UPDATE historical_release SET audience_score=min(audience_score,30);"), "and nobody asks for old films in cinemas");
             project = create_project(svc, "Paper Lanterns", "action", "low", why);
             CHECK(project != 0, why);
             REQUIRE(staff_core(svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
@@ -930,7 +931,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.1 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
+        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM platform_profile;") > 0 && scalar(c, "SELECT count(*) FROM platform_subscribers;") > 0, "platforms arrive with subscribers");
         REQUIRE(check_all(c, why));
@@ -1473,7 +1474,8 @@ namespace
             CHECK(int_of(chart.rows[i], "views") <= last && int_of(chart.rows[i], "place") <= static_cast<std::int64_t>(i) + 1, "in order");
             last = int_of(chart.rows[i], "views");
         }
-        const std::string week = "period_end=(SELECT current_minute-current_minute%10080 FROM career)";
+        // Weekly reports only: a title past its first half year reports four weeks at once.
+        const std::string week = "period_end=(SELECT current_minute-current_minute%10080 FROM career) AND period_start>=period_end-10080";
         CHECK(int_of(chart.rows[0], "views") == scalar(c, "SELECT max(v) FROM (SELECT sum(views) AS v FROM streaming_report WHERE " + week + " GROUP BY grant_id);"), "the week's best");
 
         // What a rival or a platform keeps to itself stays hidden.

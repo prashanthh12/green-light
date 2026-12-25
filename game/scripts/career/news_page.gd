@@ -102,11 +102,11 @@ func _build() -> void:
 	_news_box = panes[1]
 	var filters: HBoxContainer = hq._filters(panes[0])
 	hq._option(filters, [["Front page", "front"], ["About your studio", "mine"], ["All stories", ""], ["Announced", "official"], ["Reported", "reported"], ["Rumours", "rumour"],
-		["Box office", "box_office"], ["Reviews", "reviews"], ["Trailers", "trailer"], ["Awards", "awards"], ["Deals", "deal"], ["Series", "franchise"], ["Showcases", "showcase"], ["Records", "record"], ["Milestones", "milestone"]],
+		["Box office", "box_office"], ["Reviews", "reviews"], ["Trailers", "trailer"], ["Awards", "awards"], ["Deals", "deal"], ["Series", "franchise"], ["Showcases", "showcase"], ["Records", "record"], ["Milestones", "milestone"], ["People and studios", "industry"]],
 		func(v) -> void: _news_table.set_filter("role", v))
 	_news_table = _table(panes[0], {"kind": "news", "role": "front"}, [
 		{"key": "published_at", "title": "Date", "fmt": "date", "sort": "published", "width": 95, "expand": false},
-		{"key": "headline", "title": "Headline", "width": 150, "art": "news"},
+		{"key": "headline", "title": "Headline", "width": 140, "art": "news"},
 		{"key": "reliability", "title": "How sure", "width": 86, "expand": false, "labels": RELIABILITY_LABELS, "tones": RELIABILITY_TONES, "whole": true},
 	], "published", false, 50)
 	_news_table._empty.text = "No news yet. The press writes about what happens as time goes on."
@@ -314,6 +314,8 @@ func _render_story() -> void:
 		_button(row, "Film Profile", func() -> void: hq.show_movie(int(s.get("movie_id", 0))))
 	if s.get("person_id") != null:
 		_button(row, "Person", func() -> void: hq.show_person(int(s.get("person_id", 0))))
+	if String(s.get("topic", "")) == "industry" and s.get("studio_id") != null:
+		_button(row, "Studio", func() -> void: hq.show_company(int(s.get("studio_id", 0))))
 	if s.get("rumour_id") != null:
 		_button(row, "See the Rumour", func() -> void: select_rumour(int(s.get("rumour_id", 0))))
 	if s.get("showcase_id") != null:

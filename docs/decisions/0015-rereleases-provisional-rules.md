@@ -58,6 +58,7 @@ Interest is a share of the interest in a new film. It is the sum of the reasons 
 ### What a return costs, and who carries it
 
 - New prints and posters cost 1,000 tickets, plus 40 for every 100 people the distributor expects: more cinemas need more prints. There is an upper limit for each market: 1,000 tickets plus 120 for every million tickets it sells in a year, and never more than 80,000. The money is set aside when the return is planned and paid when bookings open.
+- **Added by ADR 0023 (2026-12-25):** the forecast expects other films to draw as many people as they did in that country in the last 182 days. Before, it reckoned with empty cinemas, and in a world ten years old nine of ten returns of rival studios lost money.
 - The dialog compares this cost with what the expected audience would bring the producer, and says so when a loss is likely. A small return roughly breaks even. Only a large one, beyond the upper limit, earns real money.
 - **Marathon:** two to four films of one series open together for two weeks. Each has a run, a contract and tickets of its own. Each pays 60% of the preparation, because they share posters.
 - **Proposals:** a distributor may ask for a film when it sees a good reason. It **advances** the preparation. The advance is paid back out of the producer's receipts from that return only, as far as they reach. If the film earns less, the distributor bears the loss. The producer keeps the film and decides within 21 days.

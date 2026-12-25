@@ -702,6 +702,8 @@ namespace
             REQUIRE(release_at_home(*svc, s->big, s->released_at, why));
             const std::int64_t run = run_of(svc->writer(), s->big);
             REQUIRE(advance_until(*svc, [&] { return run_status(svc->writer(), run) == "completed"; }, 200, why));
+            // Networks spend a year's budget and no more. Twice the audience leaves these room, whatever the rivals sold them.
+            CHECK(svc->writer().execute("UPDATE ancillary_buyer SET strength_bp=min(10000,strength_bp*2) WHERE kind='satellite';"), "networks with room in their budget: " + svc->writer().last_error());
             return true;
         }();
         if (!ok) return nullptr;
@@ -788,7 +790,7 @@ namespace
 
     bool ar001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
+        CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
         const fs::path root = fresh_dir("ar001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(company_id||kind||executive||genre1||genre2||COALESCE(market_id,'')||strength_bp) FROM ancillary_buyer)||'/'||"
@@ -956,7 +958,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 15, "upgraded to schema 15");
+        CHECK(scalar(c, "PRAGMA user_version;") == 17, "upgraded to schema 17");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_buyer;") > 0, "networks, labels and goods companies arrive");
         REQUIRE(check_all(c, why));
@@ -968,8 +970,9 @@ namespace
             const std::int64_t open = scalar(c, "SELECT COALESCE(max(id),0) FROM ancillary_talk WHERE status='open' AND kind='music' AND movie_id=" + n(movie) + ";");
             if (open > 0) CHECK(c.execute(("UPDATE ancillary_talk SET status='withdrawn',awaiting=NULL,closed_at=opened_at WHERE id=" + n(open) + ";").c_str()), c.last_error());
             const std::int64_t label = scalar(c, "SELECT b.company_id FROM ancillary_buyer b WHERE b.kind='music' AND NOT EXISTS(SELECT 1 FROM ancillary_talk t WHERE t.buyer_id=b.company_id AND t.opened_at<=(SELECT current_minute FROM career) AND t.movie_id=" + n(movie) + ") ORDER BY b.company_id LIMIT 1;");
-            CHECK(label > 0, "a label that has not asked yet");
-            CHECK(sign(svc, terms(svc, "music", movie, label), why) > 0, why);
+            // When every label has asked already, they listen again a month after their last talks.
+            if (label == 0) REQUIRE(advance_days(svc, ac::kRightsReopenDays + 1, why));
+            CHECK(sign(svc, terms(svc, "music", movie, label > 0 ? label : buyer_of(c, "music")), why) > 0, why);
         }
         REQUIRE(advance_days(svc, 70, why));
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_statement;") > 0, "and the soundtrack sells");
@@ -1146,7 +1149,10 @@ namespace
         more.markets = {abroad};
         CHECK(quote_of(*svc, more).problem.find("holds") == std::string::npos, "the rest is free");
         // Two sets of talks about the same right: the first signature ends the other.
-        const std::int64_t la = buyer_of(c, "music"), lb = buyer_of(c, "music", 0, 1);
+        // The other label is the one that has bought least: it has budget left.
+        const std::int64_t la = buyer_of(c, "music");
+        const std::int64_t lb = scalar(c, "SELECT b.company_id FROM ancillary_buyer b WHERE b.kind='music' AND b.company_id<>" + n(la) +
+                                              " ORDER BY (SELECT count(*) FROM ancillary_grant g WHERE g.grantee_id=b.company_id), b.company_id LIMIT 1;");
         ac::StudioArgs a = terms(*svc, "music", s->big_movie, la, 60), b = terms(*svc, "music", s->big_movie, lb, 90);
         a.amount_minor = quote_of(*svc, a).high_minor * 13 / 10;
         b.amount_minor = quote_of(*svc, b).high_minor * 13 / 10;

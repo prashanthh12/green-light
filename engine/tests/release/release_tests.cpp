@@ -571,7 +571,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
+            CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 14 AND 17;") == 4, "four T4 rule versions");
             CHECK(text_scalar(c, "SELECT status FROM rule_version WHERE id=16;") == "test_only", "settlement rule is TEST-ONLY");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17) AND status='provisional';") == 3, "other T4 rules provisional");
@@ -616,7 +616,7 @@ namespace
         }
         ac::CareerService svc3(root3);
         CHECK(svc3.open_career(uuid3, &e), "open T3 save: " + e);
-        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 15, "upgraded to schema 15");
+        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 17, "upgraded to schema 17");
         CHECK(scalar(svc3.writer(), "SELECT count(*) FROM cinema_circuit;") > 0, "circuits added on upgrade");
         return true;
     }
@@ -1543,6 +1543,33 @@ namespace
         return true;
     }
 
+    bool rl022_fewer_shows_on_a_full_day(std::string& why)
+    {
+        // A day that is sold out in advance can still lose shows when the week gets its final programme on Thursday.
+        ac::CareerService svc(fresh_dir("rl022"));
+        Fixture f;
+        REQUIRE(film_fixture(svc, f, why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t m = f.markets.front();
+        CHECK(force_quality(c, f.project, 7000) && force_audience(c, f.project, m, 9000, 9000, state_of(svc).current_minute), "people wait for it");
+        const std::int64_t release = friday_after(svc, 21);
+        CHECK(plan_release(svc, f.project, release, {{m, accepting_distributor(svc, f.project, m)}}).ok, "plan");
+        const std::int64_t run = run_of(c, f.project);
+        REQUIRE(advance_to(svc, release - 2 * kDay, why)); // Wednesday: a week on sale, the final programme comes tomorrow
+        const std::string days = " FROM show_day WHERE run_id=" + n(run) + " AND day BETWEEN " + n(release) + " AND " + n(release + 6 * kDay) + " AND sold>0";
+        const std::int64_t on_sale = scalar(c, "SELECT count(*)" + days + ";"), shows = scalar(c, "SELECT sum(shows)" + days + ";");
+        CHECK(on_sale > 0 && shows > 0, "tickets sold in advance");
+        CHECK(c.execute(("UPDATE show_day SET shows=shows*4,capacity=sold,sold_out_shows=shows*4 WHERE run_id=" + n(run) + " AND day BETWEEN " + n(release) + " AND " + n(release + 6 * kDay) + " AND sold>0;").c_str()),
+              "every show of these days is full: " + c.last_error());
+        REQUIRE(advance_to(svc, release - kDay + 60, why)); // failed here before 2026-12-25: more full shows than shows
+        CHECK(scalar(c, "SELECT sum(shows)" + days + ";") < shows * 4, "fewer shows than were sold out");
+        CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE sold_out_shows>shows;") == 0 && scalar(c, "SELECT count(*) FROM show_day WHERE sold>capacity;") == 0, "never more full shows than shows");
+        REQUIRE(advance_to(svc, release + 10 * kDay, why));
+        CHECK(run_status(c, run) == "playing", "the release goes on");
+        REQUIRE(check_release_invariants(c, why));
+        return true;
+    }
+
     bool rl018_seeds_and_worlds(std::string& why)
     {
         // Different seeds, world sizes, capital tiers and home markets: every world keeps releasing,
@@ -1671,6 +1698,7 @@ namespace
         {"RL-019", "a loved mega film passes a billion dollars", rl019_event_film},
         {"RL-020", "older careers keep their amounts and audience rule", rl020_older_economy},
         {"RL-021", "films count for what their budget is worth in each country", rl021_size_of_films},
+        {"RL-022", "a sold-out day can lose shows in the final programme", rl022_fewer_shows_on_a_full_day},
         {"RL-018", "different seeds, world sizes and home markets stay consistent for two years", rl018_seeds_and_worlds},
     };
 }

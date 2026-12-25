@@ -113,6 +113,25 @@ func _line(form: GridContainer, caption: String, length: int) -> LineEdit:
 	return e
 
 
+# Opens a dialog as tall as its contents, as far as the window allows: below nineteen countries the fee would be out of sight.
+func _open_tall(d: AcceptDialog, scroll: ScrollContainer, least: float) -> void:
+	if not d.visible:
+		d.popup_centered()
+	# Rows of countries know their height once they have been laid out.
+	for _i in 2:
+		await get_tree().process_frame
+	if not is_inside_tree() or not d.visible:
+		return
+	var need := (scroll.get_child(0) as Control).get_combined_minimum_size().y + 6.0
+	var around := float(d.size.y) - scroll.size.y # margins and buttons
+	var height := clampf(need, least, maxf(least, get_viewport().get_visible_rect().size.y - around - 90.0))
+	if absf(height - scroll.custom_minimum_size.y) < 1.0:
+		return
+	scroll.custom_minimum_size.y = height
+	d.reset_size()
+	d.move_to_center()
+
+
 func _show_choice(o: OptionButton, on: bool) -> void:
 	o.visible = on
 	o.get_parent().get_child(o.get_index() - 1).visible = on

@@ -6,6 +6,8 @@
 #include "sql_query.h"
 
 #include <cstdio>
+#include <set>
+#include <string>
 
 namespace greenlight::persistence::career
 {
@@ -202,9 +204,10 @@ namespace greenlight::persistence::career
         {
             return abort("exchange_rate", e);
         }
+        std::set<std::string> rated; // several countries can share a currency
         for (const auto& m : w.markets)
         {
-            if (!Bind(st).text(m.currency_code).i64(w.start_minute).i64(m.per_dollar_micro).run(&e)) return abort("exchange_rate", e);
+            if (rated.insert(m.currency_code).second && !Bind(st).text(m.currency_code).i64(w.start_minute).i64(m.per_dollar_micro).run(&e)) return abort("exchange_rate", e);
         }
         if (!prepare(conn, st, "INSERT INTO economy(id,money_scale) VALUES(1,?);", &e) || !Bind(st).i64(w.money_scale).run(&e)) return abort("economy", e);
 

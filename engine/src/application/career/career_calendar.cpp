@@ -3,6 +3,7 @@
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
 #include "exchange_rates.h"
+#include "long_term.h"
 #include "world_data_pack.h"
 
 #include <chrono>
@@ -251,6 +252,7 @@ namespace greenlight::application::career
                 const auto it = handlers_.find(next->kind);
                 if (it == handlers_.end()) return rollback_batch_fail("No handler registered for event kind '" + next->kind + "'.");
 
+                const PriceMemory prices(conn); // what an event has read of them holds until it ends
                 EventContext ctx(conn, state, *next);
                 std::string handler_error;
                 if (!it->second(ctx, &handler_error))
@@ -330,41 +332,45 @@ namespace greenlight::application::career
         std::vector<persistence::career::MarketSnapshotRow> snaps;
         if (!persistence::career::latest_market_snapshots(ctx.conn(), snaps, error_message)) return false;
         const std::int64_t at = ctx.event().due_minute;
+        std::map<std::int64_t, MarketDrift> drift;
+        if (!load_market_drift(ctx.conn(), at, drift, error_message)) return false;
         for (const auto& s : snaps)
         {
+            // Every country moves around its own usual figures and along its own course (ADR 0021).
+            const MarketDrift& to = drift.at(s.market_id);
             if (s.at_minute >= at) return fail(error_message, "Market snapshot already exists for this review.");
             const std::int64_t d_inflation = uniform_i64(ctx.rng(), -15, 15);
-            const std::int64_t d_population = uniform_i64(ctx.rng(), -2, 10);
+            const std::int64_t d_population = uniform_i64(ctx.rng(), -6, 6);
             const std::int64_t d_demand = uniform_i64(ctx.rng(), -60, 60);
 
             persistence::career::MarketSnapshotRow n = s;
             n.at_minute = at;
-            n.inflation_bp = clamp64(s.inflation_bp + d_inflation, 0, 2500);
+            n.inflation_bp = clamp64(s.inflation_bp + d_inflation + (to.inflation_bp - s.inflation_bp) / kInflationReturnMonths, 0, 2500);
             n.avg_ticket_price_minor = s.avg_ticket_price_minor + (s.avg_ticket_price_minor * n.inflation_bp + 60000) / 120000;
-            n.population = s.population + (s.population / 10000) * d_population;
-            n.demand_index = clamp64(s.demand_index + d_demand + (6000 - s.demand_index) / 120, 1000, 10000);
+            n.population = s.population + s.population / 1'000 * (to.growth_bp + d_population) / 120;
+            n.demand_index = clamp64(s.demand_index + d_demand + (to.demand_index - s.demand_index) / kDemandReturnMonths, 1000, 10000);
+            n.admissions_per_capita_milli = to.admissions_milli;
             if (!persistence::career::insert_market_snapshot(ctx.conn(), n, error_message)) return false;
         }
+        PriceMemory::forget(ctx.conn());
         if (!review_exchange_rates(ctx.conn(), at, error_message)) return false;
         return ctx.schedule(cal::start_of_next_month(at), kPriorityMarketReview, "market.monthly_review", std::nullopt, "{}", error_message);
     }
 
-    bool handle_world_year_start(EventContext& ctx, std::string* error_message)
+    bool describe_market_year(SqliteConnection& conn, std::int64_t at, std::string& body, std::string& payload, std::string* error_message)
     {
-        const std::int64_t at = ctx.event().due_minute;
         const std::int32_t year = cal::date_from_minute(at).year;
         std::vector<persistence::career::MarketInfo> markets;
         std::vector<persistence::career::MarketSnapshotRow> before;
         std::vector<persistence::career::MarketSnapshotRow> now;
-        if (!persistence::career::list_markets(ctx.conn(), markets, error_message) ||
-            !persistence::career::market_snapshots_at(ctx.conn(), cal::add_months(at, -12), before, error_message) ||
-            !persistence::career::latest_market_snapshots(ctx.conn(), now, error_message))
+        if (!persistence::career::list_markets(conn, markets, error_message) ||
+            !persistence::career::market_snapshots_at(conn, cal::add_months(at, -12), before, error_message) ||
+            !persistence::career::latest_market_snapshots(conn, now, error_message))
         {
             return false;
         }
 
-        std::string body = "A new year begins in the industry. Over the past twelve months:";
-        std::string payload = "{\"year\":" + std::to_string(year) + ",\"markets\":[";
+        payload = "{\"year\":" + std::to_string(year) + ",\"markets\":[";
         for (std::size_t i = 0; i < markets.size() && i < now.size(); ++i)
         {
             const auto* prev = (i < before.size() && before[i].market_id == now[i].market_id) ? &before[i] : nullptr;
@@ -380,12 +386,13 @@ namespace greenlight::application::career
                        ",\"demand_now\":" + std::to_string(now[i].demand_index) + "}";
         }
         payload += "]}";
+        return true;
+    }
 
-        if (!ctx.notify(ctx.state().player_company_id, "industry_outlook", "Industry outlook " + std::to_string(year),
-                        body, payload, {}, false, error_message))
-        {
-            return false;
-        }
+    bool handle_world_year_start(EventContext& ctx, std::string* error_message)
+    {
+        const std::int64_t at = ctx.event().due_minute;
+        if (!ctx.schedule(at, kPriorityYearBooks, kEventYearBooks, std::nullopt, "{}", error_message)) return false;
         return ctx.schedule(cal::start_of_next_year(at), kPriorityYearStart, "world.year_start", std::nullopt, "{}", error_message);
     }
 }

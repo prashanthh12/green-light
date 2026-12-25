@@ -27,8 +27,9 @@ Codes follow the standards: ISO 3166-1 alpha-3 for countries, ISO 4217 for curre
 | Egypt (EGY) | Africa | Egyptian Pound, EGP, E£ | Arabic | medium |
 
 - The first five are in every world, and players choose their home country from them. The medium world adds the other seven. It no longer invents countries.
+- **Changed by ADR 0023 (2026-12-25):** France, Italy, Spain, Russia, Indonesia, Turkey and Canada join the list, the normal world has all nineteen countries, and any of them can be home.
 - Each country has one main language and one time zone. India, for example, is more than Hindi cinema; regional industries are not modelled.
-- Populations are rounded and vary by up to 3% between worlds, like before. Ticket prices, visits per person, demand and inflation are game values, not statistics.
+- Populations are rounded and vary by up to 3% between worlds, like before. Ticket prices, visits per person, demand and inflation are game values, not statistics. (Since ADR 0023 the visits of fifteen countries are the published ones.)
 - Changed with the names: India has 1,463 million people who go to the cinema less often, so about as many tickets are sold as before. Germany takes 7% tax on tickets instead of 20%. A ticket in Brazil costs R$20, and inflation there is 5%.
 - The continent is not stored in a save, because it never changes. The `markets` read model adds it from the data pack.
 - A sentence says "in the United States", a table says "United States".
@@ -36,7 +37,7 @@ Codes follow the standards: ISO 3166-1 alpha-3 for countries, ISO 4217 for curre
 ### People and companies
 
 - All people, studios, distributors, cinema chains, platforms, broadcasters, labels, toy makers, awards, festivals and newspapers stay invented.
-- Names of people are put together from syllables that sound like their country. There are pools for ten groups of countries.
+- Names of people are put together from syllables that sound like their country. There are pools for ten groups of countries, and since ADR 0023 for fifteen. Russian family names have their own ending for women.
 - The word lists for companies could spell a few companies that exist, such as Pinewood, Goldcrest or StarPlus. These are drawn again. The list holds only names we know of. **No trademark or name check has been done**, and one is needed before a release.
 
 ## Consequences
@@ -72,4 +73,4 @@ These results are from before the exchange rates of ADR 0018, which has its own.
 
 1. ~~Real exchange rates.~~ Decided and built, see ADR 0018.
 2. Approval of the numbers for each country.
-3. Whether the normal world should also have Africa and Oceania, and whether players may choose any of the twelve countries as their home.
+3. ~~Whether the normal world should also have Africa and Oceania, and whether players may choose any of the twelve countries as their home.~~ Decided: both, see ADR 0023.

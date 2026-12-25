@@ -5,6 +5,7 @@
 #include "studio_operations.h"
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -87,9 +88,15 @@ namespace greenlight::application::career
         std::int64_t share_bp = 0;    // of the market's cinema-goers on the opening day
         std::int64_t admissions = 0;  // over the run, in an ordinary season
     };
-    /** What the trade expects of a returning film in one market, from public facts alone. */
+    /** The part of all tickets sold in the last half year that went to films of this world's studios, by market (bp). */
+    bool films_share_lately(persistence::sqlite::SqliteConnection& conn, std::int64_t now, std::map<std::int64_t, std::int64_t>& out_bp, std::string* error_message);
+    /**
+     * What the trade expects of a returning film in one market, from public
+     * facts alone: other films are expected to be as popular as they have been
+     * lately (`others_share_bp`, see films_share_lately).
+     */
     bool forecast_return(persistence::sqlite::SqliteConnection& conn, const RunMarketStart& start, std::int64_t release_at, std::int64_t weeks,
-                         std::int64_t runtime, std::int64_t streams_at, ReturnForecast& out, std::string* error_message);
+                         std::int64_t runtime, std::int64_t streams_at, std::int64_t others_share_bp, ReturnForecast& out, std::string* error_message);
 
     /** Public forecast a distributor uses to accept or decline a film in its market. */
     struct DistributionQuote
@@ -122,6 +129,9 @@ namespace greenlight::application::career
      * market exhibition parameters and genre affinities, and each exhibitor's
      * cinema circuit. Runs its own transaction.
      */
+    /** Screens a country has room for: the real number, more or fewer as visits (tickets a year times demand) move away from the start. */
+    std::int64_t screens_for_visits(const std::string& market_code, bool real, std::int64_t visits, std::int64_t visits_at_start) noexcept;
+
     bool ensure_release_operations(persistence::sqlite::SqliteConnection& conn, std::string* error_message);
 
     /** NPC release planning (called from the monthly review for release-ready films). */

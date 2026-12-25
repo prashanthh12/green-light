@@ -393,7 +393,8 @@ namespace greenlight::application::career
 
             std::map<std::int64_t, MarketFacts> facts;
             std::map<std::int64_t, MarketSize> sizes;
-            if (!load_markets(conn, facts, e) || !load_sizes(conn, sizes, e)) return false;
+            std::map<std::int64_t, std::int64_t> others; // the share of the audience that other films have taken lately
+            if (!load_markets(conn, facts, e) || !load_sizes(conn, sizes, e) || !films_share_lately(conn, now, others, e)) return false;
             for (const auto& [id, size] : sizes)
             {
                 if (only_market != 0 && id != only_market) continue;
@@ -451,7 +452,7 @@ namespace greenlight::application::career
                     RunMarketStart pushed = start;
                     pushed.awareness = std::max(start.awareness, return_push_awareness(d.reputation));
                     ReturnForecast forecast;
-                    if (!forecast_return(conn, pushed, request.release_at, o.weeks, print->runtime, home_since, forecast, e)) return false;
+                    if (!forecast_return(conn, pushed, request.release_at, o.weeks, print->runtime, home_since, others[id], forecast, e)) return false;
                     d.admissions = forecast.admissions;
                     // Prints and posters are paid for where they are used, at the prices of that country.
                     d.cost_minor = paid_in(facts, prepare_tickets(size.annual, d.admissions, marathon, money_scale_of(facts)), id, s.film.owner_market);

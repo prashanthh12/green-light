@@ -4,6 +4,7 @@
 #include "sqlite_statement.h"
 #include "sqlite3.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -25,6 +26,7 @@ namespace greenlight::persistence::sqlite
 
     /**
      * Non-copyable, movable RAII wrapper around an on-disk sqlite3 connection.
+     * It has no lock of its own: only one thread may use a connection at any time.
      */
     class SqliteConnection
     {
@@ -76,11 +78,16 @@ namespace greenlight::persistence::sqlite
         {
             explicit CachedStatement(SqliteStatement&& prepared) noexcept : SqliteStatement(std::move(prepared)) {}
             bool busy = false;
+            const std::string* text = nullptr; // the key it is cached under
         };
+
+        SqliteStatement prepare_with(const char* sql, unsigned int flags);
 
         sqlite3* db_ = nullptr;
         std::string last_error_;
         std::unordered_map<std::string, std::unique_ptr<CachedStatement>> cache_;
+        /** The last cached statement asked for from each address: most SQL is a literal that is passed again and again. */
+        std::array<CachedStatement*, 1024> recent_{};
     };
 }
 

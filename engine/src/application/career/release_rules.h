@@ -50,7 +50,7 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kNpcMaxReleasesPerDay = 2;  // NPCs avoid crowded opening days at home
 
     // ------------------------------------------------------------ exhibition network
-    inline constexpr std::int64_t kAdmissionsPerScreenYear = 100'000; // sizes each market's screen count
+    inline constexpr std::int64_t kAdmissionsPerScreenYear = 100'000; // sized each market's screens before they were real (ADR 0023)
     inline constexpr std::int64_t kScreensPerVenueLo = 3, kScreensPerVenueHi = 10;
     inline constexpr std::int64_t kSeatsPerScreenLo = 110, kSeatsPerScreenHi = 280;
     inline constexpr std::int64_t kSlotMinutes = 180;          // five daily slots, 09:00-24:00

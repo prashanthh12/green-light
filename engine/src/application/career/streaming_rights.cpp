@@ -1850,7 +1850,7 @@ namespace greenlight::application::career
             const auto& genres = genre_catalogue();
             const std::uint32_t first = uniform_index(rng, genres.size());
             const std::uint32_t second = (first + 1U + uniform_index(rng, genres.size() - 1U)) % static_cast<std::uint32_t>(genres.size());
-            const std::uint32_t style = name_style_of_market(c.home);
+            const std::uint32_t style = name_style_of_market(conn, c.home);
             Sql ins(conn, "INSERT INTO platform_profile(company_id,executive,genre1,genre2,launched_at,rule_version_id) VALUES(?,?,?,?,?,?);");
             ins.i(c.id).t(make_person_name(rng, style)).t(genres[first].code).t(genres[second].code).i(std::max(launch, cal::start_of_day(c.founded_at))).i(kRuleStreaming);
             if (!ins.exec(&e)) return abort(e);

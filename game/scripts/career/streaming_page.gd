@@ -40,6 +40,7 @@ var _d_exclusive: OptionButton
 var _d_plan: OptionButton
 var _d_bonus: OptionButton
 var _d_fee: SpinBox
+var _d_scroll: ScrollContainer
 var _d_markets: HFlowContainer
 var _d_languages: HFlowContainer
 var _d_info: Label
@@ -231,7 +232,7 @@ func _render_film() -> void:
 	about.add_child(_offer_btn)
 
 	var talks: Array = []
-	for n in client.query({"kind": "license_negotiations", "role": "open", "text": String(_film.get("title", "")), "limit": 50}).get("rows", []):
+	for n in client.query({"kind": "license_negotiations", "role": "open", "text": String(_film.get("title", "")), "limit": 200}).get("rows", []):
 		if int(n.get("movie_id", 0)) == movie_id:
 			talks.append(n)
 	if not talks.is_empty():
@@ -240,7 +241,7 @@ func _render_film() -> void:
 			_talk_card(n)
 
 	var grants: Array = []
-	for g in client.query({"kind": "rights_grants", "role": "mine", "text": String(_film.get("title", "")), "sort": "starts", "ascending": false, "limit": 50}).get("rows", []):
+	for g in client.query({"kind": "rights_grants", "role": "mine", "text": String(_film.get("title", "")), "sort": "starts", "ascending": false, "limit": 200}).get("rows", []):
 		if int(g.get("movie_id", 0)) == movie_id:
 			grants.append(g)
 	if not grants.is_empty():
@@ -437,6 +438,7 @@ func _build_dialogs() -> void:
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.custom_minimum_size = Vector2(740, 380)
 	_dialog.add_child(scroll)
+	_d_scroll = scroll
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 8)
@@ -460,7 +462,9 @@ func _build_dialogs() -> void:
 	_d_bonus = _choice(form, "Bonus for a hit")
 	for b in BONUSES:
 		_add_choice(_d_bonus, String(b[1]), int(b[0]))
-	_d_platform.item_selected.connect(func(_i: int) -> void: _fill_platform())
+	_d_platform.item_selected.connect(func(_i: int) -> void:
+		_fill_platform()
+		_open_tall(_dialog, _d_scroll, 380.0))
 	box.add_child(CareerTheme.heading("Markets", 15))
 	_d_markets = HFlowContainer.new()
 	_d_markets.add_theme_constant_override("h_separation", 16)
@@ -521,7 +525,7 @@ func open_offer(movie_id: int, counter: Dictionary = {}) -> void:
 	_pick(_d_bonus, int(counter.get("bonus_bp", 0)))
 	_d_filling = false
 	_fill_platform(counter)
-	_dialog.popup_centered()
+	_open_tall(_dialog, _d_scroll, 380.0)
 
 
 # Selects the item with this value; a platform's own value that is not on the list is added.
@@ -541,7 +545,9 @@ func _fill_platform(counter: Dictionary = {}) -> void:
 	var keep_markets: PackedStringArray = String(counter.get("market_ids", "")).split(",", false)
 	var keep_languages: PackedStringArray = String(counter.get("language_codes", "")).split(",", false)
 	var languages := {own: String(q.get("language_name", ""))}
-	for m in q.get("markets", []):
+	var home: int = hq._home_market_id()
+	var markets: Array = q.get("markets", [])
+	for m in markets.filter(func(x: Dictionary) -> bool: return int(x.get("market_id", 0)) == home) + markets.filter(func(x: Dictionary) -> bool: return int(x.get("market_id", 0)) != home):
 		var c := CheckBox.new()
 		c.text = "%s (%s million)" % [m.get("name", ""), "%.1f" % CareerTheme.rounded(float(int(m.get("subscribers", 0))) / 1000000.0, 1)]
 		c.set_meta("market_id", int(m.get("market_id", 0)))

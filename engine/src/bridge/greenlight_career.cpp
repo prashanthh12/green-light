@@ -148,9 +148,10 @@ namespace
             return false;
         }
 
-        const std::string size = to_std(String(d.get("world_size", "mvp")));
+        const std::string size = to_std(String(d.get("world_size", "standard")));
         if (size == "tiny") out.world_size = dc::WorldSize::Tiny;
         else if (size == "mvp") out.world_size = dc::WorldSize::Mvp;
+        else if (size == "standard") out.world_size = dc::WorldSize::Standard;
         else if (size == "medium") out.world_size = dc::WorldSize::Medium;
         else
         {
@@ -274,6 +275,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_franchise_outlook", "project_id", "franchise_id", "release_at"), &GreenlightCareer::get_franchise_outlook);
     ClassDB::bind_method(D_METHOD("get_rerelease_outlook", "args"), &GreenlightCareer::get_rerelease_outlook);
     ClassDB::bind_method(D_METHOD("get_edition_options", "movie_id"), &GreenlightCareer::get_edition_options);
+    ClassDB::bind_method(D_METHOD("get_clash_outlook", "market_id", "week_from"), &GreenlightCareer::get_clash_outlook);
     ClassDB::bind_method(D_METHOD("get_showcase_options"), &GreenlightCareer::get_showcase_options);
     ClassDB::bind_method(D_METHOD("get_crossover_quote", "film_id"), &GreenlightCareer::get_crossover_quote);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
@@ -361,6 +363,7 @@ Array GreenlightCareer::get_home_market_choices(int32_t start_year) const
         d["minor_scale"] = static_cast<int64_t>(c.minor_scale);
         d["avg_ticket_price_minor"] = c.avg_ticket_price_minor;
         d["per_dollar_micro"] = c.per_dollar_micro;
+        d["screens"] = c.screens;
         d["ticket_price_text"] =
             to_godot(money_text(c.avg_ticket_price_minor, static_cast<int32_t>(c.minor_scale), c.currency_symbol));
         Array presets;
@@ -399,9 +402,10 @@ Dictionary GreenlightCareer::get_setup_limits() const
     PackedStringArray sizes;
     sizes.push_back("tiny");
     sizes.push_back("mvp");
+    sizes.push_back("standard");
     sizes.push_back("medium");
     d["world_sizes"] = sizes;
-    d["default_world_size"] = String("mvp");
+    d["default_world_size"] = String("standard");
     // Presets, capital values and world sizes are provisional until the
     // economy rules are approved (ROADMAP T2, DATABASE_DESIGN rule_version).
     d["provisional"] = true;
@@ -927,6 +931,69 @@ Dictionary GreenlightCareer::get_rerelease_outlook(const Dictionary &args)
     return d;
 }
 
+Dictionary GreenlightCareer::get_clash_outlook(int64_t market_id, int64_t week_from)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::ClashOutlook o;
+    std::string error;
+    d["ok"] = runtime_->clash_outlook_for_player(market_id, week_from, o, error);
+    d["error"] = to_godot(error);
+    d["market_id"] = o.market_id;
+    d["week_from"] = o.week_from;
+    d["visits"] = o.visits;
+    d["screens"] = o.screens;
+    d["problem"] = to_godot(o.problem);
+    auto named = [](const std::vector<std::pair<std::string, std::int64_t>> &list) {
+        Array out;
+        for (const auto &[name, screens] : list)
+        {
+            Dictionary nd;
+            nd["name"] = to_godot(name);
+            nd["screens"] = screens;
+            out.push_back(nd);
+        }
+        return out;
+    };
+    d["premium_screens"] = named(o.premium_screens);
+    Array films;
+    for (const ac::ClashFilm &f : o.films)
+    {
+        Dictionary fd;
+        fd["run_id"] = f.run_id;
+        fd["project_id"] = f.project_id;
+        fd["movie_id"] = f.movie_id;
+        fd["title"] = to_godot(f.title);
+        fd["genre_name"] = to_godot(f.genre);
+        fd["studio_name"] = to_godot(f.studio);
+        fd["is_mine"] = f.is_mine;
+        fd["returning"] = f.returning;
+        fd["opens_here"] = f.opens_here;
+        fd["status"] = to_godot(f.status);
+        fd["release_at"] = f.release_at;
+        fd["tickets_low"] = f.tickets_low;
+        fd["tickets_high"] = f.tickets_high;
+        fd["alone_low"] = f.alone_low;
+        fd["alone_high"] = f.alone_high;
+        fd["lost_pct"] = f.lost_pct;
+        fd["costs_mine_pct"] = f.costs_mine_pct;
+        fd["screens"] = f.screens;
+        fd["seats"] = f.seats;
+        fd["premium"] = named(f.premium);
+        PackedInt64Array advance;
+        for (std::int64_t v : f.advance) advance.push_back(v);
+        fd["advance"] = advance;
+        films.push_back(fd);
+    }
+    d["films"] = films;
+    return d;
+}
+
 Dictionary GreenlightCareer::get_edition_options(int64_t movie_id)
 {
     Dictionary d;
@@ -1248,7 +1315,10 @@ Dictionary GreenlightCareer::query_page(const Dictionary &request)
     r.market_id = int64_t(request.get("market_id", int64_t(0)));
     r.role = to_std(String(request.get("role", "")));
     r.text = to_std(String(request.get("text", "")));
+    r.state = to_std(String(request.get("state", "")));
     r.entity_id = int64_t(request.get("entity_id", int64_t(0)));
+    r.format = to_std(String(request.get("format", "")));
+    r.language = to_std(String(request.get("language", "")));
 
     const pc::QueryPage page = runtime_->page(r);
     d["ok"] = page.ok;

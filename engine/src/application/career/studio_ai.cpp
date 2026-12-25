@@ -4,6 +4,7 @@
 #include "premium_formats.h"
 #include "ancillary_rights.h"
 #include "franchises.h"
+#include "long_term.h"
 #include "media.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
@@ -193,16 +194,22 @@ namespace greenlight::application::career
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
-            for (const PitchDraft& d : retries)
+            for (PitchDraft& d : retries)
             {
                 bool free = false;
                 {
-                    Sql q(conn, "SELECT 1 FROM person WHERE id=? AND status='active';");
-                    q.i(d.director);
+                    Sql q(conn, "SELECT 1 FROM person WHERE id=? AND status='active' AND (stops_at IS NULL OR stops_at>?);");
+                    q.i(d.director).i(now);
                     free = q.next();
                     if (!q.ok()) return q.fail_into(e);
                 }
                 if (free && !director_is_free(conn, d.director, now, free, e)) return false;
+                if (d.writer.has_value())
+                {
+                    bool stopped = false;
+                    if (!takes_no_new_work(conn, *d.writer, now, stopped, e)) return false;
+                    if (stopped) d.writer.reset(); // the idea goes on without them
+                }
                 std::set<std::int64_t> tried;
                 for (std::optional<std::int64_t> walk = d.previous; walk.has_value();)
                 {
@@ -240,7 +247,8 @@ namespace greenlight::application::career
             {
                 Sql q(conn,
                     "SELECT p.id FROM person p JOIN person_profession f ON f.person_id=p.id AND f.profession='director' "
-                    "WHERE p.status='active' ORDER BY p.id;");
+                    "WHERE p.status='active' AND (p.stops_at IS NULL OR p.stops_at>?) ORDER BY p.id;");
+                q.i(now);
                 while (q.next()) directors.push_back(q.col_i(0));
                 if (!q.ok()) return q.fail_into(e);
             }
@@ -248,7 +256,8 @@ namespace greenlight::application::career
             {
                 Sql q(conn,
                     "SELECT p.id FROM person p JOIN person_profession f ON f.person_id=p.id AND f.profession='writer' "
-                    "WHERE p.status='active' ORDER BY p.id;");
+                    "WHERE p.status='active' AND (p.stops_at IS NULL OR p.stops_at>?) ORDER BY p.id;");
+                q.i(now);
                 while (q.next()) writers.push_back(q.col_i(0));
                 if (!q.ok()) return q.fail_into(e);
             }
@@ -304,6 +313,7 @@ namespace greenlight::application::career
             std::unordered_map<std::int64_t, std::int64_t> home;       // person -> market they live in
             MoneyByMarket money;
             std::map<std::int64_t, std::int64_t> yearly; // market -> tickets sold there in a year
+            std::map<std::int64_t, std::int64_t> level;  // market -> what people ask there, next to the largest industries
             std::int64_t scale = kOldMoneyScale;         // how large amounts of money are (ADR 0019)
 
             const std::vector<std::int64_t>& of(const std::string& profession) const
@@ -320,10 +330,11 @@ namespace greenlight::application::career
             {
                 const std::int64_t here = asking_tickets(role_kind, pop(person, studio_home), record, scale);
                 if (!realistic(scale)) return here * ticket_for(person, studio_home, ticket);
+                const std::int64_t paid_here = here * level.at(studio_home) / 10'000 * ticket;
                 const auto at = home.find(person);
-                if (at == home.end() || at->second == studio_home) return here * ticket;
-                const std::int64_t there = std::max(here, asking_tickets(role_kind, pop(person, at->second), record, scale));
-                return std::max(here * ticket, tickets_paid_in(there, money.at(at->second), money.at(studio_home)));
+                if (at == home.end() || at->second == studio_home) return paid_here;
+                const std::int64_t there = std::max(here, asking_tickets(role_kind, pop(person, at->second), record, scale)) * level.at(at->second) / 10'000;
+                return std::max(paid_here, tickets_paid_in(there, money.at(at->second), money.at(studio_home)));
             }
             /** A ticket in the money of a studio's home, at the better of the prices there and where the person lives. */
             std::int64_t ticket_for(std::int64_t person, std::int64_t studio_home, std::int64_t home_ticket) const
@@ -339,20 +350,26 @@ namespace greenlight::application::career
             }
         };
 
-        bool load_talent_market(SqliteConnection& conn, TalentMarket& m, std::string* e)
+        bool load_talent_market(SqliteConnection& conn, std::int64_t now, TalentMarket& m, std::string* e)
         {
-            if (!load_market_money(conn, m.money, e) || !money_scale(conn, m.scale, e)) return false;
+            bool by_country = false;
+            if (!load_market_money(conn, m.money, e) || !money_scale(conn, m.scale, e) || !real_countries(conn, by_country, e)) return false;
             {
                 Sql q(conn,
                     "SELECT m.id,s.population/1000*s.admissions_per_capita_milli/10000*s.demand_index FROM market m JOIN market_snapshot s "
                     "ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id);");
-                while (q.next()) m.yearly[q.col_i(0)] = q.col_i(1);
+                while (q.next())
+                {
+                    m.yearly[q.col_i(0)] = q.col_i(1);
+                    m.level[q.col_i(0)] = by_country ? pay_level_bp(q.col_i(1)) : 10'000;
+                }
                 if (!q.ok()) return q.fail_into(e);
             }
             {
                 Sql q(conn,
                     "SELECT f.person_id,f.profession,p.home_market_id FROM person_profession f JOIN person p ON p.id=f.person_id "
-                    "WHERE p.status='active' ORDER BY f.person_id;");
+                    "WHERE p.status='active' AND (p.stops_at IS NULL OR p.stops_at>?) ORDER BY f.person_id;");
+                q.i(now);
                 while (q.next())
                 {
                     const std::string prof = q.col_t(1);
@@ -637,7 +654,7 @@ namespace greenlight::application::career
     bool run_studio_ai(StudioContext& ctx, std::int64_t company_id, std::string* e)
     {
         TalentMarket market;
-        if (!load_talent_market(ctx.conn(), market, e)) return false;
+        if (!load_talent_market(ctx.conn(), ctx.now(), market, e)) return false;
         return run_studio_ai_with(ctx, market, company_id, e);
     }
 
@@ -754,7 +771,7 @@ namespace greenlight::application::career
             if (!q.ok()) return q.fail_into(error_message);
         }
         TalentMarket market;
-        if (!load_talent_market(ctx.conn(), market, error_message)) return false;
+        if (!load_talent_market(ctx.conn(), ctx.now(), market, error_message)) return false;
         for (std::int64_t id : studios)
         {
             if (!run_studio_ai_with(ctx, market, id, error_message)) return false;

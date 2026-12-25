@@ -51,6 +51,7 @@ var _d_royalty: OptionButton
 var _d_fee: SpinBox
 var _d_fee_label: Label
 var _d_market_head: Label
+var _d_scroll: ScrollContainer
 var _d_markets: HFlowContainer
 var _d_about: Label
 var _d_info: Label
@@ -600,6 +601,7 @@ func _build_dialogs() -> void:
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.custom_minimum_size = Vector2(740, 300)
 	_dialog.add_child(scroll)
+	_d_scroll = scroll
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 8)
@@ -612,7 +614,7 @@ func _build_dialogs() -> void:
 	form.add_theme_constant_override("v_separation", 8)
 	box.add_child(form)
 	_d_buyer = _choice(form, "Buyer")
-	_d_buyer.custom_minimum_size.x = 280 # names with their language
+	_d_buyer.custom_minimum_size.x = 340 # names with their language or country
 	_d_months = _choice(form, "Runs for")
 	_d_start = _choice(form, "Starts")
 	_d_royalty = _choice(form, "Your royalty")
@@ -731,7 +733,7 @@ func open_offer(kind: String, movie_id: int, counter: Dictionary = {}) -> void:
 	_requote(true)
 	if _d_counter:
 		_d_fee.value = _to_units(int(counter.get("fee_minor", 0)), _fee_scale())
-	_dialog.popup_centered()
+	_open_tall(_dialog, _d_scroll, 300.0)
 
 
 func _months_text(months: int) -> String:
@@ -821,7 +823,11 @@ func _quote_text(terms: Dictionary, q: Dictionary, low: int, high: int, currency
 		return "%s would probably sell for between %s and %s, up to about %s of your money. %s of the people at home know the original." % [other, _money(low, currency), _money(high, currency),
 			hq._home_money(int(q.get("own_cost_minor", 0))), _percent(int(q.get("known_bp", 0)) / 100 * 100)]
 	var text := "" if _d_kind == "remake" else "Starts %s. " % String(client.native.describe_minute(int(terms.get("starts_at", 0))).get("long_date", ""))
-	text += "%s would probably pay between %s and %s%s." % [other, _money(low, currency), _money(high, currency), " in advance" if ROYALTIES.has(_d_kind) else ""]
+	var when := " in advance" if ROYALTIES.has(_d_kind) else ""
+	if low > 0:
+		text += "%s would probably pay between %s and %s%s." % [other, _money(low, currency), _money(high, currency), when]
+	else:
+		text += "%s would pay %s%s at most, and may well turn the offer down." % [other, _money(high, currency), when]
 	var units := PagedTable._group(int(q.get("expected_units", 0)))
 	match _d_kind:
 		"satellite":

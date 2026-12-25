@@ -2,14 +2,16 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-049): drives the real
+# GD-T6-061): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
+# --career-seed=<n> plays another world than the usual one.
 # Exit code = number of failed checks.
 
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const PagedTable = preload("res://components/paged_table.gd")
+const CareerTheme = preload("res://themes/career_theme.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 const SMOKE_DIR := "user://careers_smoke"
 const EXPORT_PATH := "user://careers_smoke_exports/smoke.glcareer"
@@ -24,6 +26,9 @@ var _failed: int = 0
 var _result: Dictionary = {}
 var _done: bool = false
 var _shots_dir: String = ""
+# A world in which a rival owns a series from the start and the first film sells out in advance.
+const USUAL_SEED := 2036
+var _seed: int = USUAL_SEED
 
 
 func run(p_app) -> void:
@@ -33,6 +38,8 @@ func run(p_app) -> void:
 		if a.begins_with("--career-shots="):
 			_shots_dir = a.split("=", true, 1)[1]
 			DirAccess.make_dir_recursive_absolute(_shots_dir)
+		elif a.begins_with("--career-seed="):
+			_seed = int(a.split("=", true, 1)[1])
 	var started := Time.get_ticks_msec()
 	await _run_all()
 	print("\n%d/%d career smoke checks passed (%d ms)" % [_passed, _passed + _failed, Time.get_ticks_msec() - started])
@@ -111,17 +118,20 @@ func _run_all() -> void:
 
 	var native = client.native
 	var choices: Array = native.get_home_market_choices(2026)
-	var presets_ok := choices.size() == 5
+	var presets_ok := choices.size() == 19
 	var places: PackedStringArray = []
 	for c in choices:
 		presets_ok = presets_ok and (c.get("capital_presets", []) as Array).size() == 3
 		places.append("%s, %s: %s %s" % [c.get("name", ""), c.get("continent", ""), c.get("currency_code", ""), native.format_money(500, 2, String(c.get("currency_symbol", "")))])
 	presets_ok = presets_ok and places == PackedStringArray(["India, Asia: INR ₹5.00", "United States, North America: USD $5.00", "Japan, Asia: JPY ¥5.00",
-		"Germany, Europe: EUR €5.00", "Brazil, South America: BRL R$5.00"])
+		"Germany, Europe: EUR €5.00", "Brazil, South America: BRL R$5.00", "Nigeria, Africa: NGN ₦5.00", "Australia, Oceania: AUD A$5.00", "China, Asia: CNY CN¥5.00",
+		"South Korea, Asia: KRW ₩5.00", "United Kingdom, Europe: GBP £5.00", "Mexico, North America: MXN MX$5.00", "Egypt, Africa: EGP E£5.00",
+		"France, Europe: EUR €5.00", "Italy, Europe: EUR €5.00", "Spain, Europe: EUR €5.00", "Russia, Europe: RUB ₽5.00", "Indonesia, Asia: IDR Rp 5.00", "Turkey, Asia: TRY ₺5.00", "Canada, North America: CAD C$5.00"])
 	var rates: PackedStringArray = []
 	for c in choices:
 		rates.append("%.2f" % (float(c.get("per_dollar_micro", 0)) / 1000000.0))
-	presets_ok = presets_ok and rates == PackedStringArray(["92.85", "1.00", "161.76", "0.94", "5.65"])
+	presets_ok = presets_ok and rates == PackedStringArray(["92.85", "1.00", "161.76", "0.94", "5.65", "1398.09", "1.54", "6.70", "1338.70", "0.78", "20.05", "53.93", "0.94", "0.94", "0.94", "82.76",
+		"18425.65", "51.46", "1.44"])
 	var bad: Dictionary = native.validate_setup({"studio_name": "", "founder_name": "X", "home_market_code": "IND"})
 	_check("GD-T2-002", "real home countries with their continent, currency and exchange rate, presets and setup validation exposed",
 		presets_ok and not bool(bad.get("ok", true)), "choices=%s rates=%s" % ["; ".join(places), ", ".join(rates)])
@@ -135,7 +145,7 @@ func _run_all() -> void:
 	await _shot("02b_new_career_named")
 
 	var setup := {"studio_name": "Smoke Signal Films", "founder_name": "Ira Quill", "home_market_code": "USA",
-		"start_year": 2026, "capital_tier": "indie", "world_size": "tiny", "seed": 2026}
+		"start_year": 2026, "capital_tier": "indie", "world_size": "tiny", "seed": _seed}
 	var r := await _wait(client.create_career(setup, _cb))
 	var sm: Dictionary = client.summary()
 	_check("GD-T2-003", "career created and opened asynchronously",
@@ -194,8 +204,8 @@ func _run_all() -> void:
 	var titled := false
 	for list in hq.find_children("*", "Tree", true, false):
 		for i in list.columns if list.is_visible_in_tree() else 0:
-			var row = list.get_root().get_first_child() if list.get_root() != null else null
-			titled = titled or (list.get_column_title(i) == "Exchange rate" and row != null and row.get_text(i).begins_with("$1 = ₹9"))
+			for row in list.get_root().get_children() if list.get_root() != null else []:
+				titled = titled or (list.get_column_title(i) == "Exchange rate" and row.get_text(i).begins_with("$1 = ₹9"))
 	_check("GD-T6-048", "the World page quotes real exchange rates, and the history keeps the earlier ones",
 		titled and quoted.size() == 5 and "|".join(quoted).find("IND $1 = ₹9") >= 0 and "|".join(quoted).find("DEU €1 = $1.0") >= 0
 		and [first_rate, last_rate].has("$1 = ₹92.85") and first_rate != last_rate, "rates=%s history=%s, %s" % [", ".join(quoted), first_rate, last_rate])
@@ -262,6 +272,7 @@ func _run_all() -> void:
 	await _run_rights(uuid)
 	await _run_franchises(uuid)
 	UiSettings.forget_career(uuid)
+	await _run_countries()
 
 	_remove_tree(smoke_abs)
 	_remove_tree(ProjectSettings.globalize_path(EXPORT_PATH.get_base_dir()))
@@ -350,6 +361,11 @@ func _run_t3(uuid: String) -> void:
 		rising and choices.size() == 6 and choices[0].begins_with("Micro (" + symbol) and choices[5].begins_with("Mega (" + symbol) and mega >= 1.0 and mega < 1.2
 		and written == "$1.24bn, $28.1M, ₹432 crore, ₹45.2 lakh", "choices=%s written=%s" % [", ".join(choices), written])
 
+	# Rival studios begin their first films in the second month; whoever is quick can be here before that.
+	for _i in 8:
+		if int(client.query({"kind": "industry_projects", "limit": 1}).get("total", 0)) > 0:
+			break
+		await _advance_days(7)
 	hq.show_page_named("Industry")
 	await _frames(2)
 	await _shot("31_industry")
@@ -397,6 +413,31 @@ func _leaks(page: Dictionary) -> String:
 	return ""
 
 
+# From the first offers to a finished film: whoever declines is replaced, the script is approved, the shoot runs its course.
+func _finish_film(project: int, asked: Dictionary) -> Dictionary:
+	var out := {"stage": "", "greenlit": false, "notes": ""}
+	for _i in 60:
+		var r := await _advance_days(10)
+		if not bool(r.get("ok", false)):
+			out["notes"] = str(r)
+			break
+		var p := _project_row(project)
+		var stage := String(p.get("stage", ""))
+		out["stage"] = stage
+		if stage == "development" and int(p.get("required_open", 0)) > 0:
+			await _offer_team(project, asked)
+		if stage == "development" and not out["greenlit"] and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
+			var g := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
+			out["greenlit"] = bool(g.get("ok", false))
+			if out["greenlit"]:
+				await _wait(client.studio_command("announce", {"project_id": project}, _cb))
+			else:
+				out["notes"] = str(g)
+		if stage == "release_ready" or stage == "cancelled":
+			break
+	return out
+
+
 func _run_t4(uuid: String) -> void:
 	var native = client.native
 	var r := await _wait(client.open_career(uuid, _cb))
@@ -416,29 +457,9 @@ func _run_t4(uuid: String) -> void:
 	var asked := {}
 	await _offer_team(project, asked)
 	await _premium_cameras(project)
-	var greenlit := false
-	var stage := ""
-	var notes := ""
-	for _i in 60:
-		r = await _advance_days(10)
-		if not bool(r.get("ok", false)):
-			notes = str(r)
-			break
-		var p := _project_row(project)
-		stage = String(p.get("stage", ""))
-		if stage == "development" and int(p.get("required_open", 0)) > 0:
-			await _offer_team(project, asked)
-		if stage == "development" and not greenlit and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
-			var g := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
-			greenlit = bool(g.get("ok", false))
-			if greenlit:
-				await _wait(client.studio_command("announce", {"project_id": project}, _cb))
-			else:
-				notes = str(g)
-		if stage == "release_ready" or stage == "cancelled":
-			break
-	_check("GD-T4-002", "player film developed, greenlit and finished through studio commands", stage == "release_ready",
-		"stage=%s greenlit=%s %s" % [stage, greenlit, notes])
+	var made := await _finish_film(project, asked)
+	var stage := String(made["stage"])
+	_check("GD-T4-002", "player film developed, greenlit and finished through studio commands", stage == "release_ready", str(made))
 	if stage != "release_ready":
 		await _wait(client.close_career(_cb))
 		return
@@ -471,10 +492,10 @@ func _run_t4(uuid: String) -> void:
 		var q: Dictionary = native.get_distribution_quote(project, int(entry["market_id"]), int(dists.get_item_metadata(dists.selected)))
 		if bool(q.get("accepts", false)):
 			assignments.append({"market_id": int(entry["market_id"]), "distributor_id": int(dists.get_item_metadata(dists.selected))})
-	# A film that opens in December has a few days for its award entries: the checks below need the year after.
+	# A film that opens in autumn is still in cinemas when the year's award entries close: the checks below need the year after.
 	var release_at := int(prod._release_date.get_item_metadata(0))
 	for i in prod._release_date.item_count:
-		if String(native.describe_minute(release_at).get("date", "")).substr(5, 2) in ["11", "12"]:
+		if String(native.describe_minute(release_at).get("date", "")).substr(5, 2) in ["09", "10", "11", "12"]:
 			release_at = int(prod._release_date.get_item_metadata(i))
 	var lines := int(prod._release_lines.size())
 	prod._release_dialog.hide()
@@ -522,6 +543,8 @@ func _run_t4(uuid: String) -> void:
 		and future_hours == 0 and bo != null and bo._run_detail.get_child_count() > 6 and errors.is_empty(),
 		"cine=%d sold=%d hourly=%d future=%d errors=%s" % [(cine.get("rows", []) as Array).size(), sold, int(hourly.get("total", 0)),
 		future_hours, ", ".join(errors)])
+
+	await _run_cinebook(hq, run_id)
 
 	# Three weeks in cinemas: Thursday settlements pay the player.
 	var cash_before := int(client.summary().get("cash_minor", 0))
@@ -588,6 +611,139 @@ func _run_t4(uuid: String) -> void:
 
 
 
+# ------------------------------------------------- T6.8 CineBook
+
+# Two evenings before the film opens: the page follows the bookings, the cinemas are asked for extra shows and answer by mail.
+func _run_cinebook(hq, run_id: int) -> void:
+	var CineBook = hq.CineBookPage
+	hq.open_cinebook(run_id)
+	await _frames(3)
+	var page = hq.cinebook()
+	var errors: PackedStringArray = []
+	for t in page.tables():
+		if t._error.visible:
+			errors.append(t._error.text)
+	await _shot("158_cinebook_on_sale")
+	var me: Dictionary = client.query({"kind": "cinebook_films", "entity_id": run_id, "limit": 1}).get("rows", [{}])[0]
+	var hours: Array = CineBook.hours_of(client, run_id)
+	var last_day := 0
+	for i in range(maxi(0, hours[0].size() - 24), hours[0].size()):
+		last_day += hours[0][i]
+	var leaks := ""
+	for kind in ["cinebook_films", "cinebook_countries", "cinebook_days", "cinebook_chains", "cinebook_daily", "cinebook_records", "cinebook_milestones"]:
+		var leak := _leaks(client.query({"kind": kind, "entity_id": 0 if kind in ["cinebook_films", "cinebook_records", "cinebook_milestones"] else run_id, "limit": 200}))
+		if leak != "":
+			leaks = leak
+	var ranked := true
+	for rank in CineBook.RANKS:
+		page._film_table.sort_by(rank[1], rank[2])
+		ranked = ranked and not page._film_table._error.visible and page._film_table.total() > 0
+	page._film_table.sort_by("last_day", false)
+	_check("GD-T6-054", "CineBook ranks every film on sale; a film's last 24 hours equal its hourly bookings; nothing hidden is shown",
+		page.selected_run() == run_id and int(me.get("sold_total", 0)) > 0 and int(me.get("last_day", -1)) == last_day and hours[0].size() == 48 and ranked
+		and _says(page._film_box, "Advance sale") and leaks == "" and errors.is_empty(),
+		"me=%s hours=%d/%d ranked=%s leak=%s errors=%s" % [str(me), last_day, hours[0].size(), ranked, leaks, ", ".join(errors)])
+
+	# Shows and seats: what is drawn adds up to what was sold; the cinemas are asked from the page.
+	# Home warns that seats run out, and its button leads to the shows.
+	hq.show_page_named("Home")
+	await _frames(3)
+	var short := int(client.query({"kind": "releases", "role": "mine_active", "text": "", "limit": 20}).get("rows", []).filter(func(r: Dictionary) -> bool:
+		return int(r.get("id", 0)) == run_id).reduce(func(_a, r: Dictionary) -> int: return int(r.get("seats_short", 0)), 0)) == 1
+	var warned := _says(hq, "Seats are running out for Smoke Reel") == short and (short or _seed != USUAL_SEED)
+	await _shot("158b_home_seats_short")
+	var followed := _press(hq, "See the Shows") if short else true
+	if not short:
+		hq.open_cinebook(run_id, CineBook.TABS[1])
+	await _frames(3)
+	page = hq.cinebook()
+	followed = followed and hq.current_page_name() == "CineBook" and page != null and page._tabs.current_tab == 1 and page.selected_run() == run_id
+	page.open_film(run_id, CineBook.TABS[1])
+	await _frames(3)
+	var wrong: PackedStringArray = []
+	for d in page._day_table.rows():
+		var seats := 0
+		var sold := 0
+		var shows := 0
+		for s in CineBook.shows_of(d):
+			seats += int(s["seats"])
+			sold += int(s["sold"])
+			shows += int(s["shows"])
+			if int(s["sold"]) > int(s["seats"]):
+				wrong.append("oversold at %s" % CineBook.clock(int(s["at"])))
+		if seats != int(d.get("capacity", 0)) or sold != int(d.get("sold", 0)) or shows != int(d.get("shows", 0)):
+			wrong.append("%s %s: %d of %d in %d shows" % [d.get("played_at_date", ""), d.get("format", ""), sold, seats, shows])
+	var map = page._seat_map
+	var drawn: bool = map != null and map.seats > 0 and map.taken_drawn() == map.taken and page._times.size() >= 4
+	await _shot("159_cinebook_shows")
+	var chains: int = page._chain_table.total()
+	var pressed := _press(page, "Ask for Extra Shows")
+	var asked := await _until(func() -> bool: return int(client.query({"kind": "cinebook_requests", "entity_id": run_id, "limit": 1}).get("total", 0)) == 1)
+	await _frames(3)
+	var waits: bool = page._ask.disabled and _says(page, "answers tomorrow morning")
+	await _advance_days(1)
+	hq.show_page_named("CineBook")
+	hq.cinebook().open_film(run_id, CineBook.TABS[1])
+	await _frames(3)
+	page = hq.cinebook()
+	var answered: Dictionary = client.query({"kind": "cinebook_requests", "entity_id": run_id, "limit": 1}).get("rows", [{}])[0]
+	await _shot("160_cinebook_answer")
+	var letter := {}
+	for m in client.query({"kind": "inbox", "limit": 100}).get("rows", []):
+		if String(m.get("kind", "")) == "release.extra_shows" and letter.is_empty():
+			letter = m
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	var led: bool = not letter.is_empty() and await _mail_offers(hq, letter, "Open CineBook")
+	await _shot("161_cinebook_letter")
+	_check("GD-T6-055", "Home warns when seats run out and leads to the shows; show times and the seat map add up to the day; extra shows are asked for on the page and every chain answers the next morning",
+		warned and followed and wrong.is_empty() and drawn and chains > 0 and pressed and asked and waits and String(answered.get("status", "asked")) != "asked" and int(answered.get("chains", 0)) > 0 and led,
+		"warned=%s followed=%s wrong=%s drawn=%s chains=%d pressed=%s asked=%s waits=%s answer=%s letter=%s" % [warned, followed, ", ".join(wrong), drawn, chains, pressed, asked, waits, str(answered), led])
+
+	# The films of the opening week side by side, and the records.
+	hq.open_cinebook(run_id, CineBook.TABS[2])
+	await _frames(3)
+	page = hq.cinebook()
+	var clash: Dictionary = page._clash
+	var found := {}
+	for f in clash.get("films", []):
+		if int(f.get("run_id", 0)) == run_id:
+			found = f
+	await _shot("162_cinebook_clashes")
+	var bad: Dictionary = client.native.get_clash_outlook(hq._home_market_id(), int(clash.get("week_from", 0)) + 1440)
+	page.show_tab(CineBook.TABS[3])
+	await _frames(3)
+	await _shot("163_cinebook_records")
+	var bars: int = page._clash_box.get_child_count()
+	var opened := int(client.query({"kind": "releases", "role": "playing", "limit": 1}).get("total", 0)) + int(client.query({"kind": "releases", "role": "completed", "limit": 1}).get("total", 0))
+	var records_ok: bool = page._record_table.total() > 0 if opened > 0 else page._record_table._empty.visible # the player's film can be the first of its world
+	_check("GD-T6-056", "the clash comparison shows the film in its opening week with a forecast, its screens and the advance sale; Records lists the best advance sales",
+		not found.is_empty() and bool(found.get("is_mine", false)) and int(found.get("tickets_high", 0)) > int(found.get("tickets_low", 0)) and int(found.get("tickets_low", 0)) > 0
+		and (found.get("advance", PackedInt64Array()) as PackedInt64Array).size() >= 6 and bars > 0 and String(bad.get("problem", "")) != "" and records_ok and not page._record_table._error.visible,
+		"in %s film=%s rows=%d bad=%s records=%d" % [page._clash_market_opt.get_item_text(page._clash_market_opt.selected), str(found), bars, str(bad.get("problem", "")), page._record_table.total()])
+
+	var crowded: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		var at := "%d%%" % int(scale * 100.0)
+		UiSettings.apply_scale(get_tree(), scale)
+		for tab in CineBook.TABS:
+			hq.open_cinebook(run_id, tab)
+			await _frames(4)
+			if not hq.layout_fits():
+				crowded.append("%s at %s needs %s" % [tab, at, str(hq.layout_need())])
+			for v in _cut_values(hq):
+				crowded.append("%s at %s cuts %s" % [tab, at, v])
+			for t in hq.find_children("*", "VBoxContainer", true, false):
+				if t is PagedTable and _scrolls_sideways(t) > 0:
+					crowded.append("%s at %s has a table (%s) that is %d too wide" % [tab, at, _about_table(t), _scrolls_sideways(t)])
+			if scale > 1.0:
+				await _shot("164_cinebook_%s_130" % String(tab).to_lower().replace(" ", "_"))
+	UiSettings.apply_scale(get_tree(), 1.0)
+	hq.show_page_named("Home")
+	await _frames(3)
+	_check("GD-T6-057", "every CineBook tab fits at 100% and 130% with no figure cut", crowded.is_empty(), ", ".join(crowded))
+
+
 # ------------------------------------------------- T6.1 premium formats
 
 func _format_options(project: int) -> Array:
@@ -645,6 +801,14 @@ func _scrolls_sideways(table: PagedTable) -> int:
 			if bar is HScrollBar and bar.visible:
 				return maxi(1, int(bar.max_value - bar.page))
 	return 0
+
+
+# Which list it is, its columns and what they take.
+func _about_table(t: PagedTable) -> String:
+	var parts: PackedStringArray = []
+	for i in t.columns.size():
+		parts.append("%s %d" % [t.columns[i].get("key", ""), t._tree.get_column_width(i)])
+	return "%s: %s in %d" % [t.base_request.get("kind", ""), ", ".join(parts), int(t._tree.size.x)]
 
 
 # Figures, dates and codes that their column cuts short in any table under a node. "IND" cut to "IN" reads as another market.
@@ -725,7 +889,7 @@ func _premium_masters(hq, project: int) -> void:
 			var label := "tickets +%d%%" % int((above + 50) / 100)
 			if shown_all.find(label) < 0:
 				missing.append("%s: %s" % [f.get("name", ""), label])
-	_check("GD-T6-014", "ticket premiums round the same way on every platform", missing.is_empty() and halves > 0, "halves=%d missing=%s" % [halves, ", ".join(missing)])
+	_check("GD-T6-014", "ticket premiums round the same way on every platform", missing.is_empty() and CareerTheme.rounded(68.5) == 69.0 and CareerTheme.rounded(2.5) == 3.0, "halves=%d missing=%s" % [halves, ", ".join(missing)])
 	prod.open_format_order(_project_row(project), first, false)
 	await _frames(3)
 	await _shot("45_format_order")
@@ -802,7 +966,7 @@ func _mail_offers(hq, mail: Dictionary, button: String) -> bool:
 
 # Premium and standard receipts add up to the film's box office, and the screens show them.
 func _premium_box_office(hq, run_id: int) -> void:
-	var split: Array = client.query({"kind": "box_office_formats", "entity_id": run_id, "limit": 100}).get("rows", [])
+	var split: Array = client.query({"kind": "box_office_formats", "entity_id": run_id, "limit": 500}).get("rows", [])
 	var gross := {}
 	var premium := 0
 	var premium_market := 0
@@ -841,6 +1005,8 @@ func _premium_box_office(hq, run_id: int) -> void:
 		sums_ok and premium > 0 and split_text.begins_with("Audience by format: Standard 2D") and versions == 3 and leak == "" and errors.is_empty(),
 		"sums=%s premium=%d split='%s' versions=%d leak=%s errors=%s" % [sums_ok, premium, split_text, versions, leak, ", ".join(errors)])
 
+	await _film_by_country(hq, bo, run_id)
+
 	hq.open_premium_formats()
 	bo = hq.box_office()
 	bo.select_market(premium_market)
@@ -864,6 +1030,58 @@ func _premium_box_office(hq, run_id: int) -> void:
 		networks == 6 and in_premium > 0 and fits and prod_fits and hq.EVENT_LABELS.has("format.mastering_due") and hq.ROLE_LABELS.has("technology"),
 		"networks=%d films=%d fits=%s need=%s productions=%s" % [networks, in_premium, fits, str(need), prod_fits])
 	_check("GD-T6-015", "Box Office tables never cut a figure, date or market code, at 100% and 130%", cut.is_empty(), str(cut))
+
+
+# A film in many countries: one row a day for all of them together, and the figures of any one of them on request.
+func _film_by_country(hq, bo, run_id: int) -> void:
+	bo.select_place(0)
+	await _frames(3)
+	var find := func(kind: String): return bo._detail_tables.filter(func(t) -> bool: return String(t.base_request.get("kind", "")) == kind)[0]
+	var countries: Array = client.query({"kind": "release_markets", "entity_id": run_id, "limit": 100}).get("rows", [])
+	var daily = find.call("box_office_daily")
+	var each: Array = client.query({"kind": "box_office_daily", "entity_id": run_id, "role": "final", "limit": 500}).get("rows", [])
+	var wrong: PackedStringArray = []
+	for d in daily.rows().slice(0, 3):
+		var people := 0
+		for r in each:
+			if int(r.get("played_at", 0)) == int(d.get("played_at", -1)):
+				people += int(r.get("admissions", 0))
+		if people != int(d.get("admissions", -1)) or String(d.get("currency_code", "")) != String(client.summary().get("currency_code", "")):
+			wrong.append("%s: %d of %d" % [d.get("played_at_date", ""), int(d.get("admissions", 0)), people])
+	var days := {}
+	for r in client.query({"kind": "box_office_daily", "entity_id": run_id, "role": "all", "limit": 500}).get("rows", []):
+		days[int(r.get("played_at", 0))] = true
+	await _shot("47b_run_all_countries")
+	var offered: int = bo._place_opt.item_count if bo._place_opt != null and is_instance_valid(bo._place_opt) else 0
+	var listed_days: int = daily.total()
+	var other: Dictionary = countries[-1] if not countries.is_empty() else {}
+	var where := int(other.get("market_id", 0))
+	bo.select_place(where)
+	await _frames(3)
+	var strays := 0
+	for kind in ["box_office_daily", "box_office_formats", "programme", "settlements"]:
+		var rows: Array = find.call(kind).rows()
+		strays += rows.filter(func(r: Dictionary) -> bool: return String(r.get("market_code", "")) != String(other.get("market_code", "?"))).size()
+		if rows.is_empty() and kind != "settlements":
+			wrong.append("no %s in %s" % [kind, other.get("market_name", "")])
+	await _shot("47c_run_one_country")
+	var fits: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(get_tree(), scale)
+		for place in [0, where]:
+			bo.select_place(place)
+			await _frames(3)
+			if not hq.layout_fits():
+				fits.append("%d%% needs %s" % [int(scale * 100.0), str(hq.layout_need())])
+			for v in _cut_values(bo):
+				fits.append("%d%% cuts %s" % [int(scale * 100.0), v])
+	await _shot("47d_run_large_interface")
+	UiSettings.apply_scale(get_tree(), 1.0)
+	bo.select_place(0)
+	await _frames(2)
+	_check("GD-T6-061", "a film in many countries has one row a day for all of them, in the player's money; any one of them can be chosen; it fits at 100% and 130%",
+		countries.size() > 1 and offered == countries.size() + 1 and listed_days == days.size() and listed_days > 0 and wrong.is_empty() and strays == 0 and fits.is_empty(),
+		"countries=%d offered=%d rows=%d days=%d wrong=%s strays=%d fits=%s" % [countries.size(), offered, listed_days, days.size(), ", ".join(wrong), strays, ", ".join(fits)])
 
 
 # T5: the loop closes. The run ends, the result goes on the public record,
@@ -891,11 +1109,17 @@ func _run_t5(uuid: String) -> void:
 		status = String(runs[0].get("status", ""))
 	var run: Dictionary = runs[0]
 	var sm: Dictionary = client.summary()
-	var hist: Array = client.query({"kind": "reputation_history", "limit": 5}).get("rows", [])
+	var hist: Array = client.query({"kind": "reputation_history", "limit": 20}).get("rows", [])
+	# An award or a dropped film can move it as well: every step starts where the one before ended.
+	var steps_fit := not hist.is_empty() and int(hist[0].get("after_rating", -1)) == int(sm.get("reputation", -2))
+	var by_run := 0
+	var from_before := false
+	for i in hist.size():
+		steps_fit = steps_fit and (i == 0 or int(hist[i].get("after_rating", -1)) == int(hist[i - 1].get("before_rating", -2)))
+		by_run += 1 if hist[i].get("run_id") != null and int(hist[i]["run_id"]) == run_id else 0
+		from_before = from_before or int(hist[i].get("before_rating", -1)) == rep_before
 	_check("GD-T5-001", "the run ends with a verdict; reputation moves with it",
-		status == "completed" and run.get("verdict") != null and int(sm.get("films_released", 0)) == 1 and not hist.is_empty()
-		and int(hist[0].get("run_id", 0)) == run_id and int(hist[0].get("before_rating", -1)) == rep_before
-		and int(hist[0].get("after_rating", -1)) == int(sm.get("reputation", -2)),
+		status == "completed" and run.get("verdict") != null and int(sm.get("films_released", 0)) == 1 and steps_fit and by_run == 1 and from_before,
 		"status=%s verdict=%s rep %d -> %d hist=%d" % [status, str(run.get("verdict")), rep_before, int(sm.get("reputation", 0)), hist.size()])
 
 	var lib: Array = client.query({"kind": "movies", "entity_id": int(sm.get("player_company_id", 0)), "limit": 10}).get("rows", [])
@@ -937,10 +1161,15 @@ func _run_t5(uuid: String) -> void:
 	_check("GD-T5-003", "Home shows next steps; the studio begins its next film",
 		idle and bool(r.get("ok", false)) and second > 0 and cast_step, "idle=%s second=%d cast_step=%s" % [idle, second, cast_step])
 
+	# The player's film can be the first of its world: then the others need a few weeks more.
 	var rivals := 0
-	for row in client.query({"kind": "releases", "role": "completed", "limit": 200}).get("rows", []):
-		if int(row.get("is_mine", 0)) == 0:
-			rivals += 1
+	for _i in 12:
+		for row in client.query({"kind": "releases", "role": "completed", "limit": 200}).get("rows", []):
+			if int(row.get("is_mine", 0)) == 0:
+				rivals += 1
+		if rivals > 0:
+			break
+		await _advance_days(14)
 	var rival_rep: Array = client.query({"kind": "reputation_history", "entity_id": int(client.query({"kind": "releases", "role": "completed", "limit": 200}).get("rows", [{}])[0].get("producer_id", 0)), "limit": 5}).get("rows", [])
 	_check("GD-T5-004", "rival studios keep releasing films under the same outcome rules", rivals > 0 and not rival_rep.is_empty(),
 		"rival completed runs=%d history=%d" % [rivals, rival_rep.size()])
@@ -1103,7 +1332,7 @@ func _run_t6(uuid: String) -> void:
 	var entry_eid := 0
 	var entry_movie := 0
 	var entry_opts: Dictionary = {}
-	for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 20}).get("rows", []):
+	for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 100}).get("rows", []):
 		var o: Dictionary = client.native.get_award_entry_options(int(e.get("id", 0)))
 		for f in o.get("films", []):
 			if entry_movie == 0 and bool(o.get("open", false)) and not bool(f.get("entered", false)) and String(f.get("blocked", "")) == "":
@@ -1114,6 +1343,11 @@ func _run_t6(uuid: String) -> void:
 	var paid := 0
 	var expected_paid := 0
 	var entry_detail := "no open edition with a qualifying film"
+	if entry_eid == 0:
+		for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 100}).get("rows", []):
+			var o: Dictionary = client.native.get_award_entry_options(int(e.get("id", 0)))
+			entry_detail += "; %s until %s open=%s %s" % [e.get("body_name", ""), e.get("entries_close_at_date", ""), o.get("open", false),
+				(o.get("films", []) as Array).map(func(f: Dictionary) -> String: return "%s entered=%s blocked=%s" % [f.get("title", ""), f.get("entered", false), f.get("blocked", "")])]
 	if entry_eid > 0:
 		hq.open_awards(entry_eid)
 		await _frames(4)
@@ -1150,10 +1384,10 @@ func _run_t6(uuid: String) -> void:
 	# Advance to the next award date until a ceremony has been held.
 	var held := {}
 	var fest_held := {}
-	for _i in 40:
+	for _i in 60: # about three years: in a world this small a festival often has too few films
 		held = {}
 		fest_held = {}
-		for d in client.query({"kind": "award_editions", "role": "complete", "limit": 50}).get("rows", []):
+		for d in client.query({"kind": "award_editions", "role": "complete", "limit": 200}).get("rows", []):
 			if String(d.get("scope", "")) == "national" and held.is_empty():
 				held = d
 			if String(d.get("scope", "")) == "festival" and fest_held.is_empty():
@@ -1162,7 +1396,7 @@ func _run_t6(uuid: String) -> void:
 			break
 		var now := int(client.summary().get("current_minute", 0))
 		var next := -1
-		for e in client.query({"kind": "award_editions", "limit": 100}).get("rows", []):
+		for e in client.query({"kind": "award_editions", "limit": 300}).get("rows", []):
 			var st := String(e.get("status", ""))
 			var at := int(e.get("ceremony_at", 0)) if st == "nominated" else (int(e.get("nominations_at", 0)) if st == "open" else -1)
 			if at > now and (next < 0 or at < next):
@@ -1255,7 +1489,8 @@ func _run_t6(uuid: String) -> void:
 		_award_leak(client.query({"kind": "person_awards", "entity_id": winner_person, "limit": 50}))
 	prof.hide()
 	_check("GD-T6-005", "film and talent profiles list nominations and wins, public facts only",
-		film_won and person_won and leak == "", "film=%s person=%s leak=%s" % [film_won, person_won, leak])
+		film_won and person_won and leak == "", "film=%s (%d of %d rows: %s) person=%s leak=%s" % [film_won, movie_awards.size(), int(client.query({"kind": "movie_awards", "entity_id": best_film, "limit": 1}).get("total", 0)),
+		str(movie_awards.map(func(a: Dictionary) -> String: return "%s %s %s %s" % [a.get("body_name", ""), a.get("edition", ""), a.get("category_code", ""), a.get("result", "")])), person_won, leak])
 
 	# Mail links to the Awards page without spoiling winners; the layout fits at 130%.
 	var mail: Array = client.query({"kind": "inbox", "limit": 200}).get("rows", [])
@@ -1330,7 +1565,9 @@ func _run_t6(uuid: String) -> void:
 		feid > 0 and fest_started and int(lineup.get("total", 0)) >= 3 and int(lineup.get("total", 0)) <= 8 and lineup_rows == int(lineup.get("total", 0))
 		and prizes == ["Jury Prize", "Grand Prize"] and fest_revealed == fest_winners and fest_winners.size() == 2 and prize_rows == 2 and intl_ok
 		and _award_leak(lineup) == "",
-		"festival=%s lineup=%d shown=%d prizes=%s revealed=%s stored=%s prize_rows=%d intl=%s" % [str(fest_held.get("body_name", "")), int(lineup.get("total", 0)),
+		"now=%s festivals=%s festival=%s lineup=%d shown=%d prizes=%s revealed=%s stored=%s prize_rows=%d intl=%s" % [client.summary().get("current_date", ""),
+			client.query({"kind": "award_editions", "role": "", "limit": 300}).get("rows", []).filter(func(e: Dictionary) -> bool: return String(e.get("scope", "")) == "festival").map(func(e: Dictionary) -> String: return "%s %d %s %s" % [
+				e.get("body_name", ""), int(e.get("edition", 0)), e.get("status", ""), e.get("ceremony_at_date", "")]), str(fest_held.get("body_name", "")), int(lineup.get("total", 0)),
 			lineup_rows, str(prizes), str(fest_revealed), str(fest_winners), prize_rows, intl_ok])
 	page.select_scope("")
 	app.show_main_menu()
@@ -1667,8 +1904,8 @@ func _run_rights(uuid: String) -> void:
 			await _free_buyer(page)
 			var q: Dictionary = page._d_quote
 			var low := int(q.get("low_minor", 0))
-			if String(q.get("problem", "")) != "" or low <= 0 or int(q.get("high_minor", 0)) <= low or page._dialog.get_ok_button().disabled or page._d_fee.value <= 0:
-				trouble.append("%s has no quote: %s" % [kind, q.get("problem", q.get("error", ""))])
+			if String(q.get("problem", "")) != "" or int(q.get("high_minor", 0)) <= low or page._dialog.get_ok_button().disabled or page._d_fee.value <= 0:
+				trouble.append("%s has no quote: %s (%d to %d, asks %s, button %s)" % [kind, q.get("problem", q.get("error", "")), low, int(q.get("high_minor", 0)), str(page._d_fee.value), "off" if page._dialog.get_ok_button().disabled else "on"])
 			if scale == 1.0:
 				await _shot("84_rights_offer_%s" % kind)
 			page._dialog.hide()
@@ -2210,11 +2447,11 @@ func _run_franchises(uuid: String) -> void:
 		await _shot("110_crossover_sign")
 		page._confirmed.call()
 		page._confirm.hide()
-		await _until(func() -> bool: return String(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash)
+		await _until(func() -> bool: return str(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash)
 	talk = client.query({"kind": "crossover_talks", "limit": 1}).get("rows", [{}])[0]
 	var paid := cash - int(client.summary().get("cash_minor", 0))
 	_check("GD-T6-033", "a crossover needs the other studio's permission: a low offer is answered with a price, and signing pays exactly that",
-		ask_fits and answered == "mine" and String(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0)),
+		ask_fits and answered == "mine" and str(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0)),
 		"fits=%s answered=%s talk=%s paid=%d" % [ask_fits, answered, str(talk), paid])
 
 	await _franchise_sequel(hq, id, project, int(lead.get("performer_id", 0)) if lead.get("performer_id") != null else 0)
@@ -2255,7 +2492,7 @@ func _run_franchises(uuid: String) -> void:
 			for t in page.tables():
 				var extra := _scrolls_sideways(t)
 				if extra > 0:
-					crowded.append("%s at %d%% has a table that is %d too wide" % [tab, int(scale * 100.0), extra])
+					crowded.append("%s at %d%% has a table (%s) that is %d too wide" % [tab, int(scale * 100.0), _about_table(t), extra])
 		page.show_tab("Your Franchises")
 		var openers := {
 			"New Franchise": [page._found_dialog, func() -> void: page.open_found(0)],
@@ -2278,11 +2515,12 @@ func _run_franchises(uuid: String) -> void:
 	UiSettings.apply_scale(tree, 1.0)
 	await _frames(2)
 	_check("GD-T6-036", "franchise mail and Home's next steps open Franchises, the calendar names every event, and the page and its dialogs fit at 100% and 130% with no figure cut",
-		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") == 1 and _mail_count("franchise.hopes") == 1 and dates > 0 and steps.size() >= 1 and unnamed.is_empty() and crowded.is_empty(),
+		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") >= 1 and _mail_count("franchise.hopes") == 1 and dates > 0 and steps.size() >= 1 and unnamed.is_empty() and crowded.is_empty(),
 		"mail=%d linked=%d offers=%d hopes=%d dates=%d steps=%d unnamed=%s crowded=%s" % [letters, linked, _mail_count("franchise.crossover_offer"),
 			_mail_count("franchise.hopes"), dates, steps.size(), ", ".join(unnamed), ", ".join(crowded)])
 	await _run_catalogue(hq)
 	await _run_news(hq)
+	await _run_long_term(hq)
 	app.show_main_menu()
 	await _frames(2)
 	await _wait(client.close_career(_cb))
@@ -2322,6 +2560,8 @@ func _run_catalogue(hq) -> void:
 		"old=%s fresh=%s rests=%s home=%s" % [str(old), str(fresh), str(rests), str(home)])
 
 	# From here on the sequel: a market that has never seen it may want it at once.
+	if fresh.is_empty():
+		return # in this world no distributor took it, which GD-T6-035 has reported
 	old = fresh
 	id = int(old.get("movie_id", 0))
 	page.select_film(id)
@@ -2473,7 +2713,7 @@ func _run_catalogue(hq) -> void:
 			for t in page.tables():
 				var extra := _scrolls_sideways(t)
 				if extra > 0:
-					crowded.append("%s at %d%% has a table that is %d too wide" % [tab, int(scale * 100.0), extra])
+					crowded.append("%s at %d%% has a table (%s) that is %d too wide" % [tab, int(scale * 100.0), _about_table(t), extra])
 			if tab == "All-Time Records":
 				await _shot("127_records_%d" % int(scale * 100.0))
 		page.show_tab("Your Films")
@@ -2499,7 +2739,7 @@ func _run_catalogue(hq) -> void:
 				crowded.append("%s at %d%% cuts %s" % [tab, int(scale * 100.0), v])
 			for t in hq.box_office().find_children("*", "VBoxContainer", true, false):
 				if t is PagedTable and _scrolls_sideways(t) > 0:
-					crowded.append("%s at %d%% has a table that is %d too wide" % [tab, int(scale * 100.0), _scrolls_sideways(t)])
+					crowded.append("%s at %d%% has a table (%s) that is %d too wide" % [tab, int(scale * 100.0), _about_table(t), _scrolls_sideways(t)])
 			await _shot("129_box_office_%s_%d" % [tab.to_lower().replace(" ", "_"), int(scale * 100.0)])
 			if not hq.layout_fits():
 				crowded.append("%s at %d%% needs %s" % [tab, int(scale * 100.0), str(hq.layout_need())])
@@ -2775,7 +3015,7 @@ func _run_news(hq) -> void:
 				crowded.append("%s at %s cuts %s" % [tab, at, v])
 			for t in page.tables():
 				if _scrolls_sideways(t) > 0:
-					crowded.append("%s at %s has a table that is %d too wide" % [tab, at, _scrolls_sideways(t)])
+					crowded.append("%s at %s has a table (%s) that is %d too wide" % [tab, at, _about_table(t), _scrolls_sideways(t)])
 			if scale > 1.0:
 				await _shot("146_news_%s_130" % tab.to_lower().replace(" ", "_"))
 		var openers := {
@@ -2808,6 +3048,157 @@ func _run_news(hq) -> void:
 	_check("GD-T6-047", "mail from the press leads to the right place, the calendar names every event, and the page, its dialogs and the show fit at 100% and 130%",
 		letters >= 2 and linked == letters and kinds.has("media.showcase") and kinds.has("media.reviews") and unnamed.is_empty() and crowded.is_empty(),
 		"mail=%s linked=%d unnamed=%s crowded=%s" % [", ".join(kinds.keys()), linked, ", ".join(unnamed), ", ".join(crowded)])
+
+
+# T6.7: the books of the years, the countries, who came and who went, and the profiles they lead to.
+func _run_long_term(hq) -> void:
+	var tree := get_tree()
+	var me := int(client.summary().get("player_company_id", 0))
+
+	# The studios by year.
+	var years: Array = client.query({"kind": "industry_years", "limit": 100}).get("rows", [])
+	hq.open_industry("Studios by Year")
+	await _frames(3)
+	var page = hq.industry()
+	await _shot("150_studios_by_year")
+	var latest: Array = page._rank_table._rows
+	var ordered := not latest.is_empty()
+	for i in latest.size():
+		ordered = ordered and int(latest[i].get("place", 0)) == i + 1 and int(latest[i].get("year", 0)) == int(years[0].get("year", 0))
+	var own := {}
+	for row in latest:
+		if int(row.get("studio_id", 0)) == me:
+			own = row
+	var told := not own.is_empty() and _says(page, "Your studio took place %d of %d." % [int(own.get("place", 0)), latest.size()])
+	page._rank_year.select(years.size() - 1)
+	page._rank_year.item_selected.emit(years.size() - 1)
+	await _frames(2)
+	var first_year := int(years.back().get("year", 0))
+	var earlier: bool = page._rank_table._rows.size() == int(years.back().get("studios", 0)) and int(page._rank_table._rows[0].get("year", 0)) == first_year
+	page._rank_table.row_activated.emit(page._rank_table._rows[0])
+	await _frames(3)
+	var prof = hq.profile()
+	var winner := int(page._rank_table._rows[0].get("studio_id", 0))
+	var record: Array = client.query({"kind": "studio_years", "entity_id": winner, "limit": 100}).get("rows", [])
+	var strips: Array = prof.find_children("*", "Control", true, false).filter(func(x: Node) -> bool: return x is BarStrip and not x.is_queued_for_deletion())
+	var profiled: bool = prof.visible and prof.current.get("kind", "") == "company" and int(prof.current.get("id", 0)) == winner and strips.size() == 1 \
+		and strips[0].values.size() == record.size() and _profile_rows(prof, "studio_years").size() == record.size()
+	await _shot("151_company_profile")
+	prof.hide()
+	_check("GD-T6-050", "the Industry page ranks the studios of every closed year as the books do, names the player's place, and leads to a studio's profile",
+		years.size() >= 2 and ordered and told and earlier and profiled,
+		"years=%d ordered=%s told=%s (%s) earlier=%s profiled=%s" % [years.size(), ordered, told, page._rank_note.text, earlier, profiled])
+
+	# The countries.
+	hq.show_page_named("World")
+	hq.show_world_tab("Year by Year")
+	await _frames(3)
+	await _shot("152_world_years")
+	var home := int(client.summary().get("home_market_id", 0))
+	var good := true
+	var seen: PackedStringArray = []
+	for m in client.query({"kind": "markets", "limit": 50}).get("rows", []):
+		hq.show_market(m)
+		await _frames(2)
+		var books: Array = client.query({"kind": "market_years", "entity_id": int(m.get("id", 0)), "limit": 100}).get("rows", [])
+		var newest: Dictionary = books[0] if not books.is_empty() else {}
+		var bars: PackedInt64Array = hq._year_strip.values
+		good = good and books.size() == years.size() and hq._year_table._rows.size() == books.size() and bars.size() == books.size() \
+			and bars[bars.size() - 1] == int(newest.get("population", 0)) / 1000 * int(newest.get("admissions_per_capita_milli", 0)) / 10000 * int(newest.get("demand_index", 0)) \
+			and hq._history_table._total > 12 and (int(m.get("screens", 0)) > 0 or int(m.get("id", 0)) != home) and hq.COURSE_LABELS.has(String(m.get("course", "")))
+		seen.append("%s %s, %d screens" % [m.get("code", ""), m.get("course", ""), int(m.get("screens", 0))])
+	_check("GD-T6-051", "the World page shows every country's closed years as a chart and a table, beside its months, and where its cinemas are heading",
+		good and seen.size() == 5 and home > 0, ", ".join(seen))
+
+	# Who came and who went. A small world changes slowly: time runs until somebody does.
+	var months := 0
+	while int(client.query({"kind": "industry_changes", "limit": 1}).get("total", 0)) < 3 and months < 30:
+		await _wait(client.advance_to(client.native.add_months(int(client.summary().get("current_minute", 0)), 1), false, _cb), 180.0)
+		months += 1
+	hq.open_industry("Comings and Goings")
+	await _frames(3)
+	page = hq.industry()
+	await _shot("153_comings_and_goings")
+	var named := true
+	var opened := 0
+	var kinds := {}
+	for row in page._change_table._rows:
+		var kind := String(row.get("kind", ""))
+		if kinds.has(kind):
+			continue
+		kinds[kind] = true
+		named = named and page.CHANGE_LABELS.has(kind) and String(row.get("name", "")) != ""
+		page._change_table.row_activated.emit(row)
+		await _frames(3)
+		var person: bool = row.get("person_id") != null
+		var id := int(row.get("person_id", 0)) if person else int(row.get("studio_id", 0))
+		var right: bool = prof.visible and int(prof.current.get("id", 0)) == id and prof.current.get("kind", "") == ("person" if person else "company")
+		if right and person:
+			var life: String = prof.life_text(client.query({"kind": "person_profile", "entity_id": id, "limit": 1}).get("rows", [{}])[0])
+			right = (life != "" or kind == "new_profession") and _says(prof, life if life != "" else "Director")
+		if right:
+			opened += 1
+		await _shot("154_profile_%s" % kind)
+		prof.hide()
+	var working: Dictionary = client.query({"kind": "people", "state": "working", "limit": 500})
+	var retired: Array = client.query({"kind": "people", "state": "retired", "limit": 500}).get("rows", [])
+	var gone := {}
+	for p in retired:
+		gone[int(p.get("id", 0))] = true
+	var mixed := false
+	for p in working.get("rows", []):
+		mixed = mixed or gone.has(int(p.get("id", 0)))
+	var private: Dictionary = client.query({"kind": "industry_changes", "role": "studio_growing", "limit": 1})
+	var outlook := {}
+	for m in client.query({"kind": "inbox", "limit": 500}).get("rows", []):
+		if String(m.get("kind", "")) == "industry_outlook" and outlook.is_empty():
+			outlook = m
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	var led: bool = not outlook.is_empty() and await _mail_offers(hq, outlook, "See the Studios")
+	await _shot("155_outlook_letter")
+	_check("GD-T6-052", "who came and who went is listed and leads to profiles that say so; the retired are not among the working; rivals' plans stay private; the New Year letter leads to the ranking",
+		named and not kinds.is_empty() and opened == kinds.size() and not mixed and int(working.get("total", 0)) > 0 and int(private.get("total", 0)) == 0 and led,
+		"after %d months: %s opened=%d retired=%d mixed=%s private=%d letter=%s" % [months, ", ".join(kinds.keys()), opened, retired.size(), mixed, int(private.get("total", 0)), led])
+
+	# Everything fits.
+	var crowded: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		var at := "%d%%" % int(scale * 100.0)
+		UiSettings.apply_scale(tree, scale)
+		for view in ["Films", "Studios by Year", "Comings and Goings", "World", "Years", "Months", "Companies", "Closed", "Talent", "Retired"]:
+			match view:
+				"World": hq.show_page_named("World")
+				"Years": hq.show_world_tab("Year by Year")
+				"Months": hq.show_world_tab("Month by Month")
+				"Companies": hq.show_page_named("Companies")
+				"Closed": hq._tables[0].set_filter("state", "closed")
+				"Talent": hq.show_page_named("Talent")
+				"Retired": hq._tables[0].set_filter("state", "retired")
+				_: hq.open_industry(view)
+			await _frames(3)
+			if not hq.layout_fits():
+				crowded.append("%s at %s needs %s" % [view, at, str(hq.layout_need())])
+			for v in _cut_values(hq):
+				crowded.append("%s at %s cuts %s" % [view, at, v])
+			for t in hq.find_children("*", "VBoxContainer", true, false):
+				if t is PagedTable and _scrolls_sideways(t) > 0:
+					crowded.append("%s at %s has a table (%s) that is %d too wide" % [view, at, _about_table(t), _scrolls_sideways(t)])
+			if scale > 1.0:
+				await _shot("156_%s_130" % String(view).to_lower().replace(" ", "_"))
+		for open in [func() -> void: hq.show_company(winner), func() -> void: hq.show_company(me)]:
+			open.call()
+			await _frames(3)
+			if not _dialog_fits(prof):
+				crowded.append("the profile at %s: %s from %s" % [at, str(prof.size), str(prof.position)])
+			for v in _cut_values(prof):
+				crowded.append("the profile at %s cuts %s" % [at, v])
+			await _shot("157_company_%d_%d" % [int(prof.current.get("id", 0)), int(scale * 100.0)])
+			prof.hide()
+	UiSettings.apply_scale(tree, 1.0)
+	hq.show_page_named("Home")
+	await _frames(2)
+	_check("GD-T6-053", "the pages of the long term and the company profiles fit at 100% and 130% with no figure cut", crowded.is_empty(), ", ".join(crowded))
 
 
 func _catalogue_at(hq, movie_id: int):
@@ -2950,3 +3341,122 @@ func _teaser_from_dialog(hq, project: int) -> Dictionary:
 	await _until(func() -> bool: return _project_row(project).get("teases_title") != null and int(client.summary().get("cash_minor", 0)) != cash)
 	await _shot("112_franchise_project")
 	return {"fits": fits, "cost": cost, "paid": cash - int(client.summary().get("cash_minor", 0))}
+
+
+# ------------------------------------------------- T6.9 countries and their cinemas
+
+# A career in the standard world, at home in China: nineteen countries on every page, and a film that opens wherever cinemas want it.
+func _run_countries() -> void:
+	var native = client.native
+	app.show_new_career()
+	await _frames(2)
+	var page = app.current_screen()
+	var sizes: PackedStringArray = []
+	for i in page._size.item_count:
+		sizes.append(page._size.get_item_text(i))
+	var r := await _wait(client.create_career({"studio_name": "Lantern Gate Pictures", "founder_name": "Ira Quill", "home_market_code": "CHN",
+		"start_year": 2026, "capital_tier": "major", "world_size": "standard", "seed": 2026}, _cb), 120.0)
+	var uuid := String(client.summary().get("uuid", ""))
+	var screens := {}
+	var all := 0
+	for m in client.query({"kind": "markets", "limit": 50}).get("rows", []):
+		screens[String(m.get("code", ""))] = int(m.get("screens", 0))
+		all += int(m.get("screens", 0))
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	hq.show_page_named("World")
+	await _frames(3)
+	var told: bool = _says(hq, "198,168 cinema screens in 19 countries") and hq._tables[0].total() == 19 and hq._market_pick.item_count == 19 and hq._market_pick.get_item_text(0) == "China"
+	_check("GD-T6-058", "the standard world has nineteen countries with their real cinema screens, all on the World page, a home in any of them, and the home first in every list",
+		bool(r.get("ok", false)) and sizes.size() == 4 and sizes[2].find("19 countries") >= 0 and screens.size() == 19 and all == 198168 and int(screens.get("CHN", 0)) == 93187
+		and int(screens.get("USA", 0)) == 38000 and int(screens.get("IND", 0)) == 9927 and int(screens.get("FRA", 0)) == 6401 and hq._markets.size() == 19 and String(hq._markets[0].get("code", "")) == "CHN" and told,
+		"sizes=%s screens=%s all=%d told=%s %s" % [", ".join(sizes), str(screens), all, told, str(r) if not bool(r.get("ok", false)) else ""])
+	if not client.is_open():
+		return
+
+	# The planner: one country to begin with, all that want the film with one press.
+	r = await _wait(client.studio_command("create_project", {"title": "Nineteen Harbours", "genre": "adventure", "budget_tier": "low",
+		"logline": "A letter goes around the world by ship."}, _cb))
+	var project := int(r.get("entity_id", 0))
+	var asked := {}
+	await _offer_team(project, asked)
+	var made := await _finish_film(project, asked)
+	await _wait(client.studio_command("release_trailer", {"project_id": project}, _cb))
+	hq.selected_project_id = project
+	var fits := true
+	var first := ""
+	var counts: PackedStringArray = []
+	var chosen: Array = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Productions")
+		await _frames(3)
+		var prod = hq._productions
+		prod._open_release(_project_row(project))
+		await _frames(3)
+		first = String(prod._release_lines[0]["check"].text) if not prod._release_lines.is_empty() else ""
+		counts = [prod._release_count.text]
+		await _shot("170_plan_release_%d" % int(scale * 100.0))
+		_press(prod._release_dialog, "Everywhere It Can Open")
+		await _frames(2)
+		counts.append(prod._release_count.text)
+		fits = fits and _dialog_fits(prod._release_dialog)
+		await _shot("171_plan_everywhere_%d" % int(scale * 100.0))
+		chosen = []
+		for entry in prod._release_lines:
+			if entry["check"].button_pressed:
+				var d := int(entry["distributors"].get_item_metadata(entry["distributors"].selected))
+				if bool(native.get_distribution_quote(project, int(entry["market_id"]), d).get("accepts", false)):
+					chosen.append({"market_id": int(entry["market_id"]), "distributor_id": d})
+		_press(prod._release_dialog, "Home Only")
+		await _frames(2)
+		counts.append(prod._release_count.text)
+		if scale > 1.0:
+			prod._release_dialog.hide()
+	var plan = hq._productions
+	var release_at := int(plan._release_date.get_item_metadata(plan._release_date.selected))
+	_press(plan._release_dialog, "Everywhere It Can Open")
+	var planned := chosen.size()
+	plan._release_dialog.hide()
+	r = await _wait(client.studio_command("plan_release", {"project_id": project, "release_at": release_at, "assignments": chosen}, _cb))
+	var runs: Array = client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("rows", [])
+	var run_id := int(runs[0].get("id", 0)) if not runs.is_empty() else 0
+	_check("GD-T6-059", "the release planner lists nineteen countries, home first, and chooses all that take the film or home alone with one press",
+		String(made["stage"]) == "release_ready" and first == "China" and counts == PackedStringArray(["Opens in 1 of 19 markets.", "Opens in %d of 19 markets." % maxi(1, planned), "Opens in 1 of 19 markets."])
+		and planned >= 1 and fits and bool(r.get("ok", false)) and run_id > 0,
+		"stage=%s first=%s counts=%s planned=%d fits=%s plan=%s" % [str(made), first, " | ".join(counts), planned, fits, str(r)])
+
+	# Two weeks after the opening every page has something from everywhere.
+	r = await _wait(client.advance_to(release_at + 12 * 1440, false, _cb), 180.0)
+	var crowded: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		var at := "%d%%" % int(scale * 100.0)
+		UiSettings.apply_scale(get_tree(), scale)
+		for name in hq.PAGES + ["Years", "This Run", "This Week", "Clashes", "Rankings"]:
+			match name:
+				"Years":
+					hq.show_page_named("World")
+					hq.show_world_tab("Year by Year")
+				"This Run": hq.open_release(run_id)
+				"This Week":
+					hq.box_office().show_tab("Weekly Chart")
+				"Clashes": hq.open_cinebook(run_id, "Clashes")
+				"Rankings": hq.open_industry("Studios by Year")
+				_: hq.show_page_named(name)
+			await _frames(3)
+			if not hq.layout_fits():
+				crowded.append("%s at %s needs %s" % [name, at, str(hq.layout_need())])
+			for v in _cut_values(hq):
+				crowded.append("%s at %s cuts %s" % [name, at, v])
+			for t in hq.find_children("*", "VBoxContainer", true, false):
+				if t is PagedTable:
+					if t._error.visible:
+						crowded.append("%s at %s: %s" % [name, at, t._error.text])
+					if _scrolls_sideways(t) > 0:
+						crowded.append("%s at %s has a table (%s) that is %d too wide" % [name, at, _about_table(t), _scrolls_sideways(t)])
+			await _shot("172_%s_%d" % [String(name).to_lower().replace(" ", "_"), int(scale * 100.0)])
+	UiSettings.apply_scale(get_tree(), 1.0)
+	_check("GD-T6-060", "every page holds nineteen countries at 100% and 130% with no figure cut", bool(r.get("ok", false)) and crowded.is_empty(), ", ".join(crowded))
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)

@@ -303,7 +303,7 @@ namespace
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
             const std::int64_t markets = scalar(c, "SELECT count(*) FROM market;");
-            CHECK(pc::latest_career_schema_version() == 15, "migration 015 is the latest");
+            CHECK(pc::latest_career_schema_version() == 17, "migration 017 is the latest");
             CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=19;") == "t6-awards-1/provisional",
                   "awards rule version registered as provisional");
             CHECK(scalar(c, "SELECT count(*) FROM award_body WHERE scope='national';") == markets, "one national body per market");
@@ -393,7 +393,7 @@ namespace
         std::string e;
         CHECK(svc5.open_career(uuid5, &e), "open T5 save: " + e);
         SqliteConnection& c5 = svc5.writer();
-        CHECK(scalar(c5, "PRAGMA user_version;") == 15, "upgraded to schema 15");
+        CHECK(scalar(c5, "PRAGMA user_version;") == 17, "upgraded to schema 17");
         CHECK(text_scalar(c5, "SELECT reason||'/'||run_id||'/'||after_rating FROM reputation_history;") == "release_verdict/77/5240",
               "reputation history kept through the table rebuild");
         CHECK(text_scalar(c5, "SELECT awareness||'/'||anticipation||'/'||source FROM audience_snapshot WHERE project_id=9001;") == "1234/2345/announcement",

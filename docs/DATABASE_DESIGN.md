@@ -322,6 +322,31 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 - `project_plan` was rebuilt to allow the budget class `mega`.
 - `market_exhibition.rule_version_id` says which audience rule a career plays by: 15 (`t4-demand-1`) or 26 (`t6-demand-2`).
 
+**Implemented (T6.7, migration `016_long_term_industry.sql`, provisional rules `t6-longterm-1`, ADR 0021):**
+- `person.stops_at`, `person.retired_at`, `company.closed_at`: when somebody takes no new work, when they are retired, and when a studio closed. Triggers keep the retired retired and the closed closed.
+- `studio_profile.trouble_since`: since when a rival studio cannot pay for the smallest film.
+- `industry_base`: how many people of each profession and how many studios each country had when counting began. Newcomers and new studios keep the industry near that size.
+- `market_course`: where a country's cinema-going is heading, from when until when. A course that was taken never changes.
+- `industry_change`: newcomers, farewells, retirements, new professions, studios that opened, closed or changed their plans. Changes of plans are private.
+- `market_year`, `studio_year`: the closed books of a year. Never changed.
+- `account_total`: what every ledger account holds, written by the trigger that posts an entry. The journal stays the truth, and importing a save compares both.
+- `reputation_history` allows the reasons `passing_year` and `quiet_year`; `news_item` allows the topic `industry`.
+
+**Implemented (T6.8, migration `017_cinebook.sql`, provisional rules `t6-cinebook-1`, ADR 0022):**
+- `extra_show_request`: a studio asks the cinemas of one country for more shows. One open request for each run and country; an answered one never changes.
+- `extra_show_answer`: what every chain said (`agreed`, `not_full`, `no_halls`, `already_added`), with shows and seats.
+- `extra_show`: the halls a chain opens early or late for a film on one day, in one format, with one or two shows each.
+- `booking_milestone`: round numbers of advance tickets and the hour they were passed.
+- `show_day`: `extra_shows` and `extra_seats` are part of `shows` and `capacity`; `latest_sold` and `latest_cancelled` are what the last daily booking added, so that figures can follow the hour.
+- `release_market`: `booked_total`, `booked_gross_minor`, `advance_sold`, `advance_gross_minor`. They always equal the sums of `booking_day`; older saves fill them from it.
+- `release_run.seats_short_at`: when the studio was told that seats run out.
+
+**Implemented (T6.9, no migration, provisional rules `t6-countries-1`, ADR 0023):**
+- A `rule_version` with id 30 marks a career whose countries have their real number of screens. Careers without it keep the cinemas, pay and taste they were made with.
+- Several markets may share a row of `currency`, and therefore one row of `exchange_rate` per month. Nothing identifies a market by its currency.
+- `is_player`, `visits` and `screens` in the read model `markets` are worked out from the tables above; nothing new is stored.
+- The career connection has settings of its own (`SqliteDatabaseConfig::career()`, ADR 0007): 48 MB of page cache, a checkpoint every 8,000 pages, and one query plan for each statement whatever its values. WAL and `synchronous=FULL` stay.
+
 **Implemented (T6.4, migration `007_awards.sql`, provisional rules `t6-awards-1`, ADR 0010 and its addendum):**
 - `award_body`: scope `national` (one per market), `international` (exactly one, no market) or `festival` (three, hosted by the largest markets).
 - `award_event`: one edition per body and year. It holds:
@@ -366,7 +391,7 @@ The companion `schema_core.sql` is a fresh-database reference for T0–T4, not a
 | No duplicate commands | Command ID + fingerprint persisted with result |
 | No future events processed past blocking decision | Calendar service and atomic event transactions |
 
-SQL does not automatically enforce every gameplay rule. Never expose raw write access to the UI. A command validates the expected revision, opens a write transaction, validates affected rows, performs all changes including ledger/event/PRNG updates, increments revision, records the command result, commits, then publishes a read-model notification. On any error roll back everything. Use `BEGIN IMMEDIATE` for authoritative writes where appropriate. Commands that post a journal must create draft entry and lines, check balance and mark posted in the same transaction; never commit partial drafts as financial truth. Explicitly prevent source-key reuse with mismatched payloads. Core reference schema is not a substitute for these services.
+SQL does not automatically enforce every gameplay rule. Never expose raw write access to the UI. A command validates the expected revision, opens a write transaction, validates affected rows, performs all changes including ledger/event/PRNG updates, increments revision, records the command result, commits, then publishes a read-model notification. On any error roll back everything. Use `BEGIN IMMEDIATE` for authoritative writes where appropriate. Balances are read from `account_total`, never by adding up the journal again (T6.7). Commands that post a journal must create draft entry and lines, check balance and mark posted in the same transaction; never commit partial drafts as financial truth. Explicitly prevent source-key reuse with mismatched payloads. Core reference schema is not a substitute for these services.
 
 Booking operation: atomically update inventory only if `booked + quantity <= capacity`, then upsert the correct timestamp bucket within the same transaction; validate price, screening state and time. Refund decrements active bookings only where eligible and records the amount and provenance; full refund provenance table is a planned extension. Use checked C++ arithmetic, not unchecked SQL multiplication for large monetary values. On recognition, freeze valid amounts and attendance, insert receipt once, create reconciled settlement allocations, and post journal entries. Use separate payment events for cash. All modifications occur in one authoritative transaction per event boundary.
 

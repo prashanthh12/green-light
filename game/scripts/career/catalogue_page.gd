@@ -42,6 +42,7 @@ var _p_date: OptionButton
 var _p_films: HFlowContainer
 var _p_rows: VBoxContainer
 var _p_note: Label
+var _p_count: Label
 var _p_total: Label
 var _p_lines: Array = []
 var _p_looks: Array = []         # one outlook for every film
@@ -433,7 +434,7 @@ func _render_return() -> void:
 		elif r.get("partner_name") != null:
 			grid.add_child(CareerTheme.stat("Preparation", "Advanced", "By %s" % r.get("partner_name")))
 		var by_market := {}
-		for x in client.query({"kind": "rerelease_reasons", "entity_id": int(r.get("run_id", 0)), "limit": 100}).get("rows", []):
+		for x in client.query({"kind": "rerelease_reasons", "entity_id": int(r.get("run_id", 0)), "limit": 500}).get("rows", []):
 			var where := String(x.get("market_name", ""))
 			if not by_market.has(where):
 				by_market[where] = []
@@ -480,8 +481,9 @@ func _build_dialogs() -> void:
 	box.add_child(_p_films)
 	_p_note = CareerTheme.muted("", 13)
 	box.add_child(_p_note)
+	_p_count = hq.market_shortcuts(box, choose_markets)
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(0, 220)
+	scroll.custom_minimum_size = Vector2(0, 200)
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	box.add_child(scroll)
@@ -772,6 +774,14 @@ func plan_args() -> Dictionary:
 	return args
 
 
+# Ticks every market where the distributor beside it takes the film, or the home market alone.
+func choose_markets(everywhere: bool) -> void:
+	for entry in _p_lines:
+		var takes: bool = everywhere and not entry["check"].disabled and entry["partner"].selected >= 0 and bool(_partner_view(entry, int(_chosen(entry["partner"]))).get("accepts", false))
+		entry["check"].set_pressed_no_signal(not entry["check"].disabled and (takes or int(entry["market_id"]) == hq._home_market_id()))
+	_sum_up()
+
+
 func plan_cost() -> int:
 	var cost := 0
 	for entry in _p_lines:
@@ -787,6 +797,7 @@ func _sum_up() -> void:
 		if entry["check"].button_pressed and not entry["check"].disabled and entry["partner"].selected >= 0:
 			chosen += 1
 			refused = refused or not bool(_partner_view(entry, int(_chosen(entry["partner"]))).get("accepts", false))
+	_p_count.text = "Opens in %d of %d markets." % [chosen, _p_lines.size()]
 	var cost := plan_cost()
 	var free := int(_summary().get("available_minor", 0))
 	var ok := plan_problem() == "" and chosen > 0 and not refused and cost <= free

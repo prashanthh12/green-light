@@ -1,16 +1,18 @@
 extends AcceptDialog
 
-# Movie and talent profiles. One dialog with a back stack: open a film from
-# a person's filmography, then a cast member from the film's credits, and
-# step back. Everything shown comes from public read models (movie_profile,
+# Movie, talent and company profiles. One dialog with a back stack: open a
+# film from a person's filmography, then a cast member from the film's
+# credits, and step back. Everything shown comes from public read models (movie_profile,
 # movie_credits, movie_markets, person_profile, person_popularity,
 # filmography, movie_versions, movie_awards, person_awards, movie_reviews,
-# news); hidden quality, jury scores and
+# news, company_profile, studio_years); hidden quality, jury scores and
 # other studios' receipts never appear.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
+const BarStrip = preload("res://components/bar_strip.gd")
+const CrestArt = preload("res://components/crest_art.gd")
 const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const RightsPage = preload("res://scripts/career/rights_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
@@ -19,6 +21,9 @@ const NewsPage = preload("res://scripts/career/news_page.gd")
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting"}
 const PROFESSION_LABELS := {"actor": "Actor", "director": "Director", "writer": "Writer"}
 const QUOTE_ROLE := {"actor": "lead_actor", "director": "director", "writer": "writer"}
+# Where a newcomer was known from before the first film.
+const ORIGIN_LABELS := {"acting_school": "acting school", "theatre": "the stage", "short_films": "short films", "television": "television", "music": "music",
+	"modelling": "modelling", "film_school": "film school", "commercials": "commercials", "novels": "novels", "journalism": "journalism"}
 const RUN_STATUS := {"planned": "Release planned", "booking": "CineBook selling", "playing": "In cinemas", "completed": "Run complete"}
 
 var hq = null
@@ -37,10 +42,10 @@ func setup(p_hq) -> void:
 	client = hq.client
 	title = "Profile"
 	ok_button_text = "Close"
-	min_size = Vector2i(900, 520)
+	min_size = Vector2i(900, 440)
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.custom_minimum_size = Vector2(860, 440)
+	scroll.custom_minimum_size = Vector2(860, 340)
 	add_child(scroll)
 	_body = VBoxContainer.new()
 	_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -61,6 +66,10 @@ func show_movie(movie_id: int) -> void:
 
 func show_person(person_id: int) -> void:
 	_open({"kind": "person", "id": person_id})
+
+
+func show_company(company_id: int) -> void:
+	_open({"kind": "company", "id": company_id})
 
 
 func go_back() -> void:
@@ -94,10 +103,10 @@ func _render() -> void:
 	_tables = []
 	_back.visible = _stack.size() > 1
 	var entry: Dictionary = _stack.back()
-	if String(entry.get("kind", "")) == "movie":
-		_render_movie(int(entry.get("id", 0)))
-	else:
-		_render_person(int(entry.get("id", 0)))
+	match String(entry.get("kind", "")):
+		"movie": _render_movie(int(entry.get("id", 0)))
+		"company": _render_company(int(entry.get("id", 0)))
+		_: _render_person(int(entry.get("id", 0)))
 
 
 func _one(kind: String, id: int) -> Dictionary:
@@ -212,8 +221,11 @@ func _render_movie(movie_id: int) -> void:
 		var status := String(RUN_STATUS.get(m.get("run_status"), "")) # no run yet: null
 		if status == "":
 			status = String(hq.STAGE_LABELS.get(String(m.get("stage", "")), String(m.get("stage", "")).capitalize()))
-		_card(grid, "Status", status, "Opens %s" % m.get("release_at_date", "") if m.get("release_at") != null else "Not released yet")
+		_card(grid, "Status", status, "%s %s" % ["Opened" if String(m.get("run_status", "")) in ["playing", "completed"] else "Opens", m.get("release_at_date", "")] if m.get("release_at") != null else "Not released yet")
 		_card(grid, "Studio", String(m.get("studio_name", "")), "Producer")
+	if m.get("studio_id") != null:
+		var studio := int(m.get("studio_id", 0))
+		about.add_child(_link("About %s" % m.get("studio_name", ""), func() -> void: show_company(studio)))
 	if m.get("critics") != null:
 		_card(grid, "Critics", "%d / 100" % int(m.get("critics", 0)), "Average of %d reviews" % int(m.get("reviews", 0)))
 
@@ -318,15 +330,21 @@ func _render_person(person_id: int) -> void:
 		return
 	current = {"kind": "person", "id": person_id, "title": String(p.get("name", ""))}
 	title = "Talent - %s" % p.get("name", "")
-	var now: int = int(hq._summary().get("current_minute", 0))
-	var age: int = int((now - int(p.get("born_at", now))) / (60 * 24 * 365.2425))
 	var professions: Array = []
 	for code in String(p.get("professions", "")).split(",", false):
 		professions.append(String(PROFESSION_LABELS.get(code, code.capitalize())))
 	var status := String(p.get("status", ""))
-	_header(_monogram(String(p.get("name", "")), 92), String(p.get("name", "")), "%s from %s, age %d%s%s" % [" / ".join(professions), CareerTheme.place(p.get("market_name")), age,
-		"" if status == "active" else ", %s" % status,
+	var about := _header(_monogram(String(p.get("name", "")), 92), String(p.get("name", "")), "%s from %s, %s%s" % [" / ".join(professions), CareerTheme.place(p.get("market_name")),
+		"retired at %d" % int(p.get("age", 0)) if status == "retired" else "age %d" % int(p.get("age", 0)),
 		", debut %s" % String(p.get("debut_at_date", "")).substr(0, 4) if p.get("debut_at") != null else ""])
+	var story := life_text(p)
+	if story != "":
+		var l := CareerTheme.muted(story, 13)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		about.add_child(l)
+	if p.get("founded_id") != null:
+		var studio_id := int(p.get("founded_id", 0))
+		about.add_child(_link("Founded %s" % p.get("founded_name", ""), func() -> void: show_company(studio_id)))
 
 	var pops: Array = client.query({"kind": "person_popularity", "entity_id": person_id, "limit": 50}).get("rows", [])
 	var home_id: int = hq._home_market_id()
@@ -344,7 +362,9 @@ func _render_person(person_id: int) -> void:
 	var primary := String(p.get("primary_profession", ""))
 	var fee_text := "-"
 	var fee_note := "Not available"
-	if status == "active" and QUOTE_ROLE.has(primary):
+	if status == "retired":
+		fee_note = "Retired"
+	elif status == "active" and QUOTE_ROLE.has(primary):
 		var q: Dictionary = client.native.get_talent_quote(person_id, QUOTE_ROLE[primary])
 		if bool(q.get("ok", false)):
 			fee_text = hq._home_money(int(q.get("fee_minor", 0)))
@@ -382,8 +402,97 @@ func _render_person(person_id: int) -> void:
 		], "rating", false, 150)
 
 
+# Where somebody came from and when they stop, in a sentence or two.
+static func life_text(p: Dictionary) -> String:
+	var parts: PackedStringArray = []
+	if p.get("came_at") != null:
+		parts.append("New to film in %s, known from %s before." % [String(p.get("came_at_date", "")).substr(0, 4), ORIGIN_LABELS.get(String(p.get("came_from", "")), "elsewhere")])
+	if String(p.get("status", "")) == "retired":
+		parts.append("Retired on %s." % p.get("retired_at_date", ""))
+	elif p.get("stops_at") != null:
+		parts.append("Takes no new work from %s and finishes what is signed." % p.get("stops_at_date", ""))
+	return " ".join(parts)
+
+
+func _link(text: String, open: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.clip_text = true
+	b.custom_minimum_size = Vector2(320, 38)
+	b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	b.pressed.connect(open)
+	return b
+
+
 func tables() -> Array:
 	return _tables
+
+
+# ----------------------------------------------------------------- company
+
+func _render_company(company_id: int) -> void:
+	var c := _one("company_profile", company_id)
+	if c.is_empty():
+		_body.add_child(CareerTheme.heading("This company could not be found.", 18, CareerTheme.CORAL_ERR))
+		return
+	current = {"kind": "company", "id": company_id, "title": String(c.get("name", ""))}
+	title = "Company - %s" % c.get("name", "")
+	var roles: PackedStringArray = []
+	for code in String(c.get("roles", "")).split(",", false):
+		roles.append(String(hq.ROLE_LABELS.get(code, code.capitalize())))
+	var closed := c.get("closed_at") != null
+	var about := _header(CrestArt.rect(String(c.get("name", "")), 92), String(c.get("name", "")), "%s in %s, founded %s%s" % [" and ".join(roles), CareerTheme.place(c.get("market_name")),
+		String(c.get("founded_at_date", "")).substr(0, 4), ", closed %s" % c.get("closed_at_date", "") if closed else ""])
+	if c.get("founder_id") != null:
+		var founder := int(c.get("founder_id", 0))
+		about.add_child(_link("Founded by %s" % c.get("founder_name", ""), func() -> void: show_person(founder)))
+
+	var years: Array = client.query({"kind": "studio_years", "entity_id": company_id, "sort": "year", "ascending": true, "limit": 200}).get("rows", [])
+	var grid := _cards(4)
+	var fame := float(c.get("reputation", 0)) / 100.0
+	grid.add_child(CareerTheme.stat("Reputation, of 100", "%.1f" % CareerTheme.rounded(fame, 1), "When it closed" if closed else "Falls a little every year, more without a film", 18, fame / 100.0))
+	if "studio" in String(c.get("roles", "")).split(","):
+		if years.is_empty():
+			_card(grid, "Place", "-", "No year is closed yet")
+		else:
+			var last: Dictionary = years.back()
+			_card(grid, "Place in %d" % int(last.get("year", 0)), str(int(last.get("place", 0))), "Best so far: %d" % int(c.get("best_place", 0)))
+		_card(grid, "Released films", str(int(c.get("films", 0))), "%s tickets in all" % PagedTable._group(int(c.get("admissions", 0))))
+		_card(grid, "Audience scores", "%d avg" % int(c.get("avg_score", 0)) if c.get("avg_score") != null else "-", "Of its released films")
+	if not years.is_empty():
+		_body.add_child(CareerTheme.heading("Year by year", 18))
+		var sold := PackedInt64Array()
+		var labels := PackedStringArray()
+		for y in years:
+			sold.append(int(y.get("admissions", 0)))
+			labels.append(str(int(y.get("year", 0))))
+		var strip := BarStrip.new()
+		strip.custom_minimum_size = Vector2(320, 150)
+		strip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_body.add_child(strip)
+		strip.set_bars(sold, labels, "Tickets sold a year", "In cinemas, returns included")
+		var yt = _table({"kind": "studio_years", "entity_id": company_id}, [
+			{"key": "year", "title": "Year", "sort": "year", "width": 56, "whole": true, "expand": false},
+			{"key": "place", "title": "Place", "fmt": "int", "sort": "place", "width": 60},
+			{"key": "films", "title": "Films", "fmt": "int", "width": 60},
+			{"key": "admissions", "title": "Tickets sold", "fmt": "int", "width": 120},
+			{"key": "gross_minor", "title": "Box office", "fmt": "money", "width": 130},
+			{"key": "reputation", "title": "Reputation", "fmt": "rating", "width": 90},
+			{"key": "best_title", "title": "Best film", "width": 200},
+		], "year", false, 170)
+		yt.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("best_movie_id") if r.get("best_movie_id") != null else 0)))
+	if int(c.get("films", 0)) > 0:
+		_body.add_child(CareerTheme.heading("Films", 18))
+		var films = _table({"kind": "movies", "entity_id": company_id}, [
+			{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 105, "expand": false},
+			{"key": "title", "title": "Title", "sort": "title", "width": 220, "art": "poster"},
+			{"key": "genre_name", "title": "Genre", "width": 110},
+			{"key": "director", "title": "Director", "width": 150},
+			{"key": "gross_minor", "title": "Gross", "fmt": "money", "sort": "gross", "width": 130},
+			{"key": "audience_score", "title": "Score", "fmt": "int", "sort": "score", "width": 60},
+		], "released", false, 190)
+		films.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
+		_body.add_child(CareerTheme.muted("Double-click a film for its profile.", 12))
 
 
 # Nominations and wins at the national awards; a result shows once its ceremony is held.
@@ -401,6 +510,6 @@ func _awards_section(kind: String, id: int, with_film: bool) -> void:
 	if with_film:
 		cols.append({"key": "title", "title": "Film", "width": 190, "art": "poster"})
 	cols.append({"key": "result", "title": "Result", "width": 104})
-	var t = _table({"kind": kind, "entity_id": id}, cols, "category", true, 150)
+	var t = _table({"kind": kind, "entity_id": id}, cols, "wins", true, 150) # what was won first: a film can be nominated in a dozen countries
 	if with_film:
 		t.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("movie_id", 0))))

@@ -11,6 +11,7 @@ const SHAPES := {
 	"news": "<path d='M4 5h12.5v12.8a1.8 1.8 0 0 0 1.8 1.8H5.8A1.8 1.8 0 0 1 4 17.8z'/><path d='M16.5 9H20v8.8a1.8 1.8 0 0 1-3.5 0M7 8.5h6.5v3.3H7zM7 15h6.5'/>",
 	"rumour": "<path d='M4 5h16v10.5h-8.5L7.5 19v-3.5H4z'/><path d='M10 8.6c.3-.9 1-1.4 2-1.4 1.2 0 2 .7 2 1.6 0 1.3-2 1.4-2 2.5M12 13.2v.1'/>",
 	"productions": "<path d='M4 10h16v9.5H4z'/><path d='m4 10-.8-3.8L19 3.5l.8 3.3z'/><path d='m8 5.4 2 3.4M13 4.6l2 3.3'/>",
+	"cinebook": "<path d='M7.5 12V5.8A1.8 1.8 0 0 1 9.3 4h5.4a1.8 1.8 0 0 1 1.8 1.8V12'/><path d='M4 10.5v6.8h16v-6.8a1.6 1.6 0 0 0-3.2 0V13H7.2v-2.5a1.6 1.6 0 0 0-3.2 0zM6.5 17.3V20M17.5 17.3V20'/>",
 	"box_office": "<path d='M3.5 8V6h17v2a2.2 2.2 0 0 0 0 4.4V14a2.2 2.2 0 0 0 0 2v2h-17v-2a2.2 2.2 0 0 0 0-4.4V8z'/><path d='M14.5 6.5v2M14.5 11v2M14.5 15.5v2'/>",
 	"awards": "<path d='M7.5 4h9v5.5a4.5 4.5 0 0 1-9 0z'/><path d='M7.5 5.5H4.2c0 3.2 1.2 4.8 3.6 5M16.5 5.5h3.3c0 3.2-1.2 4.8-3.6 5M12 14v3.5M8.5 20h7l-1-2.5h-5z'/>",
 	"streaming": "<rect x='3.5' y='5' width='17' height='11.5' rx='1.5'/><path d='M8.5 20h7'/><path d='m10.2 8.1 4.4 2.65-4.4 2.65z' fill='#fff'/>",
@@ -59,7 +60,7 @@ const SHAPES := {
 
 # Which icon stands for a calendar event, an inbox message or a next step.
 const EVENTS := {
-	"market.monthly_review": "world", "world.year_start": "world", "industry.monthly_review": "industry",
+	"market.monthly_review": "world", "world.year_start": "world", "industry.monthly_review": "industry", "industry.year": "world", "industry.generations": "talent", "industry.screens": "screen",
 	"talent.offer_response": "handshake", "development.script_draft": "script", "production.stage_end": "productions",
 	"marketing.campaign_week": "megaphone", "release.daily": "box_office", "awards.reminder": "awards",
 	"awards.entries": "awards", "awards.nominations": "awards", "awards.ceremony": "star",
@@ -75,7 +76,7 @@ const EVENTS := {
 
 # What a news story is about.
 const TOPICS := {"project": "productions", "casting": "talent", "trailer": "play", "release": "calendar", "box_office": "box_office", "reviews": "script", "awards": "awards",
-	"deal": "handshake", "franchise": "franchises", "showcase": "megaphone", "milestone": "star", "record": "gauge", "talk": "talent", "rumour": "rumour"}
+	"deal": "handshake", "franchise": "franchises", "showcase": "megaphone", "milestone": "star", "record": "gauge", "talk": "talent", "rumour": "rumour", "industry": "talent"}
 
 static var _cache: Dictionary = {}
 
@@ -102,8 +103,8 @@ static func news_icon(topic: String) -> String:
 
 ## Inbox kinds are named after what they report ("format.approved", "award_ceremony", "release_opened"...).
 static func mail_icon(kind: String) -> String:
-	for pair in [["media.rumour", "rumour"], ["media.showcase", "megaphone"], ["media.milestone", "star"], ["media.record", "gauge"], ["media", "news"], ["legacy", "back_catalogue"], ["franchise", "franchises"], ["rights.royalty", "money"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
-			["script", "script"], ["release", "box_office"], ["box_office", "box_office"], ["settle", "money"], ["production", "productions"],
+	for pair in [["industry.people", "talent"], ["industry_outlook", "world"], ["media.rumour", "rumour"], ["media.showcase", "megaphone"], ["media.milestone", "star"], ["media.record", "gauge"], ["media", "news"], ["legacy", "back_catalogue"], ["franchise", "franchises"], ["rights.royalty", "money"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
+			["script", "script"], ["release.extra_shows", "cinebook"], ["release.seats_short", "cinebook"], ["release.advance_milestone", "star"], ["release", "box_office"], ["box_office", "box_office"], ["settle", "money"], ["production", "productions"],
 			["stage", "productions"], ["campaign", "megaphone"], ["market", "world"], ["world", "world"], ["year", "world"]]:
 		if kind.find(pair[0]) >= 0:
 			return pair[1]

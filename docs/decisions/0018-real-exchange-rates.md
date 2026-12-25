@@ -25,10 +25,16 @@ A career that starts in 2026 begins with the published rates of 2026-12-23. One 
 | GBP | 0.783574 | £8.50 | 10.85 |
 | MXN | 20.045327 | MX$68 | 3.39 |
 | EGP | 53.93 | E£120 | 2.23 |
+| RUB (ADR 0023) | 82.7624 | ₽450 | 5.44 |
+| IDR (ADR 0023) | 18,425.650871 | Rp46,000 | 2.50 |
+| TRY (ADR 0023) | 51.463196 | ₺220 | 4.27 |
+| CAD (ADR 0023) | 1.438097 | C$13 | 9.04 |
 
-- **Sources:** the euro reference rates of the European Central Bank for 2026-12-23, divided by its dollar rate (1.0678). The ECB does not publish the naira and the Egyptian pound. Those two are the central banks' rates of 2026-12-22 as news pages reported them; they were not read from the banks' own sites.
+Since ADR 0023 four countries pay in euros. They share one rate, and a ticket costs €10.00 in Germany, €7.50 in France, €7.30 in Italy and €7.00 in Spain.
+
+- **Sources:** the euro reference rates of the European Central Bank for 2026-12-23, divided by its dollar rate (1.0678). The ECB does not publish the naira and the Egyptian pound. Those two are the central banks' rates of 2026-12-22 as news pages reported them; they were not read from the banks' own sites. The same goes for the rouble, whose rate of 2026-12-23 is the one of the Bank of Russia. The ECB stopped publishing it in 2022.
 - **Other start years:** the rate is moved by the usual difference in inflation between the country and the United States. These are not historical rates.
-- **During a career:** every month a rate follows the difference between the country's inflation and that of the United States. It does not move at random. A ticket therefore keeps its real price.
+- **During a career:** every month a rate follows the difference between the country's inflation and that of the United States. It does not move at random. A ticket therefore keeps its real price. For the euro the average inflation of its countries counts (ADR 0023).
 - Past rates are stored and never change (`exchange_rate`).
 
 ### Where they apply
@@ -99,4 +105,4 @@ There is no fixed cap. These figures come from the same three worlds, and from t
 1. Whether rates should also move at random, like real ones do.
 2. The balance above, above all for studios in Germany.
 3. Answered: the biggest films can gross billions of dollars since ADR 0019. The figures in "Consequences" were measured before that.
-4. The naira and the Egyptian pound should be read from the central banks before a release.
+4. The naira, the Egyptian pound and the rouble should be read from the central banks before a release.

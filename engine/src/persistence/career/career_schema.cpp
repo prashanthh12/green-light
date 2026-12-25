@@ -512,6 +512,15 @@ namespace greenlight::persistence::career
         {
             return reject("Save file ledger is unbalanced or has unposted entries.");
         }
+        if (check.schema_version >= 16 &&
+            (!conn.query_int64(
+                 "SELECT (SELECT count(*) FROM (SELECT account_id,sum(debit_minor)-sum(credit_minor) AS total FROM journal_line GROUP BY account_id) l LEFT JOIN account_total t ON t.account_id=l.account_id "
+                 "WHERE t.balance_minor IS NOT l.total)+(SELECT count(*) FROM account_total t WHERE t.balance_minor<>0 AND NOT EXISTS(SELECT 1 FROM journal_line l WHERE l.account_id=t.account_id));",
+                 bad) ||
+             bad != 0))
+        {
+            return reject("Save file balances do not match its ledger.");
+        }
         if (!conn.query_int64(
                 "SELECT count(*) FROM scheduled_event, career WHERE state='pending' AND due_minute<career.current_minute;",
                 bad) || bad != 0)

@@ -70,6 +70,8 @@ sources += [
     "src/application/career/franchises.cpp",
     "src/application/career/rereleases.cpp",
     "src/application/career/media.cpp",
+    "src/application/career/long_term.cpp",
+    "src/application/career/cinebook.cpp",
     "src/application/career/career_runtime.cpp",
     "src/persistence/career/career_schema.cpp",
     "src/persistence/career/career_repository.cpp",

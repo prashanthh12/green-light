@@ -52,6 +52,16 @@ namespace greenlight::persistence::sqlite
         return cfg;
     }
 
+    SqliteDatabaseConfig SqliteDatabaseConfig::career() noexcept
+    {
+        SqliteDatabaseConfig cfg = wal_full();
+        cfg.cache_size = -48'000;
+        cfg.wal_autocheckpoint = 8'000;
+        cfg.stable_plans = true;
+        cfg.label = "WAL+FULL career";
+        return cfg;
+    }
+
     const char* journal_mode_name(JournalMode mode) noexcept
     {
         return (mode == JournalMode::Wal) ? "wal" : "delete";
@@ -139,6 +149,15 @@ namespace greenlight::persistence::sqlite
         std::snprintf(sql_buf, sizeof(sql_buf), "PRAGMA cache_size = %lld;",
                       static_cast<long long>(config.cache_size));
         if (!conn.execute(sql_buf)) return fail(conn.last_error());
+
+        if (config.stable_plans)
+        {
+            int on = 0;
+            if (sqlite3_db_config(conn.handle(), SQLITE_DBCONFIG_ENABLE_QPSG, 1, &on) != SQLITE_OK || on != 1)
+            {
+                return fail("Failed to turn on stable query plans.");
+            }
+        }
 
         if (!conn.execute(config.foreign_keys ? "PRAGMA foreign_keys = ON;" : "PRAGMA foreign_keys = OFF;"))
         {
