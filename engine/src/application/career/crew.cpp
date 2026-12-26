@@ -59,8 +59,9 @@ namespace greenlight::application::career
         return 600;
     }
 
-    std::int64_t effects_expected(const std::string& genre, BudgetTier tier) noexcept
+    std::int64_t effects_expected(const std::string& genre, BudgetTier tier, const std::string& second) noexcept
     {
+        if (!second.empty()) return (2 * effects_expected(genre, tier) + effects_expected(second, tier) + 1) / 3;
         const std::int64_t t = tier_index(tier);
         const std::int64_t high = tier_index(BudgetTier::High), tentpole = tier_index(BudgetTier::Tentpole), mega = tier_index(BudgetTier::Mega);
         if (genre == "science_fiction" || genre == "fantasy" || genre == "animation") return t >= tentpole ? 3 : 2;
@@ -69,7 +70,7 @@ namespace greenlight::application::career
         return t >= tentpole ? 1 : 0;
     }
 
-    QualityWeights quality_weights(const std::string& genre, BudgetTier tier, std::int64_t effects_level) noexcept
+    QualityWeights quality_weights(const std::string& genre, BudgetTier tier, std::int64_t effects_level, const std::string& second) noexcept
     {
         QualityWeights w;
         if (genre == "musical")
@@ -80,7 +81,18 @@ namespace greenlight::application::career
             w.technical = 7;
             w.music = 14;
         }
-        const std::int64_t expected = effects_expected(genre, tier);
+        if (!second.empty() && (genre == "musical" || second == "musical")) // songs in half of the film, or in some of it
+        {
+            const QualityWeights plain;
+            const bool first = genre == "musical";
+            const auto mix = [first](std::int64_t with_songs, std::int64_t without) { return first ? mixed(with_songs, without) : mixed(without, with_songs); };
+            w.direction = mix(23, plain.direction);
+            w.acting = mix(21, plain.acting);
+            w.technical = mix(7, plain.technical);
+            w.music = mix(14, plain.music);
+            w.screenplay = 100 - w.direction - w.acting - w.technical - w.music - w.cinematography - w.editing;
+        }
+        const std::int64_t expected = effects_expected(genre, tier, second);
         w.effects = expected == 0 ? (effects_level > 0 ? 3 : 0) : 2 + 4 * expected;
         const std::int64_t part = w.effects * 35 / 100;
         w.screenplay -= part;
@@ -89,7 +101,7 @@ namespace greenlight::application::career
         return w;
     }
 
-    CrewQuality compute_crew_quality(const QualityInputs& in, const CrewWork& crew, const std::string& genre, BudgetTier tier) noexcept
+    CrewQuality compute_crew_quality(const QualityInputs& in, const CrewWork& crew, const std::string& genre, BudgetTier tier, const std::string& second) noexcept
     {
         CrewQuality r;
         r.film = compute_quality(in); // story, direction and acting are judged as before
@@ -100,16 +112,16 @@ namespace greenlight::application::career
             budget /= 1000;
             norm = std::max<std::int64_t>(1, norm / 1000);
         }
-        const std::int64_t allowed = 10'000 * budget / (budget + norm); // what the budget pays for
+        const std::int64_t allowed = in.look_bp >= 0 ? in.look_bp : 10'000 * budget / (budget + norm); // what the money pays for
         r.film.technical = part((allowed * 75 + in.director_craft * 25) / 100);
         r.cinematography = part((crew.cinematography * 85 + allowed * 15) / 100);
         r.editing = part((crew.editing * 80 + r.film.direction * 20) / 100);
         r.music = part(crew.music);
-        const std::int64_t expected = effects_expected(genre, tier);
+        const std::int64_t expected = effects_expected(genre, tier, second);
         if (crew.effects_level == 0) r.effects = part(kOwnEffectsBase + allowed / 5);
         else if (crew.effects_level >= expected) r.effects = part(crew.effects_work + (expected == 0 ? 0 : (crew.effects_level - expected) * kMoreEffects));
         else r.effects = part(crew.effects_work * (100 - 20 * (expected - crew.effects_level)) / 100); // good work, but too little of it
-        r.weights = quality_weights(genre, tier, crew.effects_level);
+        r.weights = quality_weights(genre, tier, crew.effects_level, second);
         const QualityWeights& w = r.weights;
         r.film.overall = part((r.film.screenplay * w.screenplay + r.film.direction * w.direction + r.film.acting * w.acting + r.film.technical * w.technical + r.cinematography * w.cinematography +
                                r.editing * w.editing + r.music * w.music + r.effects * w.effects) / 100 + in.noise - kIncidentQualityPenalty * in.incidents);
@@ -541,13 +553,21 @@ namespace greenlight::application::career
 
     namespace
     {
+        /** What so much work is worth in a film of this cost, before anybody bargains. */
+        bool work_worth(SqliteConnection& conn, std::int64_t company_id, std::int64_t level, std::int64_t film_cost, std::int64_t& out, std::string* e)
+        {
+            const EffectsLevel& l = level_of(level);
+            if (!cost_worth(conn, company_id, l.least_tickets, out, e)) return false;
+            out = std::max(film_cost / 100 * l.budget_pct, out);
+            return true;
+        }
+
         /** What a company asks for this much work, and how long it takes. */
         bool name_price(StudioContext& ctx, const ProjectInfo& p, std::int64_t level, const House& h, HouseTerms& out, std::string* e)
         {
             const EffectsLevel& l = level_of(level);
-            std::int64_t least = 0, pay = 10'000;
-            if (!cost_worth(ctx.conn(), p.company_id, l.least_tickets, least, e) || !pay_level(ctx.conn(), h.home, pay, e)) return false;
-            std::int64_t price = std::max(p.production_budget / 100 * l.budget_pct, least);
+            std::int64_t price = 0, pay = 10'000;
+            if (!work_worth(ctx.conn(), p.company_id, level, p.production_budget, price, e) || !pay_level(ctx.conn(), h.home, pay, e)) return false;
             price = scaled(price, kPriceReputationBase + h.reputation * kPriceReputationPct / 100, 10'000);
             price = scaled(price, (10'000 + pay) / 2, 10'000); // people cost less in some countries, computers do not
             price = scaled(price, 10'000 + h.busy * kPriceBusyBp / std::max<std::int64_t>(1, h.teams), 10'000);
@@ -824,6 +844,22 @@ namespace greenlight::application::career
         return true;
     }
 
+    bool reprice_effects(SqliteConnection& conn, std::int64_t company_id, std::int64_t project_id, std::int64_t old_cost, std::int64_t new_cost, std::string* e)
+    {
+        if (old_cost == new_cost) return true;
+        for (std::int64_t level = 1; level <= 3; ++level)
+        {
+            std::int64_t before = 0, after = 0;
+            if (!work_worth(conn, company_id, level, old_cost, before, e) || !work_worth(conn, company_id, level, new_cost, after, e)) return false;
+            if (before <= 0 || before == after) continue;
+            Sql u(conn, "UPDATE effects_bid SET first_price_minor=max(?1,CAST(1.0*first_price_minor*?2/?3 AS INTEGER)),price_minor=max(?1,CAST(1.0*price_minor*?2/?3 AS INTEGER)),"
+                        "asked_minor=max(1,CAST(1.0*asked_minor*?2/?3 AS INTEGER)) WHERE status='open' AND request_id IN(SELECT id FROM effects_request WHERE project_id=?4 AND level=?5);");
+            u.i(kMinFeeMinor).i(after).i(before).i(project_id).i(level);
+            if (!u.exec(e)) return false;
+        }
+        return true;
+    }
+
     bool effects_shooting_ended(StudioContext& ctx, std::int64_t project_id, std::string* e) { return close_talks(ctx.conn(), project_id, e); }
 
     bool effects_cancelled(StudioContext& ctx, std::int64_t project_id, std::string* e)
@@ -845,7 +881,7 @@ namespace greenlight::application::career
     {
         BudgetTier tier = BudgetTier::Mid;
         parse_budget_tier(p.budget_tier, tier);
-        const std::int64_t level = effects_expected(p.genre, tier);
+        const std::int64_t level = effects_expected(p.genre, tier, p.second_genre);
         if (level == 0) return true;
         std::int64_t asked = 0, roles = 0;
         {
@@ -876,7 +912,7 @@ namespace greenlight::application::career
         parse_budget_tier(p.budget_tier, tier);
         out.project_id = p.id;
         out.currency = p.currency;
-        out.expected = effects_expected(p.genre, tier);
+        out.expected = effects_expected(p.genre, tier, p.second_genre);
         {
             Sql q(conn, "SELECT effects_level FROM project_plan WHERE project_id=?;");
             q.i(p.id);

@@ -270,6 +270,11 @@ void GreenlightCareer::_bind_methods()
         &GreenlightCareer::submit_studio_command, DEFVAL(int64_t(-1)));
     ClassDB::bind_method(D_METHOD("get_talent_quote", "person_id", "role_kind"), &GreenlightCareer::get_talent_quote);
     ClassDB::bind_method(D_METHOD("get_team_fame", "project_id"), &GreenlightCareer::get_team_fame);
+    ClassDB::bind_method(D_METHOD("get_genre_outlook", "genre", "second_genre"), &GreenlightCareer::get_genre_outlook);
+    ClassDB::bind_method(D_METHOD("get_character_ideas", "seed", "count"), &GreenlightCareer::get_character_ideas);
+    ClassDB::bind_method(D_METHOD("get_shoot_plan", "project_id"), &GreenlightCareer::get_shoot_plan);
+    ClassDB::bind_method(D_METHOD("get_shoot_quote", "project_id", "crew", "sets", "places", "days"), &GreenlightCareer::get_shoot_quote);
+    ClassDB::bind_method(D_METHOD("get_casting", "role_id", "options"), &GreenlightCareer::get_casting);
     ClassDB::bind_method(D_METHOD("get_share_quote", "role_id", "person_id"), &GreenlightCareer::get_share_quote);
     ClassDB::bind_method(D_METHOD("get_studio_catalogue"), &GreenlightCareer::get_studio_catalogue);
     ClassDB::bind_method(D_METHOD("get_distribution_quote", "project_id", "market_id", "distributor_id"),
@@ -636,6 +641,17 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     a.share_bp = int64_t(args.get("share_bp", int64_t(0)));
     a.share_from = to_std(String(args.get("share_from", "")));
     a.answer = to_std(String(args.get("answer", "")));
+    // T7.9: a new film with a second genre, its parts and its characters; plan_shoot with three sizes and days; name_character with role_id and title.
+    a.second_genre = to_std(String(args.get("second_genre", "")));
+    a.directors = int64_t(args.get("directors", int64_t(-1)));
+    a.leads = int64_t(args.get("leads", int64_t(-1)));
+    a.supporting = int64_t(args.get("supporting", int64_t(-1)));
+    const Array characters = args.get("characters", Array());
+    for (int64_t i = 0; i < characters.size(); ++i) a.characters.push_back(to_std(String(characters[i])));
+    a.crew_level = int64_t(args.get("crew", int64_t(0)));
+    a.sets_level = int64_t(args.get("sets", int64_t(0)));
+    a.places_level = int64_t(args.get("places", int64_t(0)));
+    a.days = int64_t(args.get("days", int64_t(0)));
     a.business_size = int64_t(args.get("business_size", int64_t(0)));
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
@@ -706,6 +722,168 @@ Dictionary GreenlightCareer::get_team_fame(int64_t project_id)
     d["main"] = main;
     d["more"] = more;
     d["error"] = to_godot(error);
+    return d;
+}
+
+namespace
+{
+Array three(const std::array<std::int64_t, 3> &v)
+{
+    Array a;
+    for (const std::int64_t x : v) a.push_back(int64_t(x));
+    return a;
+}
+
+void put_quote(Dictionary &d, const ac::PlanQuote &q)
+{
+    d["crew"] = q.plan.level[0];
+    d["sets"] = q.plan.level[1];
+    d["places"] = q.plan.level[2];
+    d["days"] = q.plan.days;
+    d["parts"] = three(q.part_minor); // crew, sets, places
+    d["total_minor"] = q.total_minor;
+    d["size"] = String(ac::budget_tier_name(q.size));
+    d["size_index"] = ac::tier_index(q.size);
+    d["next_size"] = q.next.has_value() ? String(ac::budget_tier_name(*q.next)) : String();
+    d["more_minor"] = q.more_minor;
+    d["look_bp"] = q.look_bp;
+    d["haste_bp"] = q.haste_bp;
+    d["usual_days"] = q.usual_days;
+    d["fewest_days"] = q.fewest_days;
+    d["most_days"] = q.most_days;
+    d["pre_days"] = q.pre_days;
+    d["post_days"] = q.post_days;
+    d["effects_expected"] = q.effects;
+    d["problem"] = to_godot(q.problem);
+}
+}
+
+Dictionary GreenlightCareer::get_genre_outlook(const String &genre, const String &second_genre)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_) return d;
+    ac::GenreOutlook o;
+    std::string error;
+    d["ok"] = runtime_->genre_outlook_for_player(to_std(genre), to_std(second_genre), o, error);
+    d["error"] = to_godot(error);
+    d["usual_size"] = String(ac::budget_tier_name(o.usual));
+    d["suggested_size"] = String(ac::budget_tier_name(o.suggested));
+    d["suggested_index"] = ac::tier_index(o.suggested);
+    d["low_minor"] = o.low_minor;
+    d["high_minor"] = o.high_minor;
+    d["taste"] = o.taste;
+    d["effects_expected"] = o.effects;
+    d["needs_pct"] = three(o.weights);
+    Array well;
+    for (const std::string &g : o.goes_well) well.push_back(to_godot(g));
+    d["goes_well"] = well;
+    return d;
+}
+
+PackedStringArray GreenlightCareer::get_character_ideas(int64_t seed, int64_t count)
+{
+    PackedStringArray out;
+    if (!runtime_) return out;
+    std::vector<std::string> names;
+    std::string error;
+    if (!runtime_->character_ideas_for_player(static_cast<std::uint32_t>(seed), static_cast<std::size_t>(std::clamp<int64_t>(count, 0, 40)), names, error)) return out;
+    for (const std::string &n : names) out.push_back(to_godot(n));
+    return out;
+}
+
+Dictionary GreenlightCareer::get_shoot_plan(int64_t project_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_) return d;
+    ac::PlanView v;
+    ac::PlanQuote q;
+    std::string error;
+    d["ok"] = runtime_->plan_view_for_player(project_id, v, error) && runtime_->plan_quote_for_player(project_id, v.plan, q, error);
+    d["error"] = to_godot(error);
+    put_quote(d, q);
+    d["chosen"] = v.chosen;
+    d["most_level"] = v.most_level;
+    d["promised"] = v.least_tickets > 0;
+    d["effects_signed"] = v.effects_signed;
+    d["usual_size"] = String(ac::budget_tier_name(v.usual));
+    d["usual_index"] = ac::tier_index(v.usual);
+    d["needs_pct"] = three(v.weights);
+    d["fees_minor"] = v.fees_minor;
+    d["effects_minor"] = v.effects_minor;
+    d["available_minor"] = v.available_minor;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_shoot_quote(int64_t project_id, int64_t crew, int64_t sets, int64_t places, int64_t days)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_) return d;
+    ac::PlanQuote q;
+    std::string error;
+    d["ok"] = runtime_->plan_quote_for_player(project_id, ac::ShootPlan{{crew, sets, places}, days}, q, error);
+    d["error"] = to_godot(error);
+    put_quote(d, q);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &options)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_) return d;
+    ac::CastingSearch s;
+    s.role_id = role_id;
+    if (!ac::parse_casting_order(to_std(String(options.get("order", "fit"))), s.order)) s.order = ac::CastingOrder::BestFit;
+    s.name = to_std(String(options.get("name", "")));
+    s.market_id = int64_t(options.get("market_id", int64_t(0)));
+    s.most_fee_minor = int64_t(options.get("most_fee_minor", int64_t(0)));
+    s.also_busy = bool(options.get("also_busy", false));
+    s.count = int64_t(options.get("count", int64_t(24)));
+    ac::CastingDesk c;
+    std::string error;
+    d["ok"] = runtime_->casting_desk_for_player(s, c, error);
+    d["error"] = to_godot(error);
+    d["role_id"] = c.role_id;
+    d["project_id"] = c.project_id;
+    d["role_kind"] = to_godot(c.role_kind);
+    d["character"] = to_godot(c.character);
+    d["from"] = c.from;
+    d["until"] = c.until;
+    d["available_minor"] = c.available_minor;
+    d["making_minor"] = c.making_minor;
+    d["problem"] = to_godot(c.problem);
+    d["more"] = c.more;
+    PackedInt64Array chances; // of a yes, for offers from chances_from_pct on in steps of chances_step_pct
+    for (const std::int64_t chance : c.chances) chances.push_back(chance);
+    d["chances_bp"] = chances;
+    d["chances_from_pct"] = int64_t(ac::kOfferFromPct);
+    d["chances_step_pct"] = int64_t(ac::kOfferStepPct);
+    Array people;
+    for (const ac::Candidate &x : c.people)
+    {
+        Dictionary p;
+        p["person_id"] = x.person_id;
+        p["name"] = to_godot(x.name);
+        p["market_code"] = to_godot(x.market_code);
+        p["market_name"] = to_godot(x.market_name);
+        p["age"] = x.age;
+        p["fame"] = x.fame;
+        p["asks_minor"] = x.asks_minor;
+        p["films"] = x.films;
+        p["score"] = x.score;
+        p["kind_films"] = x.kind_films;
+        p["kind_score"] = x.kind_score;
+        p["with_you"] = x.with_you;
+        p["share_likely"] = x.share_likely;
+        p["returning"] = x.returning;
+        p["fit"] = x.fit;
+        p["problem"] = to_godot(x.problem);
+        people.push_back(p);
+    }
+    d["people"] = people;
     return d;
 }
 

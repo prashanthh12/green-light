@@ -845,6 +845,10 @@ func _describe_edition() -> void:
 		_: what = "In markets that speak this language, about %d%% of the audience can follow a dubbed film, and %d%% one with subtitles." % [int(_limits.get("dubbed_bp", 0)) / 100, int(_limits.get("subtitled_bp", 0)) / 100]
 	if can:
 		what += "\n\n%s, paid now. Ready on %s." % [_money(int(x.get("cost_minor", 0)), String(_e_options.get("currency_code", ""))), String(x.get("ready_at_date", "")).substr(0, 10)]
+		var sm: Dictionary = client.summary()
+		if String(_e_options.get("currency_code", "")) == String(sm.get("currency_code", "")) and int(x.get("cost_minor", 0)) > int(sm.get("available_minor", 0)):
+			what += "\n\nYour studio has only %s free to spend." % sm.get("available_text", "")
+			_edition_dialog.get_ok_button().disabled = true
 	elif String(x.get("reason", "")) != "":
 		what += "\n\n%s" % x.get("reason", "")
 	_e_note.text = what

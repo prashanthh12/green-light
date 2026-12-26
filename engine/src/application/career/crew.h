@@ -85,8 +85,8 @@ namespace greenlight::application::career
         constexpr std::int64_t total() const noexcept { return screenplay + direction + acting + technical + cinematography + editing + music + effects; }
     };
     /** How much of what audiences expect from a film are effects: 0 none, 1 some, 2 a lot, 3 huge. */
-    std::int64_t effects_expected(const std::string& genre, BudgetTier tier) noexcept;
-    QualityWeights quality_weights(const std::string& genre, BudgetTier tier, std::int64_t effects_level) noexcept;
+    std::int64_t effects_expected(const std::string& genre, BudgetTier tier, const std::string& second = {}) noexcept;
+    QualityWeights quality_weights(const std::string& genre, BudgetTier tier, std::int64_t effects_level, const std::string& second = {}) noexcept;
 
     inline constexpr std::int64_t kUnnamedCrew = 3'500;     // the work of a studio's own people
     inline constexpr std::int64_t kOwnEffectsBase = 2'500;  // effects made without a company, plus a fifth of what the budget allows
@@ -107,7 +107,7 @@ namespace greenlight::application::career
         std::int64_t cinematography = 0, editing = 0, music = 0, effects = 0;
         QualityWeights weights;
     };
-    CrewQuality compute_crew_quality(const QualityInputs& in, const CrewWork& crew, const std::string& genre, BudgetTier tier) noexcept;
+    CrewQuality compute_crew_quality(const QualityInputs& in, const CrewWork& crew, const std::string& genre, BudgetTier tier, const std::string& second = {}) noexcept;
 
     // ------------------------------------------------------------ effects companies
     struct EffectsLevel
@@ -172,6 +172,8 @@ namespace greenlight::application::career
     /** The cameras stop: prices that were not taken no longer matter. */
     bool effects_shooting_ended(StudioContext& ctx, std::int64_t project_id, std::string* error_message);
     bool effects_cancelled(StudioContext& ctx, std::int64_t project_id, std::string* error_message);
+    /** The film costs more or less than before: prices that were named for its effects follow (T7.9). */
+    bool reprice_effects(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t project_id, std::int64_t old_cost, std::int64_t new_cost, std::string* error_message);
     /** A rival studio asks for prices when its film needs effects. */
     bool npc_ask_effects(StudioContext& ctx, std::int64_t company_id, const studio_detail::ProjectInfo& project, std::string* error_message);
 

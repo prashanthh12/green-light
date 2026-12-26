@@ -538,7 +538,17 @@ namespace greenlight::application::career
         const sq::Trouble trouble = sq::trouble();
         if (trouble == sq::Trouble::DiskFull) return set_state(CopyState::NoRoom, error);
         // Is it the copy or the career itself?
-        const bool damaged = trouble == sq::Trouble::Damaged && !pc::validate_career_content(source).ok;
+        bool damaged = false;
+        if (trouble == sq::Trouble::Damaged)
+        {
+            sq::SqliteConnection career;
+            if (career.open_for_check(plat::utf8_from_path(dir_ / kCareerFile)))
+            {
+                sqlite3_progress_handler(career.handle(), 20'000, [](void* flag) { return static_cast<std::atomic<bool>*>(flag)->load(std::memory_order_relaxed) ? 1 : 0; }, &stopping_);
+                damaged = !pc::validate_career_content(career).ok;
+            }
+            else damaged = sq::trouble() == sq::Trouble::Damaged;
+        }
         if (stopping_) return;
         set_state(damaged ? CopyState::Damaged : CopyState::Failed, error);
     }

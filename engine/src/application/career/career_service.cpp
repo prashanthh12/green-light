@@ -6,6 +6,7 @@
 #include "crew.h"
 #include "publicity.h"
 #include "cast_size.h"
+#include "film_plan.h"
 #include "film_shares.h"
 #include "studio_economy.h"
 #include "premium_formats.h"
@@ -469,6 +470,7 @@ namespace greenlight::application::career
             if (!ensure_businesses(conn, &e)) return e;
             if (!ensure_cast_size(conn, &e)) return e;
             if (!ensure_film_shares(conn, &e)) return e;
+            if (!ensure_film_plan(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -615,6 +617,11 @@ namespace greenlight::application::career
             return fail(error_message, e);
         }
         if (!ensure_film_shares(writer_, &e)) // careers that predate T7.7
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_film_plan(writer_, &e)) // careers that predate T7.9
         {
             close_career();
             return fail(error_message, e);

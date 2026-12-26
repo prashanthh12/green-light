@@ -428,7 +428,7 @@ namespace greenlight::application::career
                     q.i(s.film.movie_id).i(id);
                     if (!q.one(start.first_people, e)) return false;
                 }
-                if (!film_star_power(conn, s.film.movie_id, id, start.star, e) || !film_genre_fit(conn, id, s.film.genre, start.genre_fit, e)) return false;
+                if (!film_star_power(conn, s.film.movie_id, id, start.star, e) || !film_genre_fit(conn, id, s.film.genre, s.film.second_genre, start.genre_fit, e)) return false;
                 out.starts[id] = start;
 
                 std::int64_t home_since = 0; // first day it could be watched at home here

@@ -1,6 +1,7 @@
 #include "release_operations.h"
 #include "awards.h"
 #include "businesses.h"
+#include "film_plan.h"
 #include "crew.h"
 
 #include "cinebook.h"
@@ -19,6 +20,7 @@
 #include "../../core/math/wide_arithmetic.h"
 #include "../../persistence/career/career_ledger.h"
 #include "../../persistence/career/sql_query.h"
+#include "../../persistence/career/genre_sql.h"
 #include "world_data_pack.h"
 
 #include <algorithm>
@@ -290,6 +292,7 @@ namespace greenlight::application::career
             std::int64_t quality = 5000; // hidden; used only inside the simulation
             std::string title;
             std::string genre;
+            std::string second_genre;
             bool returning = false;                // T6.5: a re-release, with rules of its own
             std::int64_t interest_bp = 10000;      // how curious the market is about seeing it again
             std::int64_t first_people = 0;         // who saw a returning film the first time it ran here (0: it never did)
@@ -320,7 +323,7 @@ namespace greenlight::application::career
                 "COALESCE((SELECT pl.budget_tier FROM project_plan pl WHERE pl.project_id=r.project_id),''),(SELECT co.home_market_id FROM company co WHERE co.id=r.producer_id),"
                 "CASE WHEN r.kind='original' THEN 0 ELSE max(COALESCE((SELECT h.admissions FROM historical_release h WHERE h.movie_id=r.movie_id AND h.market_id=rm.market_id),0),"
                 " COALESCE((SELECT max(fm.admissions_total) FROM release_run fr JOIN release_market fm ON fm.run_id=fr.id AND fm.market_id=rm.market_id WHERE fr.movie_id=r.movie_id "
-                " AND fr.kind='original' AND fr.status IN('playing','completed') AND fm.status IN('playing','ended')),0)) END,rm.booked_total,rm.booked_gross_minor,rm.advance_sold,rm.advance_gross_minor "
+                " AND fr.kind='original' AND fr.status IN('playing','completed') AND fm.status IN('playing','ended')),0)) END,rm.booked_total,rm.booked_gross_minor,rm.advance_sold,rm.advance_gross_minor,COALESCE(mv.second_genre_code,'') "
                 "FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN distribution_contract c ON c.id=rm.contract_id "
                 "JOIN movie_version v ON v.id=r.version_id JOIN movie mv ON mv.id=r.movie_id "
                 "WHERE r.status IN('planned','booking','playing') ORDER BY rm.run_id,rm.market_id;");
@@ -362,6 +365,7 @@ namespace greenlight::application::career
                 r.booked_gross = q.col_i(36);
                 r.advance = q.col_i(37);
                 r.advance_gross = q.col_i(38);
+                r.second_genre = q.col_t(39);
                 if (r.returning)
                 {
                     r.weeks = q.col_null(30) ? kReturnWeeks : kMarathonWeeks;
@@ -516,16 +520,17 @@ namespace greenlight::application::career
             std::string title;
             std::string budget_tier;
             std::int64_t home = 0; // where its studio is
+            std::string second_genre;
         };
 
         bool load_film(SqliteConnection& conn, std::int64_t project_id, std::optional<FilmInputs>& out, std::string* e)
         {
             out.reset();
             Sql q(conn,
-                "SELECT mv.id,v.id,v.runtime_minutes,v.language_code,mv.genre_code,mv.title,COALESCE((SELECT pl.budget_tier FROM project_plan pl WHERE pl.project_id=mv.project_id),''),(SELECT co.home_market_id FROM project p JOIN company co ON co.id=p.lead_company_id WHERE p.id=mv.project_id) FROM movie mv JOIN movie_version v ON v.movie_id=mv.id "
+                "SELECT mv.id,v.id,v.runtime_minutes,v.language_code,mv.genre_code,mv.title,COALESCE((SELECT pl.budget_tier FROM project_plan pl WHERE pl.project_id=mv.project_id),''),(SELECT co.home_market_id FROM project p JOIN company co ON co.id=p.lead_company_id WHERE p.id=mv.project_id),COALESCE(mv.second_genre_code,'') FROM movie mv JOIN movie_version v ON v.movie_id=mv.id "
                 "WHERE mv.project_id=? AND v.state='approved' AND v.format='2d' ORDER BY v.id LIMIT 1;");
             q.i(project_id);
-            if (q.next()) out = FilmInputs{q.col_i(0), q.col_i(1), q.col_i(2), q.col_t(3), q.col_t(4), q.col_t(5), q.col_t(6), q.col_i(7)};
+            if (q.next()) out = FilmInputs{q.col_i(0), q.col_i(1), q.col_i(2), q.col_t(3), q.col_t(4), q.col_t(5), q.col_t(6), q.col_i(7), q.col_t(8)};
             return q.ok() ? true : q.fail_into(e);
         }
 
@@ -640,13 +645,22 @@ namespace greenlight::application::career
         return true;
     }
 
-    bool film_genre_fit(SqliteConnection& conn, std::int64_t market_id, const std::string& genre, std::int64_t& out, std::string* e)
+    bool film_genre_fit(SqliteConnection& conn, std::int64_t market_id, const std::string& genre, const std::string& second, std::int64_t& out, std::string* e)
     {
-        out = 5000;
-        Sql q(conn, "SELECT affinity FROM market_genre_affinity WHERE market_id=? AND genre_code=?;");
-        q.i(market_id).t(genre);
-        if (q.next()) out = q.col_i(0);
-        return q.ok() ? true : q.fail_into(e);
+        const auto taste = [&](const std::string& code, std::int64_t& value)
+        {
+            value = 5000;
+            Sql q(conn, "SELECT affinity FROM market_genre_affinity WHERE market_id=? AND genre_code=?;");
+            q.i(market_id).t(code);
+            if (q.next()) value = q.col_i(0);
+            return q.ok() ? true : q.fail_into(e);
+        };
+        if (!taste(genre, out)) return false;
+        if (second.empty()) return true;
+        std::int64_t other = 0;
+        if (!taste(second, other)) return false;
+        out = mixed_taste(out, other);
+        return true;
     }
 
     std::int64_t shows_per_screen_for_runtime(std::int64_t runtime_minutes) noexcept
@@ -699,7 +713,7 @@ namespace greenlight::application::career
         bool found = false;
         if (!audience_now(conn, project_id, market_id, awareness, anticipation, found, e)) return false;
         if (!film_star_power(conn, film->movie_id, market_id, star, e)) return false;
-        if (!film_genre_fit(conn, market_id, film->genre, fit, e)) return false;
+        if (!film_genre_fit(conn, market_id, film->genre, film->second_genre, fit, e)) return false;
         const std::int64_t language = language_factor(*film, mit->second, size);
         out.eligible = true;
         out.push_awareness = opening_push(d.reputation, size.event_bp);
@@ -959,7 +973,7 @@ namespace greenlight::application::career
             bool found = false;
             if (!audience_now(conn, project_id, a.market_id, m.awareness, m.anticipation, found, &e)) return from_error(e);
             if (!film_star_power(conn, film->movie_id, a.market_id, m.star, &e)) return from_error(e);
-            if (!film_genre_fit(conn, a.market_id, film->genre, m.genre_fit, &e)) return from_error(e);
+            if (!film_genre_fit(conn, a.market_id, film->genre, film->second_genre, m.genre_fit, &e)) return from_error(e);
             m.language_bp = language_factor(*film, markets.at(a.market_id), size_in(film->budget_tier, film->home, a.market_id, money));
             plan.markets.push_back(m);
         }
@@ -2525,7 +2539,7 @@ namespace greenlight::application::career
                 const auto it = masters.find(r.run_id);
                 if (it == masters.end()) continue;
                 r.masters = it->second;
-                r.preference = premium_preferences(r.genre, r.masters, t.market_formats[r.market_id]);
+                r.preference = premium_preferences(r.genre, r.masters, t.market_formats[r.market_id], r.second_genre);
             }
         }
 
@@ -2725,7 +2739,7 @@ namespace greenlight::application::career
                 f.costs_mine_pct = (gain * 100 + mine_expected / 2) / mine_expected;
             }
             {
-                Sql q(conn, "SELECT g.name,co.name,rm.status FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie mv ON mv.id=r.movie_id JOIN genre g ON g.code=mv.genre_code "
+                Sql q(conn, "SELECT " GREENLIGHT_GENRE_NAMES("mv", ", ") ",co.name,rm.status FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie mv ON mv.id=r.movie_id JOIN genre g ON g.code=mv.genre_code "
                             "JOIN company co ON co.id=r.producer_id WHERE rm.run_id=? AND rm.market_id=?;");
                 q.i(r.run_id).i(market_id);
                 if (q.next())

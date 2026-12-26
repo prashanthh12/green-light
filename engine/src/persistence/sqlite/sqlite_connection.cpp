@@ -89,6 +89,16 @@ namespace greenlight::persistence::sqlite
 
     bool SqliteConnection::open(const std::string& path, bool read_write_create)
     {
+        return open_with(path, read_write_create ? (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) : SQLITE_OPEN_READONLY);
+    }
+
+    bool SqliteConnection::open_for_check(const std::string& path)
+    {
+        return open_with(path, SQLITE_OPEN_READWRITE) && execute("PRAGMA query_only=1;");
+    }
+
+    bool SqliteConnection::open_with(const std::string& path, int mode)
+    {
         close();
         if (path.empty())
         {
@@ -97,7 +107,7 @@ namespace greenlight::persistence::sqlite
         }
 
         // No lock inside the connection: like the statements it keeps, it belongs to one thread at a time.
-        const int flags = SQLITE_OPEN_NOMUTEX | (read_write_create ? (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) : SQLITE_OPEN_READONLY);
+        const int flags = SQLITE_OPEN_NOMUTEX | mode;
 
         configure_library();
 

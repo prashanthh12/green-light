@@ -714,7 +714,7 @@ namespace
 
     bool fr001_history(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 24, "migration 024 is the latest");
+        CHECK(pc::latest_career_schema_version() == 25, "migration 024 is the latest");
         const fs::path root = fresh_dir("fr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -876,7 +876,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 24, "upgraded to schema 24");
+        CHECK(scalar(c, "PRAGMA user_version;") == 25, "upgraded to schema 24");
         CHECK(text_scalar(c, digest) == before, "every title, entry, plan and snapshot is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE origin='generated_history';") >= 5, "series are found among the old films");
         REQUIRE(check_all(c, why));

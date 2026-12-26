@@ -6,6 +6,7 @@
 #include "crew.h"
 #include "exchange_rates.h"
 #include "film_facts.h"
+#include "film_plan.h"
 
 #include "franchises.h"
 #include "long_term.h"
@@ -380,7 +381,7 @@ namespace greenlight::application::career
                 "SELECT p.lead_company_id,p.working_title,p.genre_code,p.language_code,p.stage,p.currency_code,p.created_at,"
                 "l.budget_tier,l.production_budget_minor,l.planned_preproduction_at,l.preproduction_days,l.shooting_days,"
                 "l.postproduction_days,l.greenlit_at,l.suspended_task_id,l.revisions_requested,l.draft_due,l.incidents,"
-                "l.contingency_minor,l.announced_at,l.trailer_at "
+                "l.contingency_minor,l.announced_at,l.trailer_at,COALESCE(p.second_genre_code,'') "
                 "FROM project p JOIN project_plan l ON l.project_id=p.id WHERE p.id=?;");
             q.i(id);
             if (q.next())
@@ -407,6 +408,7 @@ namespace greenlight::application::career
                 out.contingency = q.col_i(18);
                 out.announced_at = q.col_opt(19);
                 out.trailer_at = q.col_opt(20);
+                out.second_genre = q.col_t(21);
                 return true;
             }
             return q.ok() ? true : q.fail_into(e);
@@ -704,16 +706,16 @@ namespace greenlight::application::career
 
     namespace
     {
-        OpResult create_project_impl(StudioContext& ctx, std::int64_t actor, const std::string& raw_title, const std::string& genre_code,
-                                     const std::string& tier_name, const std::string& raw_logline, const char* origin_kind)
+        OpResult create_project_impl(StudioContext& ctx, std::int64_t actor, const NewProject& film)
         {
+            const std::string& genre_code = film.genre;
             SqliteConnection& conn = ctx.conn();
             CompanyInfo c;
             OpResult r = require_studio(ctx, actor, c);
             if (!r.ok) return r;
             std::string e;
 
-            const std::string title = trim(raw_title);
+            const std::string title = trim(film.title);
             if (title.empty() || title.size() > 80U || has_control_chars(title))
             {
                 return OpResult::error("invalid_command", "A title needs 1-80 characters.");
@@ -726,12 +728,25 @@ namespace greenlight::application::career
                 if (!q.ok()) return from_error(q.error());
             }
             if (genre_name.empty()) return OpResult::error("invalid_command", "Unknown genre.");
+            if (!film.second_genre.empty())
+            {
+                std::int64_t known = 0;
+                Sql q(conn, "SELECT count(*) FROM genre WHERE code=?;");
+                q.t(film.second_genre);
+                if (!q.one(known, &e)) return from_error(e);
+                if (known == 0) return OpResult::error("invalid_command", "Unknown genre.");
+                if (film.second_genre == genre_code) return OpResult::error("invalid_command", "Choose two different genres, or only one.");
+            }
             BudgetTier tier = BudgetTier::Mid;
-            if (!parse_budget_tier(tier_name, tier)) return OpResult::error("invalid_command", "Unknown budget tier.");
+            if (film.budget_tier.empty())
+            {
+                if (!suggested_size(conn, actor, genre_code, film.second_genre, tier, &e)) return from_error(e);
+            }
+            else if (!parse_budget_tier(film.budget_tier, tier)) return OpResult::error("invalid_command", "Unknown budget tier.");
             std::int64_t scale = kOldMoneyScale;
             if (!money_scale(conn, scale, &e)) return from_error(e);
             if (tier == BudgetTier::Mega && !realistic(scale)) return OpResult::error("invalid_command", "Mega budgets exist only in careers started since they were added.");
-            std::string logline = trim(raw_logline);
+            std::string logline = trim(film.logline);
             if (logline.size() > 240U || has_control_chars(logline))
             {
                 return OpResult::error("invalid_command", "A logline is at most 240 characters.");
@@ -765,18 +780,24 @@ namespace greenlight::application::career
             std::int64_t post = kPostDaysLo + (kPostDaysHi - kPostDaysLo) * ti / 4;
             const std::int64_t j3 = uniform_i64(ctx.rng(), -kStageJitterDays, kStageJitterDays);
             post = std::max<std::int64_t>(7, post + j3);
+            if (c.is_player) // the player sees the plan of the film and changes it: it says exactly what it takes
+            {
+                pre = kPreDaysLo + (kPreDaysHi - kPreDaysLo) * ti / 4;
+                shoot = usual_days(ti);
+                post = kPostDaysLo + (kPostDaysHi - kPostDaysLo) * ti / 4;
+            }
 
             Sql ins(conn,
-                "INSERT INTO project(lead_company_id,working_title,genre_code,language_code,created_at,stage,budget_minor,currency_code,origin) "
-                "VALUES(?,?,?,?,?,'development',?,?,'career');");
-            ins.i(actor).t(title).t(genre_code).t(language).i(ctx.now()).i(budget).t(c.currency);
+                "INSERT INTO project(lead_company_id,working_title,genre_code,second_genre_code,language_code,created_at,stage,budget_minor,currency_code,origin) "
+                "VALUES(?,?,?,NULLIF(?,''),?,?,'development',?,?,'career');");
+            ins.i(actor).t(title).t(genre_code).t(film.second_genre).t(language).i(ctx.now()).i(budget).t(c.currency);
             if (!ins.exec(&e)) return from_error(e);
             const std::int64_t project_id = pc::last_insert_id(conn);
 
             Sql plan(conn,
                 "INSERT INTO project_plan(project_id,origin_kind,logline,budget_tier,production_budget_minor,planned_preproduction_at,"
                 "preproduction_days,shooting_days,postproduction_days) VALUES(?,?,?,?,?,?,?,?,?);");
-            plan.i(project_id).t(origin_kind).t(logline).t(budget_tier_name(tier)).i(budget)
+            plan.i(project_id).t(film.origin_kind).t(logline).t(budget_tier_name(tier)).i(budget)
                 .i(ctx.now() + days(kPlannedDevelopmentDays)).i(pre).i(shoot).i(post);
             if (!plan.exec(&e)) return from_error(e);
 
@@ -795,22 +816,13 @@ namespace greenlight::application::career
                 role.i(project_id).t(rs.kind).i(rs.billing).i(rs.required);
                 if (!role.exec(&e)) return from_error(e);
             }
-            if (!c.is_player && !choose_rival_cast(ctx, project_id, tier, &e)) return from_error(e);
+            if (c.is_player && !begin_shoot_plan(conn, project_id, even_plan(tier), &e)) return from_error(e);
+            if (!c.is_player && (!choose_rival_cast(ctx, project_id, tier, &e) || !name_rival_characters(ctx, project_id, c.home_market_id, &e))) return from_error(e);
             return OpResult::success(project_id, "{\"project_id\":" + num(project_id) + ",\"budget_minor\":" + num(budget) + "}");
         }
     }
 
-    OpResult studio_detail::create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
-                                           const std::string& budget_tier, const std::string& logline, const char* origin_kind)
-    {
-        return create_project_impl(ctx, actor, title, genre_code, budget_tier, logline, origin_kind);
-    }
-
-    OpResult op_create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
-                               const std::string& budget_tier, const std::string& logline)
-    {
-        return create_project_impl(ctx, actor, title, genre_code, budget_tier, logline, "studio_concept");
-    }
+    OpResult studio_detail::create_project(StudioContext& ctx, std::int64_t actor, const NewProject& film) { return create_project_impl(ctx, actor, film); }
 
     OpResult op_make_offer(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id, const ShareTerms& terms)
     {
@@ -940,6 +952,7 @@ namespace greenlight::application::career
             if (!ins.exec(e)) return false;
             const std::int64_t contract_id = pc::last_insert_id(conn);
             if (!sign_share(conn, contract_id, p.id, person_id, c.id, terms, c.currency, e)) return false;
+            if (c.is_player && terms.share_bp > 0 && !promise_size(conn, p.id, e)) return false;
             std::int64_t commitment = 0;
             if (!pc::create_commitment(conn, c.id, p.id, contract_commitment_key(contract_id), c.currency, fee, ctx.now(), commitment, e))
             {
@@ -1491,6 +1504,20 @@ namespace greenlight::application::career
                                        num(kGreenlightMaxWaitDays) + " days).");
         }
 
+        {
+            // The plan at today's prices: this is what the film costs to make.
+            std::optional<ShootPlan> made;
+            if (!load_shoot_plan(conn, p.id, made, &e)) return from_error(e);
+            if (made.has_value())
+            {
+                if (!cost_worth(conn, actor, plan_tickets(*made), p.production_budget, &e)) return from_error(e);
+                Sql a(conn, "UPDATE project_plan SET production_budget_minor=? WHERE project_id=?;");
+                Sql b(conn, "UPDATE project SET budget_minor=? WHERE id=?;");
+                a.i(p.production_budget).i(p.id);
+                b.i(p.production_budget).i(p.id);
+                if (!a.exec(&e) || !b.exec(&e)) return from_error(e);
+            }
+        }
         std::int64_t available = 0;
         if (!pc::available_cash(conn, actor, c.currency, available, &e)) return from_error(e);
         if (p.production_budget > available)
@@ -1614,7 +1641,10 @@ namespace greenlight::application::career
                 if (!q.ok()) return q.fail_into(e);
             }
             if (!cost_worth(conn, p.company_id, kGenreNormTickets, in.genre_norm_minor, e)) return false;
-            if (genre_is_effects_heavy(p.genre)) in.genre_norm_minor = in.genre_norm_minor * 3 / 2;
+            in.genre_norm_minor = in.genre_norm_minor * norm_bp(p.genre, p.second_genre) / 10'000;
+            std::optional<ShootPlan> plan;
+            if (!load_shoot_plan(conn, p.id, plan, e)) return false;
+            if (plan.has_value()) in.look_bp = look_of_plan(*plan, p.genre, p.second_genre);
             in.budget_minor = p.production_budget;
             in.incidents = p.incidents;
             return true;
@@ -1625,7 +1655,7 @@ namespace greenlight::application::career
             BudgetTier tier = BudgetTier::Mid;
             parse_budget_tier(p.budget_tier, tier);
             CrewQuality made;
-            if (crew.applies) made = compute_crew_quality(in, crew, p.genre, tier);
+            if (crew.applies) made = compute_crew_quality(in, crew, p.genre, tier, p.second_genre);
             else made.film = compute_quality(in);
             if (realistic(scale))
             {
@@ -1641,8 +1671,8 @@ namespace greenlight::application::career
             SqliteConnection& conn = ctx.conn();
             const std::int64_t now = ctx.now();
             const std::int64_t runtime = uniform_i64(ctx.rng(), 88, 150);
-            Sql mv(conn, "INSERT INTO movie(project_id,title,genre_code,language_code,runtime_minutes,created_at) VALUES(?,?,?,?,?,?);");
-            mv.i(p.id).t(p.title).t(p.genre).t(p.language).i(runtime).i(now);
+            Sql mv(conn, "INSERT INTO movie(project_id,title,genre_code,second_genre_code,language_code,runtime_minutes,created_at) VALUES(?,?,?,NULLIF(?,''),?,?,?);");
+            mv.i(p.id).t(p.title).t(p.genre).t(p.second_genre).t(p.language).i(runtime).i(now);
             if (!mv.exec(e)) return false;
             const std::int64_t movie_id = pc::last_insert_id(conn);
             Sql ver(conn, "INSERT INTO movie_version(movie_id,language_code,runtime_minutes,format,state,approved_at) VALUES(?,?,?,'2d','approved',?);");
@@ -1657,6 +1687,13 @@ namespace greenlight::application::career
                 Sql cr(conn, "INSERT INTO movie_credit(movie_id,person_id,role_kind,billing_order) VALUES(?,?,?,?);");
                 cr.i(movie_id).i(k.person_id).t(k.role_kind).i(k.billing);
                 if (!cr.exec(e) || !add_person(conn, k, in, e)) return false;
+            }
+            {
+                Sql names(conn,
+                    "UPDATE movie_credit SET character_name=(SELECT r.character_name FROM project_role r WHERE r.project_id=? AND r.role_kind=movie_credit.role_kind AND r.billing_order=movie_credit.billing_order "
+                    "AND r.dropped_at IS NULL) WHERE movie_id=? AND role_kind IN('lead_actor','supporting_actor');");
+                names.i(p.id).i(movie_id);
+                if (!names.exec(e)) return false;
             }
             if (!add_film(conn, p, in, e)) return false;
             in.noise = uniform_i64(ctx.rng(), -kQualityNoise, kQualityNoise);
@@ -1984,7 +2021,9 @@ namespace greenlight::application::career
                 if (!q.ok()) return q.fail_into(error_message);
                 if (directors > 0) reliability = sum / directors;
             }
-            const std::int64_t chance = std::max(kIncidentFloorBp, kIncidentBaseBp - reliability / 5);
+            std::optional<ShootPlan> plan; // a shoot in a hurry goes wrong more often
+            if (!load_shoot_plan(conn, p.id, plan, error_message)) return false;
+            const std::int64_t chance = std::max(kIncidentFloorBp, kIncidentBaseBp - reliability / 5 + (plan.has_value() ? haste_bp(*plan) : 0));
             const std::int64_t roll = uniform_i64(ctx.rng(), 0, 9999);
             if (roll < chance)
             {
@@ -2326,21 +2365,24 @@ namespace greenlight::application::career
         SqliteConnection& conn = ctx.conn();
         std::int64_t director = 0, to_company = 0;
         std::optional<std::int64_t> writer;
-        std::string title, genre, logline, tier, status;
+        NewProject film;
+        std::string status;
+        film.origin_kind = "director_pitch";
         {
             Sql q(conn,
-                "SELECT director_person_id,writer_person_id,title,genre_code,logline,budget_tier,to_company_id,status FROM project_pitch WHERE id=?;");
+                "SELECT director_person_id,writer_person_id,title,genre_code,logline,budget_tier,to_company_id,status,COALESCE(second_genre_code,'') FROM project_pitch WHERE id=?;");
             q.i(pitch_id);
             if (q.next())
             {
                 director = q.col_i(0);
                 writer = q.col_opt(1);
-                title = q.col_t(2);
-                genre = q.col_t(3);
-                logline = q.col_t(4);
-                tier = q.col_t(5);
+                film.title = q.col_t(2);
+                film.genre = q.col_t(3);
+                film.logline = q.col_t(4);
+                film.budget_tier = q.col_t(5);
                 to_company = q.col_i(6);
                 status = q.col_t(7);
+                film.second_genre = q.col_t(8);
             }
             if (!q.ok()) return from_error(q.error());
         }
@@ -2348,7 +2390,7 @@ namespace greenlight::application::career
         if (to_company != actor) return OpResult::error("not_owner", "This pitch was made to another studio.");
         if (status != "pending") return OpResult::error("invalid_stage", "This pitch is no longer open.");
 
-        OpResult created = create_project_impl(ctx, actor, title, genre, tier, logline, "director_pitch");
+        OpResult created = create_project_impl(ctx, actor, film);
         if (!created.ok) return created;
         const std::int64_t project_id = created.entity_id;
         std::string e;
@@ -2444,6 +2486,7 @@ namespace greenlight::application::career
             {StudioAction::TakeLoan, "take_loan"}, {StudioAction::RepayLoan, "repay_loan"}, {StudioAction::PayOwners, "pay_owners"},
             {StudioAction::FoundBusiness, "found_business"}, {StudioAction::SellBusiness, "sell_business"}, {StudioAction::GrowBusiness, "grow_business"}, {StudioAction::TrainBusiness, "train_business"},
             {StudioAction::AddPart, "add_part"}, {StudioAction::DropPart, "drop_part"}, {StudioAction::AnswerCounter, "answer_counter"},
+            {StudioAction::PlanShoot, "plan_shoot"}, {StudioAction::NameCharacter, "name_character"},
         };
     }
 
@@ -2526,6 +2569,12 @@ namespace greenlight::application::career
             if (a.business_id != 0) s += "|c" + num(a.business_id);
             if (!a.role_kind.empty()) s += "|k" + num(static_cast<std::int64_t>(a.role_kind.size())) + ":" + a.role_kind;
             if (a.share_bp != 0 || !a.share_from.empty()) s += "|sb" + num(a.share_bp) + ":" + num(static_cast<std::int64_t>(a.share_from.size())) + ":" + a.share_from;
+            if (!a.second_genre.empty() || a.directors >= 0 || a.leads >= 0 || a.supporting >= 0 || !a.characters.empty())
+            {
+                s += "|n" + num(static_cast<std::int64_t>(a.second_genre.size())) + ":" + a.second_genre + ":" + num(a.directors) + ":" + num(a.leads) + ":" + num(a.supporting);
+                for (const std::string& name : a.characters) s += "|" + num(static_cast<std::int64_t>(name.size())) + ":" + name;
+            }
+            if (a.days != 0) s += "|d" + num(a.crew_level) + ":" + num(a.sets_level) + ":" + num(a.places_level) + ":" + num(a.days);
             if (!a.answer.empty()) s += "|aw" + num(static_cast<std::int64_t>(a.answer.size())) + ":" + a.answer;
             if (!a.business_role.empty()) s += "|f" + num(static_cast<std::int64_t>(a.business_role.size())) + ":" + a.business_role + ":" + num(a.business_size) + ":" + num(a.market_id) + ":" + num(static_cast<std::int64_t>(a.title.size())) + ":" + a.title;
             return s;
@@ -2560,7 +2609,9 @@ namespace greenlight::application::career
         OpResult r;
         switch (action)
         {
-        case StudioAction::CreateProject: r = op_create_project(ctx, actor, a.title, a.genre, a.budget_tier, a.logline); break;
+        case StudioAction::CreateProject: r = op_new_film(ctx, actor, a); break;
+        case StudioAction::PlanShoot: r = op_plan_shoot(ctx, actor, a.project_id, ShootPlan{{a.crew_level, a.sets_level, a.places_level}, a.days}); break;
+        case StudioAction::NameCharacter: r = op_name_character(ctx, actor, a.role_id, a.title); break;
         case StudioAction::AcceptPitch: r = op_accept_pitch(ctx, actor, a.pitch_id); break;
         case StudioAction::DeclinePitch: r = op_decline_pitch(ctx, actor, a.pitch_id); break;
         case StudioAction::MakeOffer: {
@@ -2620,6 +2671,7 @@ namespace greenlight::application::career
             plan.partner_id = a.partner_id;
             plan.title = a.title;
             plan.genre = a.genre;
+            plan.second_genre = a.second_genre;
             r = parse_relation(a.relation, plan.relation) ? op_plan_film(ctx, actor, plan) :
                                                             OpResult::error("invalid_command", "Unknown relation between films.");
             break;

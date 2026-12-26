@@ -25,6 +25,8 @@
  * has signed for a third or fourth lead keeps the part.
  * And before T7.7 nobody had a share of a film: remove_film_shares. What was
  * paid for them stays paid, against the owners' equity.
+ * And before T7.9 a film had one genre, characters had names only in franchises
+ * and its cost was chosen: remove_film_plan.
  * And before T7.2 studios paid no offices and borrowed nothing: remove_economy
  * gives the owners what is left of it, so that every studio keeps its cash.
  */
@@ -112,10 +114,27 @@ namespace older_saves
         }
     }
 
+    /** Takes second genres, names of characters and plans of shoots out of a closed career, which is one of schema 24 then. */
+    template <class Connection>
+    bool remove_film_plan(Connection& c, std::string* why)
+    {
+        for (const char* sql : {"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE shoot_plan;", "ALTER TABLE project DROP COLUMN second_genre_code;", "ALTER TABLE movie DROP COLUMN second_genre_code;",
+                                "ALTER TABLE project_pitch DROP COLUMN second_genre_code;", "ALTER TABLE franchise_film DROP COLUMN second_genre_code;", "ALTER TABLE project_role DROP COLUMN character_name;",
+                                "ALTER TABLE movie_credit DROP COLUMN character_name;", "DELETE FROM rule_version WHERE id=37;", "DELETE FROM migration_history WHERE version=25;", "PRAGMA user_version=24;", "COMMIT;",
+                                "PRAGMA foreign_keys=ON;"})
+        {
+            if (c.execute(sql)) continue;
+            *why = "remove film plans: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        return true;
+    }
+
     /** Takes film shares out of a closed career, which is one of schema 23 then. Whoever has signed keeps the fee; whoever named other terms has lost interest. */
     template <class Connection>
     bool remove_film_shares(Connection& c, std::string* why)
     {
+        if (!remove_film_plan(c, why)) return false;
         std::vector<std::string> triggers;
         std::vector<std::string> steps = {
             "PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TRIGGER offer_counter_ends;",

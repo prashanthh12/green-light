@@ -814,7 +814,7 @@ func _follow_first_step(at: Dictionary, step: Dictionary) -> void:
 	if step.is_empty():
 		open_finances("Movie Finances")
 		return
-	var to := {"page": step["page"], "project_id": int(at["project_id"])}
+	var to := {"page": step["page"], "project_id": int(at["project_id"]), "view": step.get("view", "")}
 	if step["page"] == "CineBook":
 		to["cinebook_run"] = int(at["run_id"])
 		to["tab"] = CineBookPage.TABS[0]
@@ -1040,7 +1040,7 @@ func next_steps() -> Array:
 				if int(p.get("required_open", 0)) > 0:
 					var waiting := int(p.get("offers_pending", 0))
 					steps.append({"text": "%s needs its director, writer and lead signed%s." % [title, " (%d offer(s) awaiting replies)" % waiting if waiting > 0 else ""],
-						"page": "Productions", "button": "Cast", "project_id": pid})
+						"page": "Productions", "button": "Cast", "view": "casting", "project_id": pid})
 				elif int(p.get("drafts", 0)) == 0 or int(p.get("draft_due", 0)) == 1:
 					steps.append({"text": "The writer is drafting %s." % title, "page": "Productions", "button": "Open", "project_id": pid})
 				else:
@@ -1053,7 +1053,7 @@ func next_steps() -> Array:
 				var crew := int(p.get("crew_open", 0))
 				steps.append({"text": "%s is in %s until %s.%s" % [title, ProductionsPage.STAGE_LABELS.get(stage, stage).to_lower(), String(p.get("stage_ends_at_date", "-")),
 					"" if crew == 0 else " %s behind the camera can still be hired." % ("One person" if crew == 1 else "%d people" % crew)],
-					"page": "Productions", "button": "Open" if crew == 0 else "Hire", "project_id": pid})
+					"page": "Productions", "button": "Open" if crew == 0 else "Hire", "view": "" if crew == 0 else "casting", "project_id": pid})
 			"suspended":
 				in_works += 1
 				steps.append({"text": "%s is suspended: it needs funds to resume." % title, "page": "Productions", "button": "Open", "project_id": pid, "warn": true})
@@ -1073,7 +1073,7 @@ func next_steps() -> Array:
 			steps.append({"text": "%s would make the visual effects of %s: compare price, time and past work." % ["One company" if int(p.get("effects_offers", 0)) == 1 else "%d companies" % int(p.get("effects_offers", 0)), p.get("title", "")],
 				"page": "Productions", "button": "See Prices", "project_id": int(p.get("id", 0))})
 	if in_works == 0 and runs.is_empty():
-		steps.append({"text": "Nothing is in production. Start a new project or develop a director's pitch.", "page": "Productions", "button": "New Project"})
+		steps.append({"text": "Nothing is in production. Start a new film or develop a director's pitch.", "page": "Productions", "button": "New Film", "view": "new_film"})
 	# Platforms waiting for an answer, then one film that has left cinemas and streams nowhere.
 	for n in client.query({"kind": "license_negotiations", "role": "waiting", "sort": "expires", "ascending": true, "limit": 5}).get("rows", []):
 		steps.append({"text": "%s offers %s to stream %s; the offer stands until %s." % [n.get("platform_name", ""), _home_money(int(n.get("fee_minor", 0))), n.get("title", ""),
@@ -1129,7 +1129,7 @@ func next_steps() -> Array:
 		steps.append({"text": "The studio owes %s that should have been paid already." % _home_money(int(money.get("unpaid_minor", 0)) + late), "warn": true, "page": "Finances", "button": "See Finances"})
 	elif micro > 0 and int(_summary().get("available_minor", 0)) < micro and in_works == 0:
 		var lends := int(money.get("free_minor", 0))
-		steps.append({"text": "Available cash no longer covers even a micro-budget film (about %s). Receipts from films in cinemas arrive each Thursday.%s" % [_home_money(micro), " The bank would lend up to %s." % _home_money(lends) if lends > 0 else ""],
+		steps.append({"text": "Available cash no longer covers even a tiny film (about %s). Receipts from films in cinemas arrive each Thursday.%s" % [_home_money(micro), " The bank would lend up to %s." % _home_money(lends) if lends > 0 else ""],
 			"warn": true, "page": "Finances", "button": "Ask the Bank" if lends > 0 else "See Finances"})
 	return steps
 
@@ -1244,6 +1244,10 @@ func _follow_step(st: Dictionary) -> void:
 		open_finances(String(st.get("tab", "Bank")))
 		return
 	show_page_named(String(st.get("page", "Home")))
+	if _productions != null and String(st.get("view", "")) == "casting":
+		_productions.open_casting(selected_project_id)
+	elif _productions != null and String(st.get("view", "")) == "new_film":
+		_productions.open_new_film()
 	if int(st.get("cinebook_run", 0)) > 0:
 		_cinebook.open_film(int(st.get("cinebook_run", 0)), String(st.get("tab", "")))
 	if st.has("tab") and _franchises != null:
@@ -1968,6 +1972,8 @@ func go_back() -> bool:
 			return true
 	if client.is_busy():
 		client.cancel()
+		return true
+	if _productions != null and _productions.close_view():
 		return true
 	if _page_idx != 0:
 		show_page(0)

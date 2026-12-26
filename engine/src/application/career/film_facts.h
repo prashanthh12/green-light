@@ -66,6 +66,7 @@ namespace greenlight::application::career::rights_detail
         std::int64_t owner_market = 0;                   // the owner's home, and so its currency
         std::string title;
         std::string genre;
+        std::string second_genre;                        // empty: only one
         std::string language;
         std::string language_name;
         std::string stage;

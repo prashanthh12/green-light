@@ -1,4 +1,5 @@
 #include "career_queries.h"
+#include "genre_sql.h"
 
 #include "../../application/career/cinebook_rules.h"
 #include "../../application/career/world_data_pack.h"
@@ -374,7 +375,7 @@ namespace greenlight::persistence::career
             if (r.kind == "movies")
             {
                 q.select =
-                    "mv.id,mv.title,mv.genre_code AS genre,g.name AS genre_name,co.id AS studio_id,co.name AS studio_name,"
+                    "mv.id,mv.title,mv.genre_code AS genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,co.id AS studio_id,co.name AS studio_name,"
                     "mk.code AS market_code,hr.released_at,hr.gross_minor,hr.currency_code,hr.admissions,hr.audience_score,"
                     "mv.runtime_minutes,"
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
@@ -388,7 +389,7 @@ namespace greenlight::persistence::career
                     "LEFT JOIN market mk ON mk.id=hr.market_id";
                 if (r.market_id > 0) add_int_filter(q, "hr.market_id=?", r.market_id);
                 if (r.entity_id > 0) add_int_filter(q, "pr.lead_company_id=?", r.entity_id);
-                if (!r.role.empty()) add_text_param_filter(q, "mv.genre_code=?", r.role);
+                if (!r.role.empty()) add_text_param_filter(q, "? IN(mv.genre_code,mv.second_genre_code)", r.role);
                 add_text_filter(q, "mv.title", r.text);
                 q.sorts = {{"released", "hr.released_at"}, {"title", "mv.title COLLATE NOCASE"}, {"admissions", "hr.admissions"},
                            {"gross", "hr.gross_minor"}, {"score", "hr.audience_score"}};
@@ -403,7 +404,7 @@ namespace greenlight::persistence::career
                 q.select =
                     "mv.id,mv.title,mc.role_kind,mc.billing_order,hr.released_at,co.name AS studio_name,hr.admissions,"
                     "hr.gross_minor,hr.currency_code,hr.audience_score,"
-                    "(SELECT group_concat(c.name, ', ') FROM character_appearance a JOIN story_character c ON c.id=a.character_id WHERE a.movie_id=mv.id AND a.person_id=mc.person_id) AS character_name";
+                    "COALESCE((SELECT group_concat(c.name, ', ') FROM character_appearance a JOIN story_character c ON c.id=a.character_id WHERE a.movie_id=mv.id AND a.person_id=mc.person_id),mc.character_name) AS character_name";
                 q.from =
                     "movie_credit mc JOIN movie mv ON mv.id=mc.movie_id JOIN project pr ON pr.id=mv.project_id "
                     "JOIN company co ON co.id=pr.lead_company_id LEFT JOIN public_release hr ON hr.movie_id=mv.id";
@@ -474,7 +475,8 @@ namespace greenlight::persistence::career
             if (r.kind == "projects")
             {
                 q.select =
-                    "pr.id,pr.working_title AS title,pr.genre_code AS genre,g.name AS genre_name,pr.stage,pl.budget_tier,"
+                    "pr.id,pr.working_title AS title,pr.genre_code AS genre,pr.second_genre_code AS second_genre," GREENLIGHT_GENRE_NAMES("pr", ", ") " AS genre_name,pr.stage,pl.budget_tier,"
+                    "(SELECT s.planned_at IS NOT NULL FROM shoot_plan s WHERE s.project_id=pr.id) AS shoot_planned,pl.shooting_days,"
                     "pl.production_budget_minor AS budget_minor,pr.currency_code,pr.created_at,pl.greenlit_at,pl.completed_at,"
                     "pl.cancelled_at,pl.origin_kind,"
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
@@ -494,7 +496,7 @@ namespace greenlight::persistence::career
                     "(SELECT count(*) FROM script_revision sr WHERE sr.project_id=pr.id) AS drafts,"
                     "(SELECT sr.estimate_low FROM script_revision sr WHERE sr.project_id=pr.id ORDER BY sr.revision_no DESC LIMIT 1) AS script_low,"
                     "(SELECT sr.estimate_high FROM script_revision sr WHERE sr.project_id=pr.id ORDER BY sr.revision_no DESC LIMIT 1) AS script_high,"
-                    "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id) AS roles_total,"
+                    "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id AND ro.dropped_at IS NULL) AS roles_total,"
                     "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id AND EXISTS(SELECT 1 FROM talent_contract k "
                     " WHERE k.project_role_id=ro.id AND k.status<>'terminated')) AS roles_filled,"
                     "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id AND ro.required=1 AND NOT EXISTS(SELECT 1 FROM talent_contract k "
@@ -531,7 +533,7 @@ namespace greenlight::persistence::career
             if (r.kind == "industry_projects")
             {
                 q.select =
-                    "pr.id,pr.working_title AS title,g.name AS genre_name,co.id AS studio_id,co.name AS studio_name,pr.stage,pl.budget_tier,"
+                    "pr.id,pr.working_title AS title," GREENLIGHT_GENRE_NAMES("pr", ", ") " AS genre_name,co.id AS studio_id,co.name AS studio_name,pr.stage,pl.budget_tier,"
                     "pl.greenlit_at,pl.announced_at,pl.completed_at,"
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
@@ -563,7 +565,7 @@ namespace greenlight::persistence::career
                     "o.id AS offer_id,o.person_id AS offer_person_id,(SELECT p.name FROM person p WHERE p.id=o.person_id) AS offer_person_name,"
                     "s.share_bp,s.share_from,s.paid_minor AS share_paid_minor,o.share_bp AS offer_share_bp,o.share_from AS offer_share_from,"
                     "n.round AS counter_round,n.fee_minor AS counter_fee_minor,n.share_bp AS counter_share_bp,n.share_from AS counter_share_from,n.takes_offer,n.valid_until AS counter_until,"
-                    "o.fee_minor AS offer_fee_minor,o.created_at AS offered_at,ch.character_id,sc.name AS character_name,(pr.stage='development' OR (pr.stage='preproduction' AND ro.role_kind IN('cinematographer','composer','editor')) OR (pr.stage='shooting' AND ro.role_kind IN('composer','editor'))) AS can_fill," +
+                    "o.fee_minor AS offer_fee_minor,o.created_at AS offered_at,ch.character_id,COALESCE(sc.name,ro.character_name) AS character_name,(pr.stage='development' OR (pr.stage='preproduction' AND ro.role_kind IN('cinematographer','composer','editor')) OR (pr.stage='shooting' AND ro.role_kind IN('composer','editor'))) AS can_fill," +
                     last_performer("ch.character_id", "a.person_id", "AND mv.project_id<>ro.project_id") + " AS performer_id," +
                     last_performer("ch.character_id", "p.name", "AND mv.project_id<>ro.project_id") + " AS performer_name";
                 q.from = "project_role ro JOIN project pr ON pr.id=ro.project_id "
@@ -662,7 +664,7 @@ namespace greenlight::persistence::career
                 // The past work of a company: films anybody can see, and the player's own.
                 if (r.entity_id <= 0) return fail(error_message, "effects_films requires entity_id (company).");
                 q.select =
-                    "mv.id,mv.title,g.name AS genre_name,k.level,co.id AS studio_id,co.name AS studio_name,k.late_days,k.ended_at AS delivered_at,h.released_at,h.audience_score,h.admissions,"
+                    "mv.id,mv.title," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,k.level,co.id AS studio_id,co.name AS studio_name,k.late_days,k.ended_at AS delivered_at,h.released_at,h.audience_score,h.admissions,"
                     "EXISTS(SELECT 1 FROM award_result ar JOIN award_category ac ON ac.id=ar.category_id AND ac.code='best_effects' JOIN award_nomination an ON an.id=ar.nomination_id WHERE an.movie_id=mv.id) AS awarded";
                 q.from = "effects_contract k JOIN project pr ON pr.id=k.project_id JOIN movie mv ON mv.project_id=pr.id JOIN genre g ON g.code=mv.genre_code JOIN company co ON co.id=pr.lead_company_id "
                          "LEFT JOIN public_release h ON h.movie_id=mv.id";
@@ -761,7 +763,7 @@ namespace greenlight::persistence::career
             if (r.kind == "pitches")
             {
                 q.select =
-                    "pi.id,pi.title,pi.genre_code AS genre,g.name AS genre_name,pi.logline,pi.budget_tier,pi.status,pi.attempt,pi.proposed_at,"
+                    "pi.id,pi.title,pi.genre_code AS genre," GREENLIGHT_GENRE_NAMES("pi", ", ") " AS genre_name,pi.logline,pi.budget_tier,pi.status,pi.attempt,pi.proposed_at,"
                     "pi.proposed_at+43200 AS open_until,pi.responded_at,pi.project_id,pi.director_person_id,d.name AS director_name,"
                     "pi.writer_person_id,w.name AS writer_name";
                 q.from = "project_pitch pi JOIN genre g ON g.code=pi.genre_code JOIN person d ON d.id=pi.director_person_id "
@@ -836,7 +838,7 @@ namespace greenlight::persistence::career
             if (r.kind == "releases")
             {
                 q.select =
-                    "r.id,r.project_id,r.movie_id,mv.title,g.name AS genre_name,r.producer_id,co.name AS producer_name,(" + own_run + ") AS is_mine,"
+                    "r.id,r.project_id,r.movie_id,mv.title," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,r.producer_id,co.name AS producer_name,(" + own_run + ") AS is_mine,"
                     "r.kind AS run_kind,(SELECT x.name FROM marathon x WHERE x.id=r.marathon_id) AS marathon_name,r.status,r.release_at,r.booking_opens_at,r.planned_at,r.ended_at,co.operating_currency AS producer_currency,"
                     "(SELECT count(*) FROM release_market m WHERE m.run_id=r.id) AS markets,"
                     "(SELECT COALESCE(sum(m.admissions_total),0) FROM release_market m WHERE m.run_id=r.id) AS admissions,"
@@ -1025,7 +1027,7 @@ namespace greenlight::persistence::career
                 const std::string money = r.market_id > 0 ? "" : "*x.home_rate";
                 auto sum_money = [&](const std::string& column) { return "CAST(round(sum(x." + column + money + ")) AS INTEGER) AS " + column; };
                 q.select =
-                    "f.run_id,r.project_id,r.movie_id,mv.title,mv.genre_code AS genre,g.name AS genre_name,r.producer_id AS studio_id,co.name AS studio_name,(" + own_run + ") AS is_mine,r.kind AS run_kind,"
+                    "f.run_id,r.project_id,r.movie_id,mv.title,mv.genre_code AS genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,r.producer_id AS studio_id,co.name AS studio_name,(" + own_run + ") AS is_mine,r.kind AS run_kind,"
                     "f.status,r.release_at,r.booking_opens_at,l.name AS language_name,mv.language_code,f.countries,f.country_names,f.interested,f.sold_total,f.gross_minor,f.advance_sold,"
                     "f.advance_gross_minor,f.last_hour,f.last_day,f.ahead_sold,f.sold_out_shows,f.next_day AS next_show_at,CASE WHEN f.next_seats>0 THEN f.next_sold*10000/f.next_seats END AS occupancy_bp,"
                     "f.audience_score," + std::string(r.market_id > 0 ? "(SELECT x.currency_code FROM market x WHERE x.id=" + std::to_string(r.market_id) + ")" : "'" + tables.home_currency + "'") + " AS currency_code,"
@@ -1151,7 +1153,7 @@ namespace greenlight::persistence::career
                 CountryTables tables;
                 if (!read_booking_clock(conn, clock, error_message) || !read_country_tables(conn, clock, tables, error_message)) return false;
                 const bool one = r.market_id > 0;
-                q.select = "f.run_id,r.movie_id,mv.title,g.name AS genre_name,co.name AS studio_name,(" + own_run + ") AS is_mine,r.kind AS run_kind,r.release_at,f.countries,f.advance_sold,f.advance_gross_minor," +
+                q.select = "f.run_id,r.movie_id,mv.title," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,co.name AS studio_name,(" + own_run + ") AS is_mine,r.kind AS run_kind,r.release_at,f.countries,f.advance_sold,f.advance_gross_minor," +
                            std::string(one ? "(SELECT x.currency_code FROM market x WHERE x.id=" + std::to_string(r.market_id) + ")" : "'" + tables.home_currency + "'") + " AS currency_code";
                 q.from = "(SELECT rm.run_id,count(*) AS countries,sum(rm.advance_sold) AS advance_sold,CAST(round(sum(rm.advance_gross_minor" + std::string(one ? "" : "*" + tables.home_rate) + ")) AS INTEGER) AS advance_gross_minor "
                          "FROM release_market rm WHERE rm.advance_sold>0" + (one ? " AND rm.market_id=" + std::to_string(r.market_id) : "") + " GROUP BY rm.run_id) f JOIN release_run r ON r.id=f.run_id JOIN movie mv ON mv.id=r.movie_id "
@@ -1288,7 +1290,7 @@ namespace greenlight::persistence::career
             if (r.kind == "release_calendar")
             {
                 q.select =
-                    "rm.run_id,r.project_id,r.movie_id,r.release_at,r.booking_opens_at,mv.title,r.kind AS run_kind,g.name AS genre_name,co.name AS studio_name,(" + own_run + ") AS is_mine,"
+                    "rm.run_id,r.project_id,r.movie_id,r.release_at,r.booking_opens_at,mv.title,r.kind AS run_kind," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,co.name AS studio_name,(" + own_run + ") AS is_mine,"
                     "rm.market_id,mk.code AS market_code,mk.name AS market_name,rm.status,d.name AS distributor_name";
                 q.from = "release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie mv ON mv.id=r.movie_id JOIN genre g ON g.code=mv.genre_code "
                          "JOIN company co ON co.id=r.producer_id JOIN market mk ON mk.id=rm.market_id JOIN distribution_contract k ON k.id=rm.contract_id "
@@ -1408,7 +1410,7 @@ namespace greenlight::persistence::career
             if (r.kind == "library")
             {
                 q.select =
-                    "mv.id AS movie_id,mv.project_id,mv.title,g.name AS genre_name,p.stage,h.released_at,h.audience_score,"
+                    "mv.id AS movie_id,mv.project_id,mv.title," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,p.stage,h.released_at,h.audience_score,"
                     "(" + now + "-h.released_at)/525600 AS years,"
                     "(SELECT COALESCE(sum(x.admissions),0) FROM movie_market_run x WHERE x.movie_id=mv.id) AS lifetime_admissions,"
                     "(SELECT COALESCE(sum(x.admissions),0) FROM movie_market_run x WHERE x.movie_id=mv.id AND x.kind='re_release') AS return_admissions,"
@@ -1475,7 +1477,7 @@ namespace greenlight::persistence::career
                 std::int64_t market = r.market_id;
                 if (market <= 0 && !player_home_market(conn, market)) return fail(error_message, conn.last_error());
                 q.select =
-                    "x.movie_id,mv.title,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,g.name AS genre_name,x.market_id,mk.currency_code,x.runs,x.first_opened_at,"
+                    "x.movie_id,mv.title,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,x.market_id,mk.currency_code,x.runs,x.first_opened_at,"
                     "x.admissions AS lifetime_admissions,x.gross_minor AS lifetime_gross_minor,x.return_admissions,"
                     "(SELECT h.audience_score FROM public_release h WHERE h.movie_id=x.movie_id) AS audience_score";
                 q.from =
@@ -1619,7 +1621,7 @@ namespace greenlight::persistence::career
                 const std::string m = std::to_string(market);
                 const std::string before = "(SELECT b.%s FROM social_summary b WHERE b.market_id=t.market_id AND b.week_start=t.week_start-10080 AND b.project_id=t.project_id)";
                 const auto last_week = [&](const std::string& what) { std::string x = before; return x.replace(x.find("%s"), 2, what); };
-                q.select = "t.project_id,mv.id AS movie_id,COALESCE(mv.title,p.working_title) AS title,g.name AS genre_name,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,t.phase,t.mentions,"
+                q.select = "t.project_id,mv.id AS movie_id,COALESCE(mv.title,p.working_title) AS title," GREENLIGHT_GENRE_NAMES("p", ", ") " AS genre_name,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,t.phase,t.mentions,"
                            "t.sentiment/100 AS mood," + last_week("mentions") + " AS mentions_before," + last_week("sentiment") + "/100 AS mood_before,t.week_start AS week_from,t.week_start+8640 AS week_until,"
                            "(SELECT CAST(avg(v.score) AS INTEGER) FROM press_review v WHERE v.movie_id=mv.id) AS critics";
                 q.from = "social_summary t JOIN project p ON p.id=t.project_id JOIN company co ON co.id=p.lead_company_id JOIN genre g ON g.code=p.genre_code LEFT JOIN movie mv ON mv.project_id=p.id";
@@ -1703,7 +1705,7 @@ namespace greenlight::persistence::career
             if (r.kind == "showcase_items")
             {
                 if (r.entity_id <= 0) return fail(error_message, "showcase_items requires entity_id (showcase).");
-                q.select = "i.id,i.position,i.kind AS item_kind,i.title,i.project_id,(SELECT mv.id FROM movie mv WHERE mv.project_id=i.project_id) AS movie_id,g.name AS genre_name,i.outcome,i.reaction/100 AS reaction,i.note,"
+                q.select = "i.id,i.position,i.kind AS item_kind,i.title,i.project_id,(SELECT mv.id FROM movie mv WHERE mv.project_id=i.project_id) AS movie_id," GREENLIGHT_GENRE_NAMES_OF("CASE WHEN p.id IS NOT NULL THEN p.second_genre_code ELSE x.second_genre_code END", ", ") " AS genre_name,i.outcome,i.reaction/100 AS reaction,i.note,"
                            "f.awareness_gain,f.anticipation_gain,(SELECT count(*) FROM showcase_effect o WHERE o.item_id=i.id) AS markets";
                 q.from = "showcase_item i JOIN showcase s ON s.id=i.showcase_id JOIN company co ON co.id=s.company_id LEFT JOIN project p ON p.id=i.project_id LEFT JOIN franchise_film x ON x.id=i.film_id "
                          "LEFT JOIN genre g ON g.code=COALESCE(p.genre_code,x.genre_code) LEFT JOIN showcase_effect f ON f.item_id=i.id AND f.market_id=co.home_market_id";
@@ -1770,7 +1772,7 @@ namespace greenlight::persistence::career
             if (r.kind == "license_films")
             {
                 q.select =
-                    "mv.id,mv.id AS movie_id,mv.project_id,mv.title,mv.genre_code AS genre,g.name AS genre_name,l.name AS language_name,p.stage,mv.created_at AS finished_at,"
+                    "mv.id,mv.id AS movie_id,mv.project_id,mv.title,mv.genre_code AS genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,l.name AS language_name,p.stage,mv.created_at AS finished_at,"
                     "hr.released_at,hr.audience_score,"
                     "(SELECT r2.release_at FROM release_run r2 WHERE r2.movie_id=mv.id AND r2.status IN('planned','booking','playing')) AS release_at,"
                     "(SELECT group_concat(DISTINCT co.name) FROM rights_grant x JOIN company co ON co.id=x.grantee_id WHERE x.movie_id=mv.id AND x.state IN('signed','streaming')) AS platforms,"
@@ -1952,7 +1954,7 @@ namespace greenlight::persistence::career
             {
                 const auto live = [&](const char* kind) { return std::string(" FROM ancillary_grant x WHERE x.movie_id=mv.id AND x.kind='") + kind + "' AND x.state IN('signed','active'"; };
                 q.select =
-                    "mv.id,mv.id AS movie_id,mv.project_id,mv.title,mv.genre_code AS genre,g.name AS genre_name,l.name AS language_name,p.stage,mv.created_at AS finished_at,"
+                    "mv.id,mv.id AS movie_id,mv.project_id,mv.title,mv.genre_code AS genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,l.name AS language_name,p.stage,mv.created_at AS finished_at,"
                     "pub.released_at,pub.audience_score,"
                     "(SELECT r2.release_at FROM release_run r2 WHERE r2.movie_id=mv.id AND r2.status IN('planned','booking','playing')) AS release_at,"
                     "(SELECT count(*)" + live("satellite") + ")) AS tv_deals,"
@@ -2116,7 +2118,7 @@ namespace greenlight::persistence::career
                     "(SELECT count(*) FROM franchise_phase h WHERE h.franchise_id=f.id) AS phases,"
                     "(SELECT xm.title " + seen + " ORDER BY h.released_at DESC,xm.id DESC LIMIT 1) AS last_title,(SELECT max(h.released_at) " + seen + ") AS last_released_at,"
                     "COALESCE((SELECT sum(h.admissions) " + seen + "),0) AS admissions,"
-                    "(SELECT g.name FROM franchise_film x JOIN genre g ON g.code=x.genre_code WHERE x.franchise_id=f.id ORDER BY x.relation='original' DESC,x.id LIMIT 1) AS genre_name,"
+                    "(SELECT " GREENLIGHT_GENRE_NAMES("x", ", ") " FROM franchise_film x JOIN genre g ON g.code=x.genre_code WHERE x.franchise_id=f.id ORDER BY x.relation='original' DESC,x.id LIMIT 1) AS genre_name,"
                     "(SELECT x.genre_code FROM franchise_film x WHERE x.franchise_id=f.id ORDER BY x.relation='original' DESC,x.id LIMIT 1) AS genre,"
                     "(SELECT c.name FROM story_character c WHERE c.id=" + star + ") AS hero," + last_performer(star, "p.name") + " AS hero_actor";
                 q.from = "franchise f JOIN company co ON co.id=f.owner_id";
@@ -2139,7 +2141,7 @@ namespace greenlight::persistence::career
                     "x.id,x.franchise_id,f.name AS franchise_name,(" + mine + ") AS is_mine,x.relation,x.follows_id,(SELECT COALESCE(bp.working_title,b.title) FROM franchise_film b "
                     "LEFT JOIN project bp ON bp.id=b.project_id WHERE b.id=x.follows_id) AS follows_title,x.partner_id,pa.name AS partner_name,(pa.owner_id=" + player + ") AS partner_is_mine,"
                     "po.name AS partner_owner,x.continuity,x.story_order,x.phase_id,ph.name AS phase_name,ph.ordinal AS phase_no,COALESCE(mv.title,pr.working_title,x.title) AS title,"
-                    "g.code AS genre,g.name AS genre_name,CASE WHEN x.dropped_at IS NOT NULL THEN 'dropped' WHEN hr.movie_id IS NOT NULL THEN 'released' WHEN mv.id IS NOT NULL THEN 'finished' "
+                    "g.code AS genre," GREENLIGHT_GENRE_NAMES_OF("CASE WHEN mv.id IS NOT NULL THEN mv.second_genre_code WHEN pr.id IS NOT NULL THEN pr.second_genre_code ELSE x.second_genre_code END", ", ") " AS genre_name,CASE WHEN x.dropped_at IS NOT NULL THEN 'dropped' WHEN hr.movie_id IS NOT NULL THEN 'released' WHEN mv.id IS NOT NULL THEN 'finished' "
                     "WHEN x.project_id IS NOT NULL THEN 'in_production' WHEN x.announced_at IS NOT NULL THEN 'announced' ELSE 'planned' END AS state,pr.stage,"
                     "CASE WHEN " + mine + " THEN x.project_id END AS project_id,mv.id AS movie_id,x.created_at,x.announced_at,x.dropped_at,hr.released_at,hr.audience_score,hr.admissions,"
                     "CASE WHEN " + mine + " THEN x.buzz END AS buzz,"
@@ -2236,7 +2238,7 @@ namespace greenlight::persistence::career
             if (r.kind == "franchise_candidates")
             {
                 // Own finished films a franchise can grow out of.
-                q.select = "mv.id,mv.title,g.name AS genre_name,hr.released_at,hr.audience_score,hr.admissions,(SELECT p.name FROM movie_credit mc JOIN person p ON p.id=mc.person_id "
+                q.select = "mv.id,mv.title," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,hr.released_at,hr.audience_score,hr.admissions,(SELECT p.name FROM movie_credit mc JOIN person p ON p.id=mc.person_id "
                            "WHERE mc.movie_id=mv.id AND mc.role_kind='lead_actor' AND mc.billing_order=1) AS lead_actor";
                 q.from = "movie mv JOIN project pr ON pr.id=mv.project_id JOIN genre g ON g.code=mv.genre_code LEFT JOIN public_release hr ON hr.movie_id=mv.id";
                 q.where.push_back(own_project);
@@ -2399,7 +2401,7 @@ namespace greenlight::persistence::career
                 const std::string latest_run =
                     "(SELECT r2.id FROM release_run r2 WHERE r2.movie_id=mv.id AND r2.status<>'cancelled' ORDER BY r2.id DESC LIMIT 1)";
                 q.select =
-                    "mv.id,mv.title,mv.genre_code AS genre,g.name AS genre_name,l.name AS language_name,mv.runtime_minutes,"
+                    "mv.id,mv.title,mv.genre_code AS genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,l.name AS language_name,mv.runtime_minutes,"
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
                     "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
@@ -2429,7 +2431,7 @@ namespace greenlight::persistence::career
                 if (!player_home_market(conn, home)) return fail(error_message, conn.last_error());
                 q.select =
                     "mc.id,mc.person_id,p.name,mc.role_kind,mc.billing_order,mk.code AS market_code,"
-                    "(SELECT group_concat(c.name, ', ') FROM character_appearance a JOIN story_character c ON c.id=a.character_id WHERE a.movie_id=mc.movie_id AND a.person_id=mc.person_id) AS character_name,"
+                    "COALESCE((SELECT group_concat(c.name, ', ') FROM character_appearance a JOIN story_character c ON c.id=a.character_id WHERE a.movie_id=mc.movie_id AND a.person_id=mc.person_id),mc.character_name) AS character_name,"
                     "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + std::to_string(home) +
                     " ORDER BY pp.at_minute DESC LIMIT 1) AS popularity";
                 q.from = "movie_credit mc JOIN person p ON p.id=mc.person_id JOIN market mk ON mk.id=p.home_market_id";

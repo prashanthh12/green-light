@@ -1,5 +1,6 @@
 #include "awards.h"
 #include "crew.h"
+#include "film_plan.h"
 
 #include "exchange_rates.h"
 
@@ -403,7 +404,7 @@ namespace greenlight::application::career
             {
                 const std::string text =
                     "SELECT mv.id,mv.project_id,p.lead_company_id,mv.title,"
-                    "COALESCE((SELECT a.affinity FROM market_genre_affinity a WHERE a.market_id=? AND a.genre_code=mv.genre_code),?)," + qa_col +
+                    + mixed_taste_sql(num(ev.market_id), "mv", kTasteNeutralAffinity) + "," + qa_col +
                     "," + entry_col +
                     " FROM movie mv JOIN project p ON p.id=mv.project_id "
                     "WHERE p.origin='career' AND p.stage<>'cancelled' AND mv.created_at>=? AND mv.created_at<? "
@@ -411,7 +412,7 @@ namespace greenlight::application::career
                     "AND NOT EXISTS(SELECT 1 FROM rights_grant g WHERE g.movie_id=mv.id AND g.state<>'draft' AND g.starts_at<?) "
                     "AND (?=0 OR p.lead_company_id=?) AND (?=0 OR mv.id=?) ORDER BY mv.id;";
                 Sql q(conn, text.c_str());
-                q.i(ev.market_id).i(kTasteNeutralAffinity).i(ev.id).i(ev.eligible_from).i(ev.eligible_until).i(ev.opens_at).i(ev.opens_at).i(company).i(company)
+                q.i(ev.id).i(ev.eligible_from).i(ev.eligible_until).i(ev.opens_at).i(ev.opens_at).i(company).i(company)
                     .i(movie).i(movie);
                 while (q.next())
                 {
@@ -461,13 +462,13 @@ namespace greenlight::application::career
                     "SELECT mv.id,mv.project_id,r.producer_id,mv.title,"
                     "(SELECT rm2.wom FROM release_market rm2 JOIN release_run r2 ON r2.id=rm2.run_id WHERE r2.movie_id=mv.id AND r2.kind='original' AND rm2.market_id=rm.market_id "
                     "AND rm2.status IN('playing','ended') ORDER BY rm2.admissions_total DESC LIMIT 1),"
-                    "COALESCE((SELECT a.affinity FROM market_genre_affinity a WHERE a.market_id=rm.market_id AND a.genre_code=mv.genre_code),?)," + qa_col +
+                    + mixed_taste_sql("rm.market_id", "mv", kTasteNeutralAffinity) + "," + qa_col +
                     "," + entry_col +
                     " FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie mv ON mv.id=r.movie_id "
                     "WHERE r.kind='original' AND rm.market_id=? AND r.release_at>=? AND r.release_at<? AND rm.status IN('playing','ended') AND rm.admissions_total>0 "
                     "AND (?=0 OR r.producer_id=?) AND (?=0 OR mv.id=?) GROUP BY mv.id ORDER BY mv.id;";
                 Sql q(conn, text.c_str());
-                q.i(kTasteNeutralAffinity).i(ev.id).i(ev.market_id).i(ev.eligible_from).i(ev.eligible_until).i(company).i(company).i(movie).i(movie);
+                q.i(ev.id).i(ev.market_id).i(ev.eligible_from).i(ev.eligible_until).i(company).i(company).i(movie).i(movie);
                 while (q.next())
                 {
                     Film f;

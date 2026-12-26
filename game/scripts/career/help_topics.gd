@@ -21,11 +21,12 @@ const TOPICS := [
 	{"key": "film", "title": "From an idea to the cinema", "group": "Start here", "page": "Productions", "text": [
 		"Every film goes the same way, yours and your rivals'.",
 		"# 1. Development",
-		"- Start a project of your own, or develop an idea that a director pitches to you.",
+		"- Start a film of your own, with one genre or a mix of two, or develop an idea that a director pitches to you.",
 		"- Sign a director, a writer and a lead. You need all three.",
 		"- The writer needs some weeks for the script. You can ask for changes; that costs time and money.",
+		"- Decide how it is made: the crew, the sets, the places and the days. That decides what the film costs, and how large it is.",
 		"# 2. Greenlight",
-		"- With a script and a team you can greenlight the film. Its budget is then put aside for it.",
+		"- With a script and a team you can greenlight the film. The cost of the making is then put aside for it.",
 		"# 3. Making it",
 		"- Pre-production, shooting and post-production take some months. Hire a DOP, a music director and an editor in time, and a company for the visual effects.",
 		"- Show a poster, a teaser, songs and trailers on days you choose, so that people hear about the film.",
@@ -40,7 +41,7 @@ const TOPICS := [
 		"- Time always stops for a decision that needs you. With Pause on mail it also stops for new mail.",
 		"The career is saved after every step. You cannot undo a step, but Load Career in the main menu keeps a few earlier versions."]},
 	{"key": "money", "title": "Money", "group": "Start here", "page": "Finances", "text": [
-		"The figure at the top right is all the money your studio has. Free to spend on Home is what is left after the budgets that are put aside for films.",
+		"The figure at the top right is all the money your studio has. Free to spend on Home is what is left after the money that is put aside for films.",
 		"# Money comes in",
 		"- from cinemas, every week while a film plays. Cinemas and distributors keep their part of the tickets;",
 		"- from streaming, television, music and merchandise, when you sell those rights;",
@@ -74,7 +75,7 @@ const TOPICS := [
 	{"key": "quality", "title": "What makes a film good", "group": "How it works", "page": "", "text": [
 		"Nobody knows how good a film is before people have seen it. What you read before are guesses.",
 		"- The script and the director count for a great deal, then the cast, the crew and the visual effects.",
-		"- A budget that fits the story helps. More money does not make a weak script strong.",
+		"- Money helps where the story needs it: a fantasy lives from its sets, a road movie from its places. More money does not make a weak script strong.",
 		"- Things can go wrong on the set, and sometimes they go better than planned.",
 		"Critics, audiences and juries use the whole scale from 0 to 100. A typical film gets about 50. More than 90 is very rare."]},
 	{"key": "audience", "title": "Why people buy a ticket", "group": "How it works", "page": "", "text": [
@@ -125,8 +126,10 @@ const TOPICS := [
 		"- At a showcase you present several films on one day. Plan it here."]},
 	{"key": "Productions", "title": "Productions", "group": "The pages", "page": "Productions", "text": [
 		"All films you are making. Choose one on the left; on the right is everything about it.",
-		"- New Project starts a film of your own. Director Pitches shows ideas that directors bring you.",
-		"- Cast… beside a part opens the list of people for it.",
+		"- New Film starts a film of your own: its genres, how many people act in it, and the names of the characters. Director Pitches shows ideas that directors bring you.",
+		"- Open Casting shows every part and who could take it. Choose somebody, choose what you offer, and see how likely they say yes.",
+		"- How It Is Made decides what the film costs. Four things count: the crew, the sets, the places and the days. Nothing is spent before the green light.",
+		"- Films come in six sizes, from tiny to giant. Large ones look better, need more people in the cinemas, and lose more when they fail.",
 		"- Further down come the script, visual effects, posters and trailers, cinema formats, and the release.",
 		"- A film without money is suspended. It goes on when there is money again."]},
 	{"key": "Franchises", "title": "Franchises", "group": "The pages", "page": "Franchises", "text": [

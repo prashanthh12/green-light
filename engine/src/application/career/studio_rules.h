@@ -210,6 +210,15 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kScreeningReadNoise = 700;
     inline constexpr std::int64_t kScreeningHalfWidth = 700;
 
+    // T7.9 two genres (ADR 0034): the main genre counts twice, the second once.
+    inline constexpr std::int64_t mixed(std::int64_t main, std::int64_t second) noexcept { return (2 * main + second) / 3; }
+    /** Something that is known for each genre, for a film of one or two. */
+    template <typename Of>
+    std::int64_t of_mix(const std::string& genre, const std::string& second, Of&& of)
+    {
+        return second.empty() ? of(genre) : mixed(of(genre), of(second));
+    }
+
     inline bool genre_is_effects_heavy(const std::string& genre) noexcept
     {
         return genre == "action" || genre == "science_fiction" || genre == "fantasy" || genre == "adventure" || genre == "animation";
@@ -243,6 +252,7 @@ namespace greenlight::application::career
         std::int64_t supporting_count = 0;
         std::int64_t budget_minor = 0;           // production budget (excluding talent)
         std::int64_t genre_norm_minor = 1;       // budget at which adequacy reaches 50%
+        std::int64_t look_bp = -1;               // T7.9: what the money does by the plan of the shoot (film_plan.h); -1 for films made alike in everything
         std::int64_t incidents = 0;
         std::int64_t noise = 0;                  // drawn by the caller in [-kQualityNoise, kQualityNoise]
     };
@@ -277,7 +287,7 @@ namespace greenlight::application::career
             budget /= 1000;
             norm = norm / 1000 > 0 ? norm / 1000 : 1;
         }
-        const std::int64_t adequacy = 10000 * budget / (budget + norm);
+        const std::int64_t adequacy = in.look_bp >= 0 ? in.look_bp : 10000 * budget / (budget + norm);
         r.technical = clamp_i64((adequacy * 60 + in.director_craft * 40) / 100, 0, 10000);
         r.overall = clamp_i64((r.screenplay * kWeightScreenplayPct + r.direction * kWeightDirectionPct + r.acting * kWeightActingPct +
                                r.technical * kWeightTechnicalPct) / 100 + in.noise - kIncidentQualityPenalty * in.incidents,

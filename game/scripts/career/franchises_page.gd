@@ -24,7 +24,6 @@ const RELATION_NOTES := {
 const STATE_LABELS := {"planned": "Planned", "announced": "Announced", "in_production": "In production", "finished": "Finished", "released": "Released", "dropped": "Dropped"}
 const STATE_TONES := {"announced": CareerTheme.ICE_PASS, "in_production": CareerTheme.ICE_PASS, "dropped": CareerTheme.TEXT_MUTED}
 const TALK_LABELS := {"mine": "Your answer", "theirs": "Their answer", "signed": "Agreed", "declined": "Declined", "expired": "Lapsed", "withdrawn": "Withdrawn"}
-const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole", "mega": "Mega"}
 
 var _limits: Dictionary = {}
 
@@ -62,7 +61,6 @@ var _n_note: Label
 
 var _start_dialog: ConfirmationDialog
 var _s_film: int = 0
-var _s_tier: OptionButton
 var _s_logline: LineEdit
 var _s_note: Label
 
@@ -591,10 +589,6 @@ func _build_dialogs() -> void:
 	parts = _dialog_with("Start Film", "Create Project", Vector2i(560, 260))
 	_start_dialog = parts[0]
 	_s_note = parts[1]
-	_s_tier = _choice(parts[2], "Budget")
-	for t in client.native.get_studio_catalogue().get("budget_tiers", []):
-		_add_choice(_s_tier, "%s (%s)" % [TIER_LABELS.get(String(t.get("key", "")), ""), hq.home_money_short(int(t.get("cost_minor", 0)))], String(t.get("key", "")))
-	_s_tier.select(1)
 	_s_logline = _line(parts[2], "Logline", 200)
 	_s_logline.placeholder_text = "Optional, one sentence"
 	_start_dialog.confirmed.connect(_start_film)
@@ -709,7 +703,7 @@ func _describe_plan() -> void:
 func plan_args() -> Dictionary:
 	var relation := String(_chosen(_p_relation))
 	return {"franchise_id": _p_franchise, "title": _p_title.text.strip_edges(), "relation": relation, "follows_id": int(_chosen(_p_follows)) if _p_follows.item_count > 0 else 0,
-		"partner_id": int(_chosen(_p_partner)) if relation == "crossover" else 0, "genre": String(_chosen(_p_genre)), "phase_id": int(_chosen(_p_phase))}
+		"partner_id": int(_chosen(_p_partner)) if relation == "crossover" and _p_partner.item_count > 0 else 0, "genre": String(_chosen(_p_genre)), "phase_id": int(_chosen(_p_phase))}
 
 
 func _plan() -> void:
@@ -744,13 +738,13 @@ func _add_named() -> void:
 func open_start(x: Dictionary) -> void:
 	_s_film = int(x.get("id", 0))
 	_start_dialog.title = "Start %s" % x.get("title", "")
-	_s_note.text = "%s. The film becomes a project in development, with the leading characters already in their parts. You choose the cast as usual." % relation_text(x)
+	_s_note.text = "%s. The film becomes a project in development, with the leading characters already in their parts. You choose the cast and how it is made as usual; that decides what it costs." % relation_text(x)
 	_s_logline.text = ""
 	_start_dialog.popup_centered()
 
 
 func _start_film() -> void:
-	_submit("start_film", {"film_id": _s_film, "budget_tier": String(_chosen(_s_tier)), "logline": _s_logline.text.strip_edges()}, "Film started",
+	_submit("start_film", {"film_id": _s_film, "logline": _s_logline.text.strip_edges()}, "Film started",
 		func(r: Dictionary) -> void: hq.open_project(int(r.get("entity_id", 0))))
 
 

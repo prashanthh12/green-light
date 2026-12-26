@@ -1,8 +1,9 @@
 extends VBoxContainer
 
-# What a studio offers somebody (T7.7). The casting window offers a fee. New
-# terms can also hold a share of what the film earns in cinemas, but only when
-# the director or lead asked for one, and no more than they asked for.
+# New terms for somebody who has named their own (T7.7). The casting page makes
+# the first offer, which is a fee. New terms can also hold a share of what the
+# film earns in cinemas, but only when the director or lead asked for one, and
+# no more than they asked for.
 
 signal changed
 
@@ -61,21 +62,6 @@ func setup(p_native, p_money: Callable) -> void:
 	share.custom_minimum_size = Vector2(120, 0)
 	share.value_changed.connect(func(_v: float) -> void: _fair(false))
 	buttons.add_child(share)
-
-
-## Nobody is chosen yet.
-func clear(p_role: Dictionary, text: String) -> void:
-	role = p_role
-	person = ""
-	quote = {}
-	asked_bp = 0
-	_setting = true
-	fee_pct.min_value = 50
-	fee_pct.value = 100
-	how.select(0)
-	_setting = false
-	_show()
-	info.text = text
 
 
 func choose(p_role: Dictionary, person_id: int, person_name: String) -> void:

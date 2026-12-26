@@ -6,14 +6,14 @@ extends RefCounted
 # in the career; Settings switches it off.
 
 const STEPS := [
-	{"short": "Start a film", "title": "Start your first film", "topic": "film", "page": "Productions", "button": "Productions",
-		"text": "Press New Project and choose a title, a genre and a budget. A small budget is a good start: the money lasts longer, and a mistake costs less. A director's pitch under Director Pitches works as well."},
-	{"short": "Hire", "title": "Find a director, a writer and a lead", "topic": "people", "page": "Productions", "button": "Cast",
-		"text": "Choose your film and press Cast… beside each part marked with *. Offer what somebody asks, or a little less. Answers come within days, so move time on by a day or a week."},
+	{"short": "Start a film", "title": "Start your first film", "topic": "film", "page": "Productions", "button": "New Film", "view": "new_film",
+		"text": "Choose a title, one or two genres and how many people act in it, and name the characters. You choose no budget: the cost follows from how you make the film. A director's pitch under Director Pitches works as well."},
+	{"short": "Hire", "title": "Find a director, a writer and a lead", "topic": "people", "page": "Productions", "button": "Cast", "view": "casting",
+		"text": "The parts that are needed first come first. Choose somebody, choose what you offer, and the page goes on to the next part. Answers come within days, so move time on by a day or a week."},
 	{"short": "Script", "title": "Wait for the script", "topic": "quality", "page": "Productions", "button": "Open",
 		"text": "The writer needs some weeks. Move time with Next Event at the bottom. Then read what your readers think of the script; you can ask for changes, or go on."},
 	{"short": "Greenlight", "title": "Greenlight the film", "topic": "film", "page": "Productions", "button": "Greenlight",
-		"text": "Script and team are ready. Greenlight puts the budget aside, and the work begins. Before it you can still add more stars; after it the cast is fixed."},
+		"text": "Script and team are ready. Look at How It Is Made first: crew, sets, places and days decide what the film costs. Greenlight puts that money aside, and the work begins. After it the cast is fixed."},
 	{"short": "Make it", "title": "Make the film, and make people curious", "topic": "audience", "page": "Productions", "button": "Open",
 		"text": "While the film is being made, hire a DOP, a music director and an editor, choose who makes the visual effects, and pick days for the poster, the teaser, the songs and the trailer. Without a trailer no cinema can plan the film."},
 	{"short": "Plan the opening", "title": "Choose the day it opens", "topic": "Box Office", "page": "Productions", "button": "Plan Release",

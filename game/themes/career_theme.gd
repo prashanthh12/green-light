@@ -128,7 +128,7 @@ static func build_theme() -> Theme:
 	var off := Color(TEXT_MUTED, 0.42)
 	var faint := make_box(Color(CONTROL, 0.32), CLEAR, 0, RADIUS, 14, 8)
 	_button_type(th, "Button", make_box(CONTROL, CLEAR, 0, RADIUS, 14, 8), make_box(BG_ACCENT, CLEAR, 0, RADIUS, 14, 8),
-		make_box(BG_PANEL, CLEAR, 0, RADIUS, 14, 8), faint, TEXT_PRIMARY, TEXT_PRIMARY, ICE_PASS, off)
+		make_box(BG_PANEL, ICE_PASS, 1, RADIUS, 14, 8), faint, TEXT_PRIMARY, TEXT_PRIMARY, ICE_PASS, off) # what is chosen has an outline, not only another colour
 	_button_type(th, "PrimaryButton", make_box(Color("#DFE3FF"), CLEAR, 0, RADIUS, 18, 8), make_box(Color.WHITE, CLEAR, 0, RADIUS, 18, 8),
 		make_box(BORDER_SOFT, CLEAR, 0, RADIUS, 18, 8), make_box(Color(CONTROL, 0.32), CLEAR, 0, RADIUS, 18, 8), BG_BASE, BG_BASE, BG_BASE, off)
 	th.set_font("font", "PrimaryButton", bold_font())

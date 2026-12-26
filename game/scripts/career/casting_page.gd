@@ -1,0 +1,729 @@
+extends VBoxContainer
+
+# Hiring for one film (T7.9). On the left every part of the film, on the right
+# the people who could take it: what they ask, how known they are, what
+# audiences thought of their films, whether they are free, and how likely they
+# say yes. Everything here is public or the studio's own judgement; how good
+# somebody really is stays hidden. Provisional (t7-plan-1, ADR 0034).
+
+const CareerTheme = preload("res://themes/career_theme.gd")
+const PersonFace = preload("res://components/person_face.gd")
+const OfferTerms = preload("res://scripts/career/offer_terms.gd")
+const Words = preload("res://scripts/career/film_words.gd")
+
+const WIDE := 820.0
+const ORDERS := [["fit", "Best Fit", "Known, liked, at home in this kind of film, and not far too expensive for it."], ["famous", "Most Famous", "Whom people at home know best."],
+	["cheap", "Lowest Fee", "Whoever asks least."], ["kind", "Knows the Genre", "Whoever made most films of this kind."]]
+const PRESETS := [90, 100, 115, 130]
+const FEE_STEPS := [10, 20, 40] # percent of what the film costs to make
+
+var page = null # the productions page
+var project_id := 0
+var project: Dictionary = {}
+var role_id := 0
+var roles: Array = []
+var desk: Dictionary = {}
+var chosen := 0 # the person whose offer is open
+var fee_pct: SpinBox = null
+var offer_btn: Button = null
+var audition_btn: Button = null
+var offer_note: Label = null
+var name_edit: LineEdit = null
+var search: LineEdit
+var country: OptionButton
+var fees: OptionButton
+var busy_check: CheckBox
+
+var _order := "fit"
+var _heard := {} # person -> what the studio thought of an audition
+var _parts: VBoxContainer
+var _parts_scroll: ScrollContainer
+var _scroll: ScrollContainer
+var _top: VBoxContainer
+var _tools: VBoxContainer
+var _cards: VBoxContainer
+var _sum: Label
+var _title: Label
+var _orders: HFlowContainer
+var _count := 24
+var _names: Dictionary = {} # role id -> "Lead 2"
+
+
+func setup(p_page, p_project: int, p_role: int = 0) -> void:
+	page = p_page
+	project_id = p_project
+	role_id = p_role
+	name = "Casting"
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_theme_constant_override("separation", 10)
+	var head: HBoxContainer = page.view_head(self, "")
+	_title = head.get_node("Title")
+	_sum = CareerTheme.muted("", 13)
+	_sum.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_sum.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(_sum)
+
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 14)
+	add_child(body)
+	_parts_scroll = ScrollContainer.new()
+	_parts_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_parts_scroll.follow_focus = true
+	body.add_child(_parts_scroll)
+	_parts = VBoxContainer.new()
+	_parts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_parts.add_theme_constant_override("separation", 4)
+	_parts_scroll.add_child(_parts)
+
+	_scroll = ScrollContainer.new()
+	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.follow_focus = true
+	body.add_child(_scroll)
+	var right := VBoxContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.add_theme_constant_override("separation", 10)
+	_scroll.add_child(right)
+	_top = VBoxContainer.new()
+	_top.add_theme_constant_override("separation", 8)
+	right.add_child(_top)
+	_build_tools(right)
+	_cards = VBoxContainer.new()
+	_cards.add_theme_constant_override("separation", 6)
+	right.add_child(_cards)
+	resized.connect(_fit)
+	_fit()
+	refresh()
+
+
+func _fit() -> void:
+	_parts_scroll.custom_minimum_size.x = 250.0 if size.x >= WIDE else 196.0
+	_sum.visible = size.x >= WIDE
+
+
+func _build_tools(parent: Control) -> void:
+	_tools = VBoxContainer.new()
+	_tools.add_theme_constant_override("separation", 8)
+	parent.add_child(_tools)
+	_orders = HFlowContainer.new()
+	_orders.add_theme_constant_override("h_separation", 6)
+	_orders.add_theme_constant_override("v_separation", 6)
+	_tools.add_child(_orders)
+	var group := ButtonGroup.new()
+	for o in ORDERS:
+		var b := Button.new()
+		b.text = o[1]
+		b.tooltip_text = o[2]
+		b.toggle_mode = true
+		b.button_group = group
+		b.button_pressed = o[0] == _order
+		b.pressed.connect(func() -> void: set_order(o[0]))
+		_orders.add_child(b)
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 6)
+	_tools.add_child(row)
+	search = LineEdit.new()
+	search.placeholder_text = "Search a name…"
+	search.max_length = 64
+	search.custom_minimum_size = Vector2(170, 0)
+	search.text_changed.connect(func(t: String) -> void:
+		if t.strip_edges().length() != 1:
+			_restart())
+	row.add_child(search)
+	country = _choice(row, "Country", 150)
+	country.add_item("Every country")
+	country.set_item_metadata(0, 0)
+	var home := int(page.hq._home_market_id())
+	for m in page.hq._markets:
+		if int(m.get("id", 0)) == home:
+			country.add_item(String(m.get("name", "")))
+			country.set_item_metadata(1, home)
+	for m in page.hq._markets:
+		if int(m.get("id", 0)) != home:
+			country.add_item(String(m.get("name", "")))
+			country.set_item_metadata(country.item_count - 1, int(m.get("id", 0)))
+	fees = _choice(row, "Fee", 150)
+	fees.add_item("Any fee")
+	fees.set_item_metadata(0, 0)
+	busy_check = CheckBox.new()
+	busy_check.text = "Show who is busy"
+	busy_check.toggled.connect(func(_on: bool) -> void: _restart())
+	row.add_child(busy_check)
+
+
+func _choice(parent: Control, spoken: String, width: float) -> OptionButton:
+	var o := OptionButton.new()
+	o.custom_minimum_size = Vector2(width, 0)
+	o.clip_text = true
+	o.fit_to_longest_item = false
+	o.accessibility_name = spoken
+	o.item_selected.connect(func(_i: int) -> void: _restart())
+	parent.add_child(o)
+	return o
+
+
+func set_order(order: String) -> void:
+	_order = order
+	for i in ORDERS.size():
+		(_orders.get_child(i) as Button).set_pressed_no_signal(ORDERS[i][0] == order)
+	_restart()
+
+
+func _restart() -> void:
+	chosen = 0
+	_count = 24
+	_load_people()
+
+
+# -------------------------------------------------------------------- parts
+
+func refresh() -> void:
+	var rows: Array = page.client.query({"kind": "projects", "entity_id": project_id, "limit": 1}).get("rows", [])
+	if rows.is_empty():
+		page.close_view.call_deferred()
+		return
+	project = rows[0]
+	roles = page.client.query({"kind": "project_roles", "entity_id": project_id, "limit": 30}).get("rows", [])
+	_title.text = "Casting %s" % project.get("title", "")
+	_names = page.part_names(roles)
+	if _role().is_empty():
+		role_id = _next_open()
+		if role_id == 0 and not roles.is_empty():
+			role_id = int(roles[0].get("id", 0))
+	var signed := 0
+	var paid := 0
+	for r in roles:
+		if r.get("contract_id") != null:
+			signed += 1
+			paid += int(r.get("fee_minor", 0))
+	_sum.text = "%d of %d parts filled, fees %s" % [signed, roles.size(), page.hq.home_money_short(paid)]
+	_render_parts()
+	_render_top()
+	_load_people()
+
+
+func _role() -> Dictionary:
+	for r in roles:
+		if int(r.get("id", 0)) == role_id:
+			return r
+	return {}
+
+
+## Whether an offer can be made for this part now.
+static func _is_open(r: Dictionary) -> bool:
+	return r.get("contract_id") == null and r.get("offer_id") == null and int(r.get("can_fill", 0)) == 1
+
+
+## The next part nobody has been asked for: what the film needs first, then the rest.
+func _next_open() -> int:
+	for needed in [1, 0]:
+		for r in roles:
+			if int(r.get("required", 0)) == needed and _is_open(r):
+				return int(r.get("id", 0))
+	return 0
+
+
+func choose_role(id: int) -> void:
+	role_id = id
+	chosen = 0
+	_count = 24
+	_scroll.scroll_vertical = 0
+	_render_parts()
+	_render_top()
+	_load_people()
+
+
+func _render_parts() -> void:
+	var at := _parts_scroll.scroll_vertical
+	for c in _parts.get_children():
+		_parts.remove_child(c)
+		c.queue_free()
+	var group := ButtonGroup.new()
+	var crew := false
+	for r in roles:
+		var kind := String(r.get("role_kind", ""))
+		if page.CREW_WORK.has(kind) and not crew:
+			crew = true
+			_render_add()
+			_parts.add_child(CareerTheme.muted("Behind the camera", 12))
+		var b := Button.new()
+		b.toggle_mode = true
+		b.button_group = group
+		b.button_pressed = int(r.get("id", 0)) == role_id
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.clip_text = true
+		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		b.custom_minimum_size = Vector2(0, 54)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var state := part_state(r)
+		CareerTheme.style_button(b, "", state[1], 16)
+		var label := String(_names.get(int(r.get("id", 0)), ""))
+		if r.get("character_name") != null:
+			label += ", %s" % r.get("character_name")
+		b.text = "%s\n%s" % [label, state[0]]
+		b.tooltip_text = b.text
+		var id := int(r.get("id", 0))
+		b.pressed.connect(func() -> void: choose_role(id))
+		_parts.add_child(b)
+	if not crew:
+		_render_add()
+	_parts_scroll.set_deferred("scroll_vertical", at)
+
+
+## What the line of a part says, and its sign.
+static func part_state(r: Dictionary) -> Array:
+	if r.get("contract_id") != null:
+		return [String(r.get("person_name", "")), "check"]
+	if r.get("counter_round") != null:
+		return ["%s names other terms" % r.get("offer_person_name", ""), "warning"]
+	if r.get("offer_id") != null:
+		return ["%s is thinking" % r.get("offer_person_name", ""), "handshake"]
+	if int(r.get("required", 0)) == 1:
+		return ["Open, needed first", "plus"]
+	return ["Open" if int(r.get("can_fill", 0)) == 1 else "Stays open", "plus" if int(r.get("can_fill", 0)) == 1 else ""]
+
+
+func _render_add() -> void:
+	if String(project.get("stage", "")) != "development":
+		return
+	var counts := {}
+	for r in roles:
+		counts[String(r.get("role_kind", ""))] = int(counts.get(String(r.get("role_kind", "")), 0)) + 1
+	var row := HFlowContainer.new()
+	row.name = "AddParts"
+	row.add_theme_constant_override("h_separation", 4)
+	row.add_theme_constant_override("v_separation", 4)
+	_parts.add_child(row)
+	var ranges: Dictionary = page._catalogue.get("parts", {})
+	for kind in page.PART_LABELS:
+		var most := int(ranges.get(kind, {}).get("most", 0))
+		if int(counts.get(kind, 0)) >= most:
+			continue
+		var b := Button.new()
+		b.text = "+ %s" % {"director": "Director", "lead_actor": "Lead", "supporting_actor": "Supporting"}[kind]
+		b.tooltip_text = "Adds a part. A film can have %d of them." % most
+		b.pressed.connect(func() -> void: page._submit("add_part", {"project_id": project_id, "role_kind": kind}, "New part"))
+		row.add_child(b)
+
+
+# ------------------------------------------------------------ the part itself
+
+func _render_top() -> void:
+	for c in _top.get_children():
+		_top.remove_child(c)
+		c.queue_free()
+	name_edit = null
+	var r := _role()
+	if r.is_empty():
+		_top.add_child(CareerTheme.muted("This film has no parts to fill.", 13))
+		return
+	var kind := String(r.get("role_kind", ""))
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	_top.add_child(head)
+	var title := CareerTheme.heading(String(_names.get(role_id, "")), 20)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	if _is_open(r) and int(r.get("required", 0)) == 0 and String(project.get("stage", "")) == "development" and page._catalogue.get("parts", {}).has(kind):
+		var drop := Button.new()
+		drop.text = "Remove Part"
+		drop.tooltip_text = "The film is made without it."
+		var part_id := role_id
+		drop.pressed.connect(func() -> void: page._submit("drop_part", {"role_id": part_id}, "Remove part"))
+		head.add_child(drop)
+	if kind in ["lead_actor", "supporting_actor"]:
+		_render_character(r)
+	elif page.CREW_WORK.has(kind):
+		_top.add_child(CareerTheme.muted(page.CREW_WORK[kind], 13))
+	elif kind == "director":
+		_top.add_child(CareerTheme.muted("The director leads the shoot. How well the scenes turn out depends on them more than on anybody else.", 13))
+	elif kind == "writer":
+		_top.add_child(CareerTheme.muted("The writer begins as soon as they have signed. Everything else is built on the script.", 13))
+	if r.get("contract_id") != null:
+		_render_signed(r)
+	elif r.get("offer_id") != null:
+		_render_waiting(r)
+
+
+## The name of the character, which the player can give and change until the film is finished.
+func _render_character(r: Dictionary) -> void:
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 6)
+	_top.add_child(row)
+	var l := CareerTheme.muted("Plays", 13)
+	l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(l)
+	name_edit = LineEdit.new()
+	name_edit.max_length = 48
+	name_edit.placeholder_text = "Name of the character"
+	name_edit.accessibility_name = "Name of the character"
+	name_edit.custom_minimum_size = Vector2(210, 0)
+	name_edit.text = String(r.get("character_name", "")) if r.get("character_name") != null else ""
+	name_edit.editable = String(project.get("stage", "")) in ["development", "preproduction", "shooting"]
+	name_edit.text_submitted.connect(func(_t: String) -> void: keep_name())
+	row.add_child(name_edit)
+	var keep := Button.new()
+	keep.text = "Keep Name"
+	keep.disabled = true
+	keep.pressed.connect(keep_name)
+	var before := name_edit.text
+	name_edit.text_changed.connect(func(t: String) -> void: keep.disabled = t.strip_edges() == before)
+	row.add_child(keep)
+	var idea := Button.new()
+	idea.text = "Suggest"
+	idea.tooltip_text = "Another idea for a name."
+	idea.disabled = not name_edit.editable
+	idea.pressed.connect(func() -> void:
+		var ideas: PackedStringArray = page.client.native.get_character_ideas(Time.get_ticks_msec() + role_id, 1)
+		if not ideas.is_empty():
+			name_edit.text = ideas[0]
+			keep.disabled = false)
+	row.add_child(idea)
+	if project.get("franchise_id") != null and String(project.get("stage", "")) == "development":
+		var known := OptionButton.new()
+		known.custom_minimum_size = Vector2(170, 0)
+		known.clip_text = true
+		known.fit_to_longest_item = false
+		known.accessibility_name = "Characters of the franchise"
+		known.add_item("From the franchise…")
+		for ch in page._characters_for(project):
+			known.add_item(String(ch.get("name", "")))
+		known.item_selected.connect(func(i: int) -> void:
+			if i > 0:
+				name_edit.text = known.get_item_text(i)
+				keep_name())
+		row.add_child(known)
+
+
+func keep_name() -> void:
+	var given := name_edit.text.strip_edges()
+	page._submit("name_character", {"role_id": role_id, "title": given}, "Character %s" % given if given != "" else "Character")
+
+
+func _render_signed(r: Dictionary) -> void:
+	var card := CareerTheme.panel()
+	_top.add_child(card)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	card.add_child(row)
+	row.add_child(PersonFace.make(String(r.get("person_name", "")), int(r.get("person_id", 0))))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(v)
+	v.add_child(CareerTheme.heading("%s has signed" % r.get("person_name", ""), 17))
+	var share := int(r.get("share_bp", 0)) if r.get("share_bp") != null else 0
+	v.add_child(CareerTheme.muted("A fee of %s%s." % [page.money(int(r.get("fee_minor", 0))), OfferTerms.share_short(share, String(r.get("share_from", "")) if share > 0 else "")], 13))
+	_render_next()
+
+
+func _render_waiting(r: Dictionary) -> void:
+	var who := String(r.get("offer_person_name", ""))
+	if r.get("counter_round") != null:
+		page._render_counter(r, String(project.get("title", "")), _top)
+	else:
+		_top.add_child(CareerTheme.muted("%s has your offer of %s and is thinking about it. Answers come within days: go on with the other parts, or move time with the buttons at the bottom." % [who, page.money(int(r.get("offer_fee_minor", 0)))], 13))
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
+	_top.add_child(row)
+	var back := Button.new()
+	back.text = "Withdraw Offer"
+	var offer := int(r.get("offer_id", 0))
+	back.pressed.connect(func() -> void: page._submit("withdraw_offer", {"offer_id": offer}, "Withdraw offer"))
+	row.add_child(back)
+	_render_next()
+
+
+func _render_next() -> void:
+	var next := _next_open()
+	if next == 0:
+		_top.add_child(CareerTheme.muted("Everybody this film can have now has been asked.", 13))
+		return
+	var b := Button.new()
+	b.name = "NextPart"
+	b.text = "Next: %s" % _names.get(next, "")
+	b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	CareerTheme.style_button(b, "primary")
+	b.pressed.connect(func() -> void: choose_role(next))
+	_top.add_child(b)
+
+
+# ------------------------------------------------------------------- people
+
+func _load_people() -> void:
+	for c in _cards.get_children():
+		_cards.remove_child(c)
+		c.queue_free()
+	fee_pct = null
+	offer_btn = null
+	audition_btn = null
+	offer_note = null
+	var r := _role()
+	desk = {}
+	_tools.visible = not r.is_empty() and _is_open(r)
+	if not _tools.visible:
+		if not r.is_empty() and r.get("contract_id") == null and r.get("offer_id") == null:
+			_cards.add_child(CareerTheme.muted("It is too late to fill this part. Your studio's own people do the work." if page.CREW_WORK.has(String(r.get("role_kind", ""))) else "The film is made without this part.", 13))
+		return
+	desk = page.client.native.get_casting(role_id, {"order": _order, "name": search.text.strip_edges(), "market_id": int(country.get_selected_metadata()) if country.selected >= 0 else 0,
+		"most_fee_minor": int(fees.get_selected_metadata()) if fees.selected >= 0 else 0, "also_busy": busy_check.button_pressed, "count": _count})
+	if not bool(desk.get("ok", false)):
+		_cards.add_child(CareerTheme.muted(String(desk.get("error", "Nobody can be asked now.")), 13))
+		return
+	_fee_choices()
+	_cards.add_child(CareerTheme.muted("Needed from %s to %s. %s is free to spend." % [_date(int(desk.get("from", 0))), _date(int(desk.get("until", 0))), page.hq.home_money_short(int(desk.get("available_minor", 0)))], 12))
+	var people: Array = desk.get("people", [])
+	if people.is_empty():
+		_cards.add_child(CareerTheme.muted("Nobody fits this search. Try another country, a higher fee, or also show who is busy.", 13))
+	for x in people:
+		_card(x)
+	if bool(desk.get("more", false)) and _count < 96:
+		var more := Button.new()
+		more.text = "Show More People"
+		more.pressed.connect(func() -> void:
+			var at := _scroll.scroll_vertical
+			_count += 24
+			_load_people()
+			_scroll.set_deferred("scroll_vertical", at))
+		_cards.add_child(more)
+
+
+func _date(minute: int) -> String:
+	return String(page.client.native.describe_minute(minute).get("date", "")).substr(0, 10)
+
+
+func _fee_choices() -> void:
+	var making := int(desk.get("making_minor", 0))
+	var chosen_step := fees.selected
+	if fees.item_count == 1 + FEE_STEPS.size() and int(fees.get_item_metadata(1)) == making * int(FEE_STEPS[0]) / 100:
+		return
+	while fees.item_count > 1:
+		fees.remove_item(1)
+	for pct in FEE_STEPS:
+		fees.add_item("Up to %s" % page.hq.home_money_short(making * int(pct) / 100))
+		fees.set_item_metadata(fees.item_count - 1, making * int(pct) / 100)
+	fees.select(maxi(0, chosen_step))
+
+
+## One person who could take the part.
+func _card(x: Dictionary) -> void:
+	var id := int(x.get("person_id", 0))
+	var problem := String(x.get("problem", ""))
+	var open := id == chosen and problem == ""
+	var card := CareerTheme.panel(CareerTheme.BG_PANEL if open else CareerTheme.SURFACE)
+	card.name = "Person%d" % id
+	_cards.add_child(card)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	card.add_child(box)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	box.add_child(row)
+	row.add_child(PersonFace.make(String(x.get("name", "")), id))
+	var about := VBoxContainer.new()
+	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	about.add_theme_constant_override("separation", 1)
+	row.add_child(about)
+	var who := CareerTheme.heading(String(x.get("name", "")), 17, CareerTheme.TEXT_PRIMARY if problem == "" else CareerTheme.TEXT_MUTED)
+	CareerTheme.one_line(who)
+	about.add_child(who)
+	about.add_child(CareerTheme.muted(facts(x), 12))
+	var notes := tags(x)
+	if not notes.is_empty():
+		var t := CareerTheme.muted(". ".join(notes) + ".", 12)
+		t.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
+		about.add_child(t)
+	if _heard.has("%d:%d" % [role_id, id]):
+		var heard := CareerTheme.muted(String(_heard["%d:%d" % [role_id, id]]), 12)
+		heard.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+		about.add_child(heard)
+	if problem != "":
+		var why := CareerTheme.muted(problem + ".", 12)
+		why.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+		about.add_child(why)
+	var asks := VBoxContainer.new()
+	asks.add_theme_constant_override("separation", 0)
+	asks.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(asks)
+	var fee := CareerTheme.heading(page.hq.home_money_short(int(x.get("asks_minor", 0))), 17)
+	fee.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	fee.autowrap_mode = TextServer.AUTOWRAP_OFF
+	asks.add_child(fee)
+	var word := CareerTheme.muted("asks", 12)
+	word.autowrap_mode = TextServer.AUTOWRAP_OFF
+	word.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	asks.add_child(word)
+	if problem != "":
+		return
+	var pick := Button.new()
+	pick.text = "Close" if open else "Choose"
+	pick.accessibility_name = "%s %s" % [pick.text, x.get("name", "")]
+	pick.custom_minimum_size = Vector2(84, 40)
+	pick.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	pick.pressed.connect(func() -> void: choose_person(0 if open else id))
+	row.add_child(pick)
+	card.mouse_filter = Control.MOUSE_FILTER_PASS
+	card.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and not e.pressed and e.button_index == MOUSE_BUTTON_LEFT and not open and Rect2(Vector2.ZERO, card.size).has_point(e.position):
+			choose_person.call_deferred(id))
+	if open:
+		_render_offer(box, x)
+
+
+## "Known by 81 of 100. Age 41, India. 19 films, audiences 71 of 100; 5 of this kind, 74."
+static func facts(x: Dictionary) -> String:
+	var text := "Fame %d, age %d, %s." % [int(x.get("fame", 0)) / 100, int(x.get("age", 0)), x.get("market_name", "")]
+	var films := int(x.get("films", 0))
+	if films == 0:
+		return text + " No film yet."
+	text += " %d film%s" % [films, "" if films == 1 else "s"]
+	if int(x.get("score", -1)) >= 0:
+		text += ", audiences %d of 100" % int(x.get("score", 0))
+	var kind := int(x.get("kind_films", 0))
+	if kind == 0:
+		return text + "; none of this kind."
+	text += "; %d of this kind" % kind
+	if int(x.get("kind_score", -1)) >= 0:
+		text += ", %d" % int(x.get("kind_score", 0))
+	return text + "."
+
+
+static func tags(x: Dictionary) -> PackedStringArray:
+	var t: PackedStringArray = []
+	if bool(x.get("returning", false)):
+		t.append("Played this character before")
+	var together := int(x.get("with_you", 0))
+	if together > 0:
+		t.append("Made %s with you" % ("a film" if together == 1 else "%d films" % together))
+	if bool(x.get("share_likely", false)):
+		t.append("May ask for a share of the film")
+	return t
+
+
+func choose_person(id: int) -> void:
+	chosen = id
+	var at := _scroll.scroll_vertical
+	_load_people()
+	_scroll.set_deferred("scroll_vertical", at)
+	if id > 0 and _cards.has_node("Person%d" % id):
+		_show_card.call_deferred(id)
+
+
+func _show_card(id: int) -> void:
+	await get_tree().process_frame
+	if is_inside_tree() and _cards.has_node("Person%d" % id):
+		_scroll.ensure_control_visible(_cards.get_node("Person%d" % id))
+
+
+func person(id: int) -> Dictionary:
+	for x in desk.get("people", []):
+		if int(x.get("person_id", 0)) == id:
+			return x
+	return {}
+
+
+func chance_bp(pct: int) -> int:
+	var all: PackedInt64Array = desk.get("chances_bp", PackedInt64Array())
+	if all.is_empty():
+		return 0
+	return all[clampi((pct - int(desk.get("chances_from_pct", 50))) / maxi(1, int(desk.get("chances_step_pct", 5))), 0, all.size() - 1)]
+
+
+func _render_offer(box: VBoxContainer, x: Dictionary) -> void:
+	var id := int(x.get("person_id", 0))
+	var asks := int(x.get("asks_minor", 0))
+	box.add_child(HSeparator.new())
+	var quick := HFlowContainer.new()
+	quick.name = "Offers"
+	quick.add_theme_constant_override("h_separation", 6)
+	quick.add_theme_constant_override("v_separation", 6)
+	box.add_child(quick)
+	var group := ButtonGroup.new()
+	for pct in PRESETS:
+		var b := Button.new()
+		b.toggle_mode = true
+		b.button_group = group
+		b.button_pressed = pct == 100
+		b.text = "%s\n%s" % [page.hq.home_money_short(asks * pct / 100), Words.chance_word(chance_bp(pct))]
+		b.tooltip_text = "%d%% of what they ask: %s" % [pct, page.money(asks * pct / 100)]
+		b.custom_minimum_size = Vector2(118, 54)
+		b.set_meta("pct", pct)
+		b.pressed.connect(func() -> void: fee_pct.value = pct)
+		quick.add_child(b)
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 6)
+	box.add_child(row)
+	fee_pct = SpinBox.new()
+	fee_pct.min_value = 50
+	fee_pct.max_value = 300
+	fee_pct.custom_arrow_step = 5
+	fee_pct.value = 100
+	fee_pct.suffix = "% of asking"
+	fee_pct.custom_minimum_size = Vector2(170, 0)
+	row.add_child(fee_pct)
+	offer_btn = Button.new()
+	offer_btn.text = "Make Offer"
+	CareerTheme.style_button(offer_btn, "primary")
+	offer_btn.pressed.connect(make_offer)
+	row.add_child(offer_btn)
+	if String(_role().get("role_kind", "")) in ["lead_actor", "supporting_actor"]:
+		audition_btn = Button.new()
+		audition_btn.text = "Hold Audition"
+		audition_btn.tooltip_text = "Costs a little, and tells you what your studio thinks of them in this part."
+		audition_btn.pressed.connect(audition)
+		row.add_child(audition_btn)
+	offer_note = CareerTheme.muted("", 13)
+	box.add_child(offer_note)
+	fee_pct.value_changed.connect(func(v: float) -> void:
+		for b in quick.get_children():
+			(b as Button).set_pressed_no_signal(int(b.get_meta("pct")) == int(v))
+		_describe_offer())
+	_describe_offer()
+
+
+func fee() -> int:
+	return int(int(person(chosen).get("asks_minor", 0)) * int(fee_pct.value) / 100) if fee_pct != null else 0
+
+
+func _describe_offer() -> void:
+	var x := person(chosen)
+	var text := "You offer %s: %s." % [page.money(fee()), Words.chance_word(chance_bp(int(fee_pct.value)))]
+	if fee() > int(desk.get("available_minor", 0)):
+		text += " That is more than your studio has free."
+		offer_btn.disabled = true
+	else:
+		offer_btn.disabled = false
+	if bool(x.get("share_likely", false)):
+		text += " %s is famous enough to answer with other terms: a lower fee and a share of what the film earns." % x.get("name", "")
+	offer_note.text = text
+
+
+func make_offer() -> void:
+	var x := person(chosen)
+	if x.is_empty() or fee_pct == null:
+		return
+	var asked := role_id
+	page._submit("make_offer", {"role_id": role_id, "person_id": chosen, "amount_minor": fee()}, "Offer to %s" % x.get("name", ""), func(_r: Dictionary) -> void:
+		chosen = 0
+		if role_id == asked: # on to the next open part, unless the player went somewhere else meanwhile
+			roles = page.client.query({"kind": "project_roles", "entity_id": project_id, "limit": 30}).get("rows", [])
+			var next := _next_open()
+			if next > 0:
+				role_id = next
+				_count = 24
+				_scroll.scroll_vertical = 0)
+
+
+func audition() -> void:
+	var x := person(chosen)
+	if x.is_empty():
+		return
+	var key := "%d:%d" % [role_id, chosen]
+	page._submit("audition", {"role_id": role_id, "person_id": chosen}, "Audition with %s" % x.get("name", ""), func(r: Dictionary) -> void:
+		var detail = JSON.parse_string(String(r.get("detail_json", "{}")))
+		if detail is Dictionary and detail.has("estimate_low"):
+			_heard[key] = "Audition: your studio sees %d to %d of 100 in this part." % [int(detail.get("estimate_low", 0)) / 100, int(detail.get("estimate_high", 0)) / 100])
