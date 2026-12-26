@@ -61,15 +61,15 @@ The results at the end of this step. The numbers after T7.4 are in `T7_4_OWNED_C
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| FN (finance), new | **10/10** | not run yet |
-| All other career suites | **261/261** | not run yet |
-| T1 foundation suites | **187/187** | not run yet |
-| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | **118/118** each | not run yet |
+| FN (finance), new | **10/10** | run later, with T7.5 |
+| All other career suites | **261/261** | run later, with T7.5 |
+| T1 foundation suites | **187/187** | run later, with T7.5 |
+| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | **118/118** each | run later, with T7.5 |
 
 - **Goldens** were unchanged, because nothing is written: created `e6a886a1e7aa74c1`, one year `38f53a328b102488`.
 - **Every studio was checked, not only the player's.** In two worlds of 26 studios the reports were compared with the books account by account, twice in two years: 15,556 bookings, no difference.
 - **Pages** were looked at on pictures at 100% and 130%, with a new studio, a film in production, a finished film, and several films in the past.
-- **Not run:** the Pixel 7.
+- **Pixel 7:** not run at this step. All suites and page checks passed there on 2026-12-26 with the code of T7.5, and the worlds are the same as on Windows. See `T7_5_SAFE_SAVES.md`.
 
 ### New tests
 
@@ -97,4 +97,3 @@ The results at the end of this step. The numbers after T7.4 are in `T7_4_OWNED_C
 ## 5. Open items
 
 - Approval of the forecast's numbers (ADR 0028).
-- The run on the Pixel 7.

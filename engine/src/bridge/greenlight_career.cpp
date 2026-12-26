@@ -246,6 +246,10 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("shutdown"), &GreenlightCareer::shutdown);
 
     ClassDB::bind_method(D_METHOD("list_careers"), &GreenlightCareer::list_careers);
+    ClassDB::bind_method(D_METHOD("list_copies", "uuid"), &GreenlightCareer::list_copies);
+    ClassDB::bind_method(D_METHOD("submit_return_to_copy", "uuid", "file"), &GreenlightCareer::submit_return_to_copy);
+    ClassDB::bind_method(D_METHOD("submit_delete_copy", "uuid", "file"), &GreenlightCareer::submit_delete_copy);
+    ClassDB::bind_method(D_METHOD("submit_delete_career", "uuid"), &GreenlightCareer::submit_delete_career);
     ClassDB::bind_method(D_METHOD("get_home_market_choices", "start_year"), &GreenlightCareer::get_home_market_choices);
     ClassDB::bind_method(D_METHOD("get_setup_limits"), &GreenlightCareer::get_setup_limits);
     ClassDB::bind_method(D_METHOD("validate_setup", "setup"), &GreenlightCareer::validate_setup);
@@ -265,6 +269,8 @@ void GreenlightCareer::_bind_methods()
         D_METHOD("submit_studio_command", "command_id", "action", "args", "expected_revision"),
         &GreenlightCareer::submit_studio_command, DEFVAL(int64_t(-1)));
     ClassDB::bind_method(D_METHOD("get_talent_quote", "person_id", "role_kind"), &GreenlightCareer::get_talent_quote);
+    ClassDB::bind_method(D_METHOD("get_team_fame", "project_id"), &GreenlightCareer::get_team_fame);
+    ClassDB::bind_method(D_METHOD("get_share_quote", "role_id", "person_id"), &GreenlightCareer::get_share_quote);
     ClassDB::bind_method(D_METHOD("get_studio_catalogue"), &GreenlightCareer::get_studio_catalogue);
     ClassDB::bind_method(D_METHOD("get_distribution_quote", "project_id", "market_id", "distributor_id"),
                          &GreenlightCareer::get_distribution_quote);
@@ -317,7 +323,7 @@ bool GreenlightCareer::set_careers_dir(const String &dir_path)
     std::filesystem::create_directories(root, ec);
     if (!std::filesystem::is_directory(root, ec)) return false;
     shutdown();
-    runtime_ = std::make_unique<ac::CareerRuntime>(root);
+    runtime_ = std::make_unique<ac::CareerRuntime>(root, ac::CopyRules());
     careers_dir_ = resolved;
     return true;
 }
@@ -353,6 +359,28 @@ Array GreenlightCareer::list_careers() const
         d["size_bytes"] = l.size_bytes;
         d["readable"] = l.readable;
         d["error"] = to_godot(l.error);
+        d["copies"] = l.copies;
+        d["copies_bytes"] = l.copies_bytes;
+        out.push_back(d);
+    }
+    return out;
+}
+
+Array GreenlightCareer::list_copies(const String &uuid) const
+{
+    Array out;
+    if (!runtime_) return out;
+    for (const ac::SaveCopy &c : ac::CareerService::list_copies(runtime_->careers_root(), to_std(uuid)))
+    {
+        Dictionary d;
+        d["file"] = to_godot(c.file);
+        d["kind"] = String(ac::copy_kind_name(c.kind));
+        d["made_unix"] = c.made_unix;
+        d["size_bytes"] = c.size_bytes;
+        d["readable"] = c.readable;
+        d["studio_name"] = to_godot(c.studio_name);
+        d["current_minute"] = c.current_minute;
+        d["current_date"] = to_godot(c.current_date);
         out.push_back(d);
     }
     return out;
@@ -603,6 +631,11 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     // T7.4: the company for sell_business, grow_business and train_business; role and size for found_business, with title and market_id.
     a.business_id = int64_t(args.get("business_id", int64_t(0)));
     a.business_role = to_std(String(args.get("business_role", "")));
+    a.role_kind = to_std(String(args.get("role_kind", "")));
+    // T7.7: a share beside the fee (make_offer and answer_counter with answer "terms"); answer: accept, refuse or terms.
+    a.share_bp = int64_t(args.get("share_bp", int64_t(0)));
+    a.share_from = to_std(String(args.get("share_from", "")));
+    a.answer = to_std(String(args.get("answer", "")));
     a.business_size = int64_t(args.get("business_size", int64_t(0)));
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
@@ -627,6 +660,54 @@ Dictionary GreenlightCareer::get_talent_quote(int64_t person_id, const String &r
     const bool ok = runtime_->talent_quote_for_player(person_id, to_std(role_kind), fee, error);
     d["ok"] = ok;
     d["fee_minor"] = fee;
+    d["error"] = to_godot(error);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_share_quote(int64_t role_id, int64_t person_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::ShareQuote q;
+    std::string error;
+    d["ok"] = runtime_->share_quote_for_player(role_id, person_id, q, error);
+    d["error"] = to_godot(error);
+    d["possible"] = q.possible;
+    d["why_not"] = to_godot(q.why_not);
+    d["fame"] = q.fame;
+    d["asking_minor"] = q.asking_minor;
+    d["least_fee_minor"] = q.least_fee_minor;
+    d["most_bp"] = ac::kMostSharesBp;
+    d["step_bp"] = ac::kShareStepBp;
+    d["room_bp"] = q.room_bp;
+    d["usual_bp"] = q.usual_bp;
+    d["usual_fee_minor"] = q.usual_fee_minor;
+    d["first_day_bp"] = q.first_day_bp;
+    d["first_day_fee_minor"] = q.first_day_fee_minor;
+    d["worth_of_percent_minor"] = q.worth_of_percent_minor;
+    d["worth_of_first_day_percent_minor"] = q.worth_of_first_day_percent_minor;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_team_fame(int64_t project_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    int64_t main = 0, more = 0;
+    std::string error;
+    d["ok"] = runtime_->team_fame_for_player(project_id, main, more, error);
+    d["main"] = main;
+    d["more"] = more;
     d["error"] = to_godot(error);
     return d;
 }
@@ -1462,6 +1543,7 @@ Dictionary GreenlightCareer::get_finance_forecast()
         r["title"] = to_godot(x.title);
         r["release_at"] = x.release_at;
         r["expected_minor"] = x.expected_minor;
+        r["shares_minor"] = x.shares_minor;
         r["playing"] = x.playing;
         films.push_back(r);
     }
@@ -1750,6 +1832,17 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     franchise["cameo_fee_pct"] = ac::kCameoFeePct;
     franchise["dropped_cost"] = ac::kDroppedPlanCost;
     d["franchise"] = franchise;
+    // T7.6 how many people direct and act in a film (ADR 0031).
+    Dictionary parts;
+    for (const ac::PartRange &r : ac::kPartRanges)
+    {
+        Dictionary range;
+        range["least"] = r.least;
+        range["usual"] = r.usual;
+        range["most"] = r.most;
+        parts[String(r.role_kind)] = range;
+    }
+    d["parts"] = parts;
     // T6.10 visual effects (ADR 0024).
     Dictionary effects;
     effects["signing_pct"] = ac::kHousePaySigningPct;
@@ -1822,6 +1915,32 @@ void GreenlightCareer::request_cancel()
     if (runtime_) runtime_->request_cancel();
 }
 
+int64_t GreenlightCareer::submit_return_to_copy(const String &uuid, const String &file)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::ReturnToCopy;
+    job.uuid = to_std(uuid);
+    job.path = to_std(file);
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_delete_copy(const String &uuid, const String &file)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::DeleteCopy;
+    job.uuid = to_std(uuid);
+    job.path = to_std(file);
+    return submit(std::move(job));
+}
+
+int64_t GreenlightCareer::submit_delete_career(const String &uuid)
+{
+    ac::CareerJob job;
+    job.kind = ac::CareerJobKind::DeleteCareer;
+    job.uuid = to_std(uuid);
+    return submit(std::move(job));
+}
+
 Array GreenlightCareer::poll_completed_jobs(int32_t max_count)
 {
     Array out;
@@ -1835,6 +1954,7 @@ Array GreenlightCareer::poll_completed_jobs(int32_t max_count)
         d["status"] = to_godot(r.status);
         d["error_code"] = to_godot(r.error_code);
         d["error"] = to_godot(r.error);
+        d["technical"] = to_godot(r.technical);
         d["uuid"] = to_godot(r.uuid);
         d["elapsed_ms"] = r.elapsed_ms;
         if (r.kind == ac::CareerJobKind::Command)
@@ -1869,6 +1989,9 @@ Dictionary GreenlightCareer::get_snapshot() const
     d["progress_date"] = to_godot(cal::format_minute(s.progress_minute));
     d["progress_events"] = s.progress_events;
     if (s.open) d["summary"] = summary_dict(s.summary);
+    d["copy_state"] = String(ac::copy_state_name(s.copy.state));
+    d["copies_made"] = s.copy.made;
+    d["free_bytes"] = s.free_bytes;
     return d;
 }
 

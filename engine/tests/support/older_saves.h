@@ -21,6 +21,10 @@
  * remove_publicity takes the rest out. What it cost stays paid, and people
  * who know a film because of it still know it.
  * And before T7.4 no studio owned another company: remove_businesses.
+ * And before T7.6 no part of a film could be dropped: remove_cast_size. Who
+ * has signed for a third or fourth lead keeps the part.
+ * And before T7.7 nobody had a share of a film: remove_film_shares. What was
+ * paid for them stays paid, against the owners' equity.
  * And before T7.2 studios paid no offices and borrowed nothing: remove_economy
  * gives the owners what is left of it, so that every studio keeps its cash.
  */
@@ -108,10 +112,61 @@ namespace older_saves
         }
     }
 
+    /** Takes film shares out of a closed career, which is one of schema 23 then. Whoever has signed keeps the fee; whoever named other terms has lost interest. */
+    template <class Connection>
+    bool remove_film_shares(Connection& c, std::string* why)
+    {
+        std::vector<std::string> triggers;
+        std::vector<std::string> steps = {
+            "PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TRIGGER offer_counter_ends;",
+            "UPDATE talent_offer SET status='declined',response_reason='terms',responded_at=(SELECT current_minute FROM career) WHERE status='pending' AND id IN(SELECT offer_id FROM offer_counter WHERE answer IS NULL);",
+            "DROP TABLE offer_counter;", "DROP TABLE film_share;",
+            "ALTER TABLE talent_offer DROP COLUMN round;", "ALTER TABLE talent_offer DROP COLUMN share_from;", "ALTER TABLE talent_offer DROP COLUMN share_bp;",
+            "DELETE FROM scheduled_event WHERE kind='talent.counter_lapses';", "DELETE FROM inbox_item WHERE kind IN('offer_counter','film_share');",
+            "DELETE FROM rule_version WHERE id=36;", "DELETE FROM migration_history WHERE version=24;", "PRAGMA user_version=23;", "COMMIT;",
+        };
+        const auto run = [&](const std::vector<std::string>& all) {
+            for (const std::string& sql : all)
+            {
+                if (c.execute(sql.c_str())) continue;
+                *why = "remove film shares: " + std::string(c.last_error()) + " in " + sql;
+                return false;
+            }
+            return true;
+        };
+        if (!run(steps) || !c.execute("BEGIN IMMEDIATE;") || !take_triggers(c, triggers)) return false;
+        steps = {
+            "UPDATE account_total SET balance_minor=balance_minor+COALESCE((SELECT sum(t.balance_minor) FROM account q JOIN account a ON a.company_id=q.company_id AND a.currency_code=q.currency_code "
+            "AND a.code='5150' JOIN account_total t ON t.account_id=a.id WHERE q.id=account_total.account_id AND q.code='3000'),0);",
+            "DELETE FROM account_total WHERE account_id IN(SELECT id FROM account WHERE code='5150');",
+            "UPDATE journal_line SET account_id=(SELECT q.id FROM account q JOIN account a ON a.id=journal_line.account_id WHERE q.company_id=a.company_id AND q.currency_code=a.currency_code AND q.code='3000') "
+            "WHERE account_id IN(SELECT id FROM account WHERE code='5150');",
+            "DELETE FROM account WHERE code='5150';",
+        };
+        steps.insert(steps.end(), triggers.begin(), triggers.end());
+        steps.insert(steps.end(), {"COMMIT;", "PRAGMA foreign_keys=ON;"});
+        return run(steps);
+    }
+
+    /** Takes the choice of the cast size out of a closed career, which is one of schema 22 then. Dropped parts are open again. */
+    template <class Connection>
+    bool remove_cast_size(Connection& c, std::string* why)
+    {
+        if (!remove_film_shares(c, why)) return false;
+        for (const char* sql : {"BEGIN IMMEDIATE;", "ALTER TABLE project_role DROP COLUMN dropped_at;", "DELETE FROM rule_version WHERE id=35;", "DELETE FROM migration_history WHERE version=23;", "PRAGMA user_version=22;", "COMMIT;"})
+        {
+            if (c.execute(sql)) continue;
+            *why = "remove cast size: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        return true;
+    }
+
     /** Takes owned businesses out of a closed career, which is one of schema 21 then. What they cost and brought stays, against the owners' equity. */
     template <class Connection>
     bool remove_businesses(Connection& c, std::string* why)
     {
+        if (!remove_cast_size(c, why)) return false;
         const std::string own = "('1500','4310','4750','4760','5980','5990')";
         // Companies that are no studios have costs, bills and owners' profit only because somebody owned them.
         const auto gone = [&](const std::string& a) {

@@ -3,6 +3,7 @@
 #include "businesses.h"
 #include "crew.h"
 #include "film_facts.h"
+#include "film_shares.h"
 #include "studio_economy.h"
 #include "table_rows.h"
 
@@ -52,6 +53,7 @@ namespace greenlight::application::career
         {"people_camera", "people", "Directors of photography", "Cast and crew", FinanceKind::Expense},
         {"people_music", "people", "Music directors", "Cast and crew", FinanceKind::Expense},
         {"people_editing", "people", "Editors", "Cast and crew", FinanceKind::Expense},
+        {"film_shares", "shares", "Shares of directors and leads", "Shares of your films", FinanceKind::Expense},
         {"making_before", "making", "Pre-production", "Production", FinanceKind::Expense},
         {"making_shooting", "making", "Shooting", "Production", FinanceKind::Expense},
         {"making_after", "making", "Post-production", "Production", FinanceKind::Expense},
@@ -156,6 +158,7 @@ namespace greenlight::application::career
                 return starts(c.key, "incident:") ? "making_problems" : c.task == "preproduction" ? "making_before" : c.task == "postproduction" ? "making_after" : "making_shooting";
             }
             if (k == pc::kAccountEffects) return "effects";
+            if (k == pc::kAccountFilmShares) return "film_shares";
             if (k == pc::kAccountMarketing)
             {
                 if (starts(c.key, "showcase:")) return "ads_showcases";
@@ -634,6 +637,26 @@ namespace greenlight::application::career
     {
         out.clear();
         const std::string title = "COALESCE((SELECT title FROM movie WHERE project_id=p.id),p.working_title)";
+        {
+            // T7.7: shares that were earned while the studio had no money.
+            const std::string sql = "SELECT s.project_id," + title + ",h.name,s.earned_minor-s.paid_minor FROM film_share s JOIN talent_contract k ON k.id=s.contract_id AND k.status<>'terminated' "
+                                    "JOIN project p ON p.id=s.project_id JOIN person h ON h.id=s.person_id WHERE s.company_id=? AND s.earned_minor>s.paid_minor ORDER BY s.contract_id;";
+            Sql q(conn, sql.c_str());
+            q.i(company_id);
+            while (q.next())
+            {
+                FinanceDue d;
+                d.kind = "share";
+                d.project_id = q.col_i(0);
+                d.film = q.col_t(1);
+                d.party = q.col_t(2);
+                d.detail = "Share of the film, as soon as there is money";
+                d.amount_minor = q.col_i(3);
+                d.due_at = d.last_at = now;
+                out.push_back(std::move(d));
+            }
+            if (!q.ok()) return q.fail_into(e);
+        }
         // The planned days of a film that has no production tasks yet: from its plan.
         const std::string shoots = "COALESCE((SELECT t.planned_start FROM production_task t WHERE t.project_id=p.id AND t.kind='shooting'),l.planned_preproduction_at+l.preproduction_days*1440)";
         const std::string wraps =
@@ -959,12 +982,43 @@ namespace greenlight::application::career
             if (!q.ok()) return q.fail_into(e);
             out.return_pct = sum / (kUsualReturnFilms + out.return_films);
         }
+        // T7.7: what directors and leads get of it, after the costs or from the first day.
+        struct Shares
+        {
+            std::int64_t after_costs_bp = 0, first_day_bp = 0;
+            FilmMoney film;
+            std::int64_t due() const { return share_of(std::max<std::int64_t>(0, film.income_minor - film.costs_minor), after_costs_bp, 10'000) + share_of(film.income_minor, first_day_bp, 10'000); }
+        };
+        std::map<std::int64_t, Shares> shares;
+        {
+            Sql q(conn, "SELECT DISTINCT r.project_id,(SELECT COALESCE(sum(CASE WHEN s.share_from='costs' THEN s.share_bp ELSE 0 END),0) FROM film_share s JOIN talent_contract k ON k.id=s.contract_id WHERE s.project_id=r.project_id AND k.status<>'terminated'),"
+                        "(SELECT COALESCE(sum(CASE WHEN s.share_from='first_day' THEN s.share_bp ELSE 0 END),0) FROM film_share s JOIN talent_contract k ON k.id=s.contract_id WHERE s.project_id=r.project_id AND k.status<>'terminated') "
+                        "FROM release_run r WHERE r.producer_id=? AND r.kind='original' AND r.status IN('planned','booking','playing') AND EXISTS(SELECT 1 FROM film_share s WHERE s.project_id=r.project_id);");
+            q.i(company_);
+            while (q.next())
+            {
+                Shares s;
+                s.after_costs_bp = q.col_i(1);
+                s.first_day_bp = q.col_i(2);
+                shares[q.col_i(0)] = s;
+            }
+            if (!q.ok()) return q.fail_into(e);
+            for (auto& [project, s] : shares)
+            {
+                if (!film_money(conn, project, s.film, e)) return false;
+            }
+        }
         const auto spread = [&](ForecastFilm& f, std::int64_t begins, std::size_t from_week, std::int64_t whole) {
+            Shares& s = shares[f.project_id];
             // `whole` is what all sixteen weeks bring; only the weeks still to come are counted.
             for (std::size_t w = from_week; w < kReceiptWeekBp.size(); ++w)
             {
-                const std::int64_t at = begins + static_cast<std::int64_t>(w + 1U) * kWeek, amount = share_of(whole, kReceiptWeekBp[w], 10'000);
+                const std::int64_t at = begins + static_cast<std::int64_t>(w + 1U) * kWeek, ticket_money = share_of(whole, kReceiptWeekBp[w], 10'000);
                 if (at < now) continue;
+                const std::int64_t before = s.due();
+                s.film.income_minor += ticket_money;
+                const std::int64_t given = s.due() - before, amount = ticket_money - given;
+                f.shares_minor += given;
                 f.expected_minor += amount;
                 if (ForecastMonth* m = month_of(at)) m->cinemas_minor += amount;
             }

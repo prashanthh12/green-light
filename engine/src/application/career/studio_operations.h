@@ -158,7 +158,11 @@ namespace greenlight::application::career
         FoundBusiness = 55,
         SellBusiness = 56,
         GrowBusiness = 57,
-        TrainBusiness = 58
+        TrainBusiness = 58,
+        AddPart = 59, // T7.6 how many people direct and act in a film (cast_size.h)
+        DropPart = 60,
+        // T7.7 what somebody asks for instead of an offer
+        AnswerCounter = 61
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -232,6 +236,12 @@ namespace greenlight::application::career
         std::int64_t business_id = 0;
         std::string business_role; // effects, exhibitor, music
         std::int64_t business_size = 0; // teams, screens, artists
+        // T7.6: director, lead_actor or supporting_actor (project_id above; the part to drop in role_id)
+        std::string role_kind;
+        // T7.7 a share beside the fee in amount_minor; the answer to somebody's own terms (offer_id): accept, refuse or terms
+        std::int64_t share_bp = 0;
+        std::string share_from; // costs or first_day
+        std::string answer;
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */
@@ -248,7 +258,8 @@ namespace greenlight::application::career
                                const std::string& budget_tier, const std::string& logline);
     OpResult op_accept_pitch(StudioContext& ctx, std::int64_t actor, std::int64_t pitch_id);
     OpResult op_decline_pitch(StudioContext& ctx, std::int64_t actor, std::int64_t pitch_id);
-    OpResult op_make_offer(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id, std::int64_t fee_minor);
+    struct ShareTerms; // film_shares.h
+    OpResult op_make_offer(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id, const ShareTerms& terms);
     OpResult op_withdraw_offer(StudioContext& ctx, std::int64_t actor, std::int64_t offer_id);
     OpResult op_audition(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id);
     OpResult op_request_revision(StudioContext& ctx, std::int64_t actor, std::int64_t project_id);
@@ -402,6 +413,10 @@ namespace greenlight::application::career
                                     std::string* error_message);
         /** How good a film is as it stands (0..10000, hidden): judged like the finished film, without the luck of the last cut; the finished film itself once there is one. */
         bool film_so_far(persistence::sqlite::SqliteConnection& conn, const ProjectInfo& project, std::int64_t& out, std::string* error_message);
+        /** Why the person asked cannot sign now: "" when they can, else project_unavailable, schedule_conflict or insufficient_funds. */
+        bool offer_obstacle(StudioContext& ctx, std::int64_t offer_id, std::int64_t fee_minor, std::string& out_reason, std::string* error_message);
+        /** Ends a waiting offer: a contract on these terms when `reason` is empty, else a no. The player gets a letter. */
+        bool close_offer(StudioContext& ctx, std::int64_t offer_id, const ShareTerms& terms, const std::string& reason, std::string* error_message);
         bool person_on_project(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t project_id,
                                bool& out, std::string* error_message);
 

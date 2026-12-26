@@ -260,7 +260,7 @@ namespace
 
     bool lc001_rule(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
+        CHECK(pc::latest_career_schema_version() == 24, "migration 024 is the latest");
         ac::CareerService svc(fresh_dir("lc001"));
         REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
         SqliteConnection& c = svc.writer();
@@ -501,9 +501,9 @@ namespace
         REQUIRE(create(daily, s, why));
         REQUIRE(create(jump, s, why));
         CHECK(keep_years(daily.writer(), 1) && keep_years(jump.writer(), 1), "keep one year");
-        const std::int64_t end = cal::minute_from_date(cal::CivilDate{2028, 5U, 10U});
+        const std::int64_t end = cal::minute_from_date(cal::CivilDate{2029, 5U, 10U});
         REQUIRE(advance_to(jump, end, why));
-        REQUIRE(advance_to(daily, year_start(2028) - 5 * kDay, why));
+        REQUIRE(advance_to(daily, year_start(2029) - 5 * kDay, why));
         while (state_of(daily).current_minute < end)
         {
             REQUIRE(advance_days(daily, 1, why));
@@ -515,7 +515,8 @@ namespace
                 CHECK(daily.open_career(uuid, &e), "reopen: " + e);
             }
         }
-        CHECK(scalar(jump.writer(), "SELECT count(*) FROM archived_run;") > 0 && scalar(jump.writer(), "SELECT count(*) FROM closed_books;") > 0, "something was condensed");
+        CHECK(scalar(jump.writer(), "SELECT count(*) FROM archived_run;") > 0 && scalar(jump.writer(), "SELECT count(*) FROM closed_books;") > 0,
+              "something was condensed: " + n(scalar(jump.writer(), "SELECT count(*) FROM archived_run;")) + " runs, " + n(scalar(jump.writer(), "SELECT count(*) FROM closed_books;")) + " books");
         const std::uint64_t a = fingerprint_of(daily), b = fingerprint_of(jump);
         CHECK(a != 0ULL && a == b, "day by day, reopened every month and in one jump: the same save");
         return sound(jump.writer(), why);
@@ -558,7 +559,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 22 && scalar(c, "SELECT keep_years*1000+detail_from FROM archive_rule;") == 1000 * ac::kKeepYears, "upgraded, nothing condensed yet");
+        CHECK(scalar(c, "PRAGMA user_version;") == 24 && scalar(c, "SELECT keep_years*1000+detail_from FROM archive_rule;") == 1000 * ac::kKeepYears, "upgraded, nothing condensed yet");
         const std::int64_t entries = scalar(c, "SELECT count(*) FROM journal_entry;"), days = scalar(c, "SELECT count(*) FROM show_day;");
         CHECK(entries > 500 && days > 1000, "a long past");
         // The careful catch-up: three years at a time.

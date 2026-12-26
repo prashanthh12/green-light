@@ -1,5 +1,6 @@
 #include "franchises.h"
 
+#include "cast_size.h"
 #include "film_facts.h"
 #include "world_data_pack.h"
 
@@ -321,6 +322,7 @@ namespace greenlight::application::career
         bool set_part(SqliteConnection& conn, std::int64_t project_id, const std::string& kind, std::int64_t billing, std::int64_t character_id, std::string* e)
         {
             if (character_id == 0) return true;
+            if (!studio_detail::open_part(conn, project_id, kind, billing, e)) return false; // a larger cast than a new film starts with
             Sql ins(conn,
                 "INSERT OR IGNORE INTO project_character(project_role_id,project_id,character_id) SELECT id,project_id,? FROM project_role WHERE project_id=? AND role_kind=? AND billing_order=?;");
             ins.i(character_id).i(project_id).t(kind).i(billing);
@@ -577,7 +579,9 @@ namespace greenlight::application::career
             const std::string mark = "{\"revision\":" + num(revision) + "}";
             if (talk.side(other) != ctx.state().player_company_id)
             {
-                const std::int64_t due = today + uniform_i64(ctx.rng(), kCrossoverReplyLo, kCrossoverReplyHi) * kDay + uniform_i64(ctx.rng(), 9, 17) * 60;
+                // drawn one after the other: inside one sum each compiler may choose its own order
+                const std::int64_t days = uniform_i64(ctx.rng(), kCrossoverReplyLo, kCrossoverReplyHi), hour = uniform_i64(ctx.rng(), 9, 17);
+                const std::int64_t due = today + days * kDay + hour * 60;
                 if (!ctx.schedule(due, kPriorityCrossoverTurn, kEventCrossoverTurn, talk.id, mark, e)) return false;
             }
             return ctx.schedule(expires, kPriorityCrossoverLapse, kEventCrossoverLapse, talk.id, mark, e);
@@ -1066,7 +1070,7 @@ namespace greenlight::application::career
         std::string e, kind;
         std::int64_t project = 0;
         {
-            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=?;");
+            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=? AND dropped_at IS NULL;");
             q.i(role_id);
             if (q.next())
             {

@@ -1,4 +1,5 @@
 #include "sqlite_connection.h"
+#include "sqlite_trouble.h"
 
 #include <utility>
 
@@ -11,8 +12,16 @@ namespace greenlight::persistence::sqlite
          * real memory. More than that goes to a temporary file, and then every later statement of the transaction
          * writes there: the busiest minute of a ten-year-old world needs 24 to 32 MB. Nothing of it is needed after a
          * crash, so this changes speed and nothing else (T6.9).
+         *
+         * Everywhere but on Windows it has to be less than 128 KB. The library moves the block to the file in one
+         * write and cuts the size of a write to 17 bits, so nothing at all was written of 64 MB, and that was taken
+         * for a full disk (T7.5). A temporary file costs little there.
          */
+#ifdef _WIN32
         constexpr int kUndoBytesInMemory = 64 * 1024 * 1024;
+#else
+        constexpr int kUndoBytesInMemory = 128 * 1024 - 1;
+#endif
 
         /** Small blocks every connection keeps ready for running statements, so that they need not ask the system for memory. */
         constexpr int kReadyBlockBytes = 1'200;
@@ -31,6 +40,22 @@ namespace greenlight::persistence::sqlite
             }();
             (void)done;
         }
+    }
+
+    void keep_temporary_files_in(const std::string& folder) noexcept
+    {
+#ifdef _WIN32
+        (void)folder; // every account has a folder for them
+#else
+        // An app on an older phone has none, and without one a large step fails. The files have no name there, so
+        // nothing of them can be left behind.
+        static const bool done = [&folder]() noexcept {
+            configure_library();
+            sqlite3_temp_directory = sqlite3_mprintf("%s", folder.c_str());
+            return true;
+        }();
+        (void)done;
+#endif
     }
 
     SqliteConnection::~SqliteConnection() noexcept
@@ -82,6 +107,7 @@ namespace greenlight::persistence::sqlite
         if (rc != SQLITE_OK)
         {
             last_error_ = (raw != nullptr) ? sqlite3_errmsg(raw) : sqlite3_errstr(rc);
+            note_trouble(rc);
             close();
             return false;
         }
@@ -195,6 +221,7 @@ namespace greenlight::persistence::sqlite
         const int rc = sqlite3_exec(db_, sql, nullptr, nullptr, &err_msg);
         if (rc != SQLITE_OK)
         {
+            note_trouble(rc);
             if (err_msg != nullptr)
             {
                 last_error_ = err_msg;
@@ -229,6 +256,7 @@ namespace greenlight::persistence::sqlite
         if (rc != SQLITE_OK)
         {
             last_error_ = sqlite3_errmsg(db_);
+            note_trouble(rc);
             if (raw_stmt != nullptr)
             {
                 sqlite3_finalize(raw_stmt);

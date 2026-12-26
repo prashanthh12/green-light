@@ -121,6 +121,8 @@ namespace greenlight::persistence::career
      * and ledger/identity invariants. Never executes SQL from the file.
      */
     CareerFileCheck validate_career_file(const std::string& path);
+    /** The same for a career that is open already: pages, references, tables, books and events. */
+    CareerFileCheck validate_career_content(sqlite::SqliteConnection& conn);
 }
 
 #endif

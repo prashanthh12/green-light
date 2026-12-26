@@ -3,6 +3,7 @@
 #include "ancillary_rights.h"
 #include "awards.h"
 #include "businesses.h"
+#include "cast_size.h"
 #include "crew.h"
 #include "film_facts.h"
 #include "media.h"
@@ -401,24 +402,12 @@ namespace greenlight::application::career
             return true;
         }
 
-        /** The mean fame of the director and the leading actors in a country. */
+        /** How much the names of a film pull in a country (cast_size.h). */
         bool stars_of(SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, std::int64_t& out, std::string* e)
         {
-            std::vector<std::int64_t> people;
-            {
-                Sql q(conn, "SELECT k.person_id FROM talent_contract k JOIN project_role r ON r.id=k.project_role_id WHERE r.project_id=? AND k.status<>'terminated' AND r.role_kind IN('director','lead_actor') ORDER BY k.id;");
-                q.i(project_id);
-                while (q.next()) people.push_back(q.col_i(0));
-                if (!q.ok()) return q.fail_into(e);
-            }
-            std::int64_t sum = 0;
-            for (std::int64_t person : people)
-            {
-                std::int64_t fame = 0;
-                if (!person_popularity(conn, person, market_id, fame)) return fail(e, conn.last_error());
-                sum += fame;
-            }
-            out = people.empty() ? 0 : sum / static_cast<std::int64_t>(people.size());
+            TeamFame names;
+            if (!project_fame(conn, project_id, market_id, names, e)) return false;
+            out = names.total();
             return true;
         }
 

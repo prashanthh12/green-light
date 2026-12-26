@@ -2,12 +2,12 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-070, GD-T7-001 .. GD-T7-019): drives the real
+# GD-T6-070, GD-T7-001 .. GD-T7-032): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
-# --career-part=countries, crew, publicity, economy or businesses runs only that part, which starts a career of its own.
+# --career-part=countries, casting, shares, crew, publicity, economy, businesses or saves runs only that part, which starts a career of its own.
 # --career-keep leaves the careers of the run where they are; --career-part=finances then looks at the first of them.
 # Exit code = number of failed checks.
 
@@ -17,6 +17,7 @@ const PagedTable = preload("res://components/paged_table.gd")
 const CareerTheme = preload("res://themes/career_theme.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 const SMOKE_DIR := "user://careers_smoke"
+const SAVES_DIR := "user://careers_smoke_saves"
 const EXPORT_PATH := "user://careers_smoke_exports/smoke.glcareer"
 const CORE_ROLES := {"director": "director", "writer": "writer", "lead_actor": "actor"}
 const NEWS_PRIVATE := ["basis", "strictness", "template_key", "focus"]
@@ -127,7 +128,11 @@ func _run_all() -> void:
 	if not client.available:
 		return
 	if _part != "":
-		if _part == "crew":
+		if _part == "casting":
+			await _run_casting()
+		elif _part == "shares":
+			await _run_shares()
+		elif _part == "crew":
 			await _run_crew()
 		elif _part == "publicity":
 			await _run_publicity()
@@ -135,6 +140,9 @@ func _run_all() -> void:
 			await _run_economy()
 		elif _part == "businesses":
 			await _run_businesses()
+		elif _part == "saves":
+			await _run_saves()
+			_remove_tree(ProjectSettings.globalize_path(SAVES_DIR))
 		elif _part == "finances":
 			await _reopen_for_finances()
 			return
@@ -292,7 +300,7 @@ func _run_all() -> void:
 			takes = l.text.get_slice(". Takes ", 1)
 	var clock := Time.get_datetime_string_from_system(false, true)
 	_check("GD-T2-013", "Load Career shows when a career was last played on this device's clock",
-		played != "" and absi(Time.get_unix_time_from_datetime_string(clock) - Time.get_unix_time_from_datetime_string(played)) < 900,
+		played != "" and played.length() == 16 and absi(Time.get_unix_time_from_datetime_string(clock) - Time.get_unix_time_from_datetime_string(played + ":00")) < 900,
 		"shown='%s' clock='%s'" % [played, clock])
 	var size := int(client.list_careers()[0].get("size_bytes", 0))
 	_check("GD-T7-001", "Load Career says how much room a save takes", size > 500_000 and takes == LoadScreen.size_text(size) + "."
@@ -307,10 +315,14 @@ func _run_all() -> void:
 	await _run_franchises(uuid)
 	UiSettings.forget_career(uuid)
 	await _run_countries()
+	await _run_casting()
+	await _run_shares()
 	await _run_crew()
 	await _run_publicity()
 	await _run_economy()
 	await _run_businesses()
+	await _run_saves()
+	_remove_tree(ProjectSettings.globalize_path(SAVES_DIR))
 
 	if not _keep:
 		_remove_tree(smoke_abs)
@@ -687,15 +699,20 @@ func _run_cinebook(hq, run_id: int) -> void:
 	# Home warns that seats run out, and its button leads to the shows.
 	hq.show_page_named("Home")
 	await _frames(3)
-	var short := int(client.query({"kind": "releases", "role": "mine_active", "text": "", "limit": 20}).get("rows", []).filter(func(r: Dictionary) -> bool:
-		return int(r.get("id", 0)) == run_id).reduce(func(_a, r: Dictionary) -> int: return int(r.get("seats_short", 0)), 0)) == 1
-	if not short:
+	var mine: Dictionary = client.query({"kind": "releases", "role": "mine_active", "text": "", "limit": 20}).get("rows", []).filter(func(r: Dictionary) -> bool: return int(r.get("id", 0)) == run_id)[0]
+	var short := int(mine.get("seats_short", 0)) == 1
+	var warned := _says(hq, "Seats are running out for Smoke Reel") == short
+	if not short: # few films of this size sell out, so the warning is drawn as if this one did
 		print("[INFO] no cinema ran short of seats")
-	var warned := _says(hq, "Seats are running out for Smoke Reel") == short and (short or _seed != USUAL_SEED)
+		var drawn_step := VBoxContainer.new()
+		hq.add_child(drawn_step)
+		hq._home_step(drawn_step, hq.seats_step(mine), false)
+		await _frames(2)
+		warned = warned and _says(drawn_step, "Seats are running out for Smoke Reel")
 	await _shot("158b_home_seats_short")
-	var followed := _press(hq, "See the Shows") if short else true
+	var followed := _press(hq, "See the Shows")
 	if not short:
-		hq.open_cinebook(run_id, CineBook.TABS[1])
+		hq.get_child(hq.get_child_count() - 1).queue_free()
 	await _frames(3)
 	page = hq.cinebook()
 	followed = followed and hq.current_page_name() == "CineBook" and page != null and page._tabs.current_tab == 1 and page.selected_run() == run_id
@@ -1606,8 +1623,12 @@ func _run_t6(uuid: String) -> void:
 	# The international awards span every market.
 	var intl: Array = client.query({"kind": "award_editions", "role": "international", "limit": 5}).get("rows", [])
 	var intl_ok: bool = not intl.is_empty() and String(intl[0].get("market_code", "")) == "ALL"
+	# A festival needs three films. The smallest worlds make few, and in some of them none is ever held.
+	var no_festival: bool = feid == 0 and _seed != USUAL_SEED
+	if no_festival:
+		print("[INFO] no festival was held in this world")
 	_check("GD-T6-008", "a festival lineup and closing night (Jury Prize, then Grand Prize) with prize money; the international awards span all markets",
-		feid > 0 and fest_started and int(lineup.get("total", 0)) >= 3 and int(lineup.get("total", 0)) <= 8 and lineup_rows == int(lineup.get("total", 0))
+		(no_festival and intl_ok) or feid > 0 and fest_started and int(lineup.get("total", 0)) >= 3 and int(lineup.get("total", 0)) <= 8 and lineup_rows == int(lineup.get("total", 0))
 		and prizes == ["Jury Prize", "Grand Prize"] and fest_revealed == fest_winners and fest_winners.size() == 2 and prize_rows == 2 and intl_ok
 		and _award_leak(lineup) == "",
 		"now=%s festivals=%s festival=%s lineup=%d shown=%d prizes=%s revealed=%s stored=%s prize_rows=%d intl=%s" % [client.summary().get("current_date", ""),
@@ -2305,6 +2326,10 @@ func _answers(project: int) -> String:
 
 # Whoever declines is not asked again, except a wished-for lead, who hears a better offer up to three times.
 func _offer_team(project: int, asked: Dictionary, lead: int = 0) -> Dictionary:
+	# Whoever would rather have a share signs for the offer when the studio refuses, or not at all.
+	for role in _core_roles(project):
+		if role.get("counter_round") != null:
+			await _wait(client.studio_command("answer_counter", {"offer_id": int(role.get("offer_id", 0)), "answer": "refuse"}, _cb))
 	var offered := 0
 	var quoted := true
 	for role in _core_roles(project):
@@ -2477,17 +2502,21 @@ func _run_franchises(uuid: String) -> void:
 		if String(talk.get("currency_code", "")) == String(client.summary().get("currency_code", "")):
 			await _borrow_for(int(talk.get("fee_minor", 0)))
 	cash = int(client.summary().get("cash_minor", 0))
+	# In some worlds the studio is too poor by now, and the bank lends no more. Then it cannot sign, and pays nothing.
+	var too_poor: bool = _seed != USUAL_SEED and int(talk.get("fee_minor", 0)) > int(client.summary().get("available_minor", 0))
 	if answered == "mine":
 		page.ask_to_sign(talk)
 		await _frames(3)
 		await _shot("110_crossover_sign")
 		page._confirmed.call()
 		page._confirm.hide()
-		await _until(func() -> bool: return str(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash)
+		await _until(func() -> bool: return str(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash, 120 if too_poor else 600)
+	if too_poor:
+		print("[INFO] too poor for the characters of another studio")
 	talk = client.query({"kind": "crossover_talks", "limit": 1}).get("rows", [{}])[0]
 	var paid := cash - int(client.summary().get("cash_minor", 0))
 	_check("GD-T6-033", "a crossover needs the other studio's permission: a low offer is answered with a price, and signing pays exactly that",
-		ask_fits and answered == "mine" and str(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0)),
+		ask_fits and answered == "mine" and ((str(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0))) or (too_poor and talk.get("permit_state") == null and paid == 0)),
 		"fits=%s answered=%s talk=%s paid=%d free=%s" % [ask_fits, answered, str(talk), paid, str(client.summary().get("available_text", ""))])
 
 	await _franchise_sequel(hq, id, project, int(lead.get("performer_id", 0)) if lead.get("performer_id") != null else 0)
@@ -2551,7 +2580,7 @@ func _run_franchises(uuid: String) -> void:
 	UiSettings.apply_scale(tree, 1.0)
 	await _frames(2)
 	_check("GD-T6-036", "franchise mail and Home's next steps open Franchises, the calendar names every event, and the page and its dialogs fit at 100% and 130% with no figure cut",
-		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") >= 1 and _mail_count("franchise.hopes") == 1 and dates > 0 and steps.size() >= 1 and unnamed.is_empty() and crowded.is_empty(),
+		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") >= 1 and _mail_count("franchise.hopes") == 1 and (too_poor or (dates > 0 and steps.size() >= 1)) and unnamed.is_empty() and crowded.is_empty(),
 		"mail=%d linked=%d offers=%d hopes=%d dates=%d steps=%d unnamed=%s crowded=%s" % [letters, linked, _mail_count("franchise.crossover_offer"),
 			_mail_count("franchise.hopes"), dates, steps.size(), ", ".join(unnamed), ", ".join(crowded)])
 	await _run_catalogue(hq)
@@ -2940,8 +2969,17 @@ func _run_news(hq) -> void:
 	var price := int(page._chosen(page._p_stage).get("cost_minor", 0))
 	var cash := int(client.summary().get("cash_minor", 0))
 	var ready: bool = page.plan_problem() == "" and page._p_total.text.find(page._money(price, String(client.summary().get("currency_code", "")))) >= 0
+	await _borrow_for(price)
+	cash = int(client.summary().get("cash_minor", 0))
+	var too_poor: bool = _seed != USUAL_SEED and int(client.summary().get("available_minor", 0)) < price
 	page._book()
 	page._plan_dialog.hide()
+	if too_poor: # in some worlds the studio has no money left by now, and the bank lends no more
+		await _until(func() -> bool: return not client.is_busy(), 120)
+		print("[INFO] too poor for a showcase")
+		_check("GD-T6-045", "a showcase the studio cannot pay is not booked, and costs nothing",
+			int(client.query({"kind": "showcases", "role": "mine", "limit": 1}).get("total", 0)) == 0 and int(client.summary().get("cash_minor", 0)) == cash)
+		return
 	await _until(func() -> bool: return int(client.query({"kind": "showcases", "role": "mine", "limit": 1}).get("total", 0)) == 1 and int(client.summary().get("cash_minor", 0)) != cash)
 	var show: Dictionary = client.query({"kind": "showcases", "role": "mine", "limit": 1}).get("rows", [{}])[0]
 	var show_id := int(show.get("id", 0))
@@ -3514,6 +3552,354 @@ func _run_countries() -> void:
 	_check("GD-T6-060", "every page holds nineteen countries at 100% and 130% with no figure cut", bool(r.get("ok", false)) and crowded.is_empty(), ", ".join(crowded))
 	await _wait(client.close_career(_cb))
 	UiSettings.forget_career(uuid)
+
+# ------------------------------------------------ how many people direct and act (T7.6)
+
+func _parts_of(project: int, kind: String) -> Array:
+	return client.query({"kind": "project_roles", "entity_id": project, "limit": 40}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("role_kind", "")) == kind)
+
+
+# Presses a button of the project and waits until its film has this many parts of the kind.
+func _press_part(prod, text: String, project: int, kind: String, count: int) -> bool:
+	if not _press(prod._detail, text):
+		return false
+	var there := await _until(func() -> bool: return _parts_of(project, kind).size() == count and not client.is_busy())
+	await _frames(3)
+	return there
+
+
+# Changes the size of a cast the way a player does, through the page.
+func _run_casting() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Copper Lamp Films", "founder_name": "Ira Quill", "home_market_code": "IND",
+		"start_year": 2026, "capital_tier": "major", "world_size": "tiny", "seed": 2036}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T7-027", "career created for the cast", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	r = await _wait(client.studio_command("create_project", {"title": "Fourteen Strangers", "genre": "comedy", "budget_tier": "mid",
+		"logline": "Fourteen strangers share one very long lunch."}, _cb))
+	var project := int(r.get("entity_id", 0))
+	hq.open_project(project)
+	await _frames(3)
+	var prod = hq._productions
+	var ranges: Dictionary = client.native.get_studio_catalogue().get("parts", {})
+	var steps: PackedStringArray = []
+	for want in [["director", "Add Second Director", 1, 2], ["lead_actor", "Add Lead", 2, 4], ["supporting_actor", "Add Supporting Part", 2, 8]]:
+		if int(ranges.get(want[0], {}).get("usual", -1)) != want[2] or int(ranges.get(want[0], {}).get("most", -1)) != want[3] or _parts_of(project, want[0]).size() != want[2]:
+			steps.append("%s starts with %d" % [want[0], _parts_of(project, want[0]).size()])
+		for count in range(int(want[2]) + 1, int(want[3]) + 1):
+			if not await _press_part(prod, want[1], project, want[0], count):
+				steps.append("%s %d" % [want[0], count])
+		if _press(prod._detail, want[1]):
+			steps.append("%s can grow without end" % want[0])
+	for label in ["Director 2", "Lead 4", "Supporting 8"]:
+		if not _says(prod._detail, label):
+			steps.append("no line for %s" % label)
+	var crowded: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		prod = hq._productions
+		await _to_section(prod, prod._detail.find_child("Parts", true, false))
+		await _shot("170_parts_%d" % int(scale * 100.0))
+		if not hq.layout_fits() or not _cut_values(hq).is_empty():
+			crowded.append("%d%%" % int(scale * 100.0))
+		var row: Control = prod._detail.find_child("Parts", true, false)
+		for b in row.find_children("*", "Button", true, false):
+			if b.size.y > 48.0 or b.get_global_rect().end.x > row.get_global_rect().end.x + 1.0:
+				crowded.append("'%s' at %d%%" % [b.text, int(scale * 100.0)])
+	_check("GD-T7-027", "a film gets up to two directors, four leads and eight supporting parts with one press each, at 100% and 130%", steps.is_empty() and crowded.is_empty(),
+		"%s crowded=%s" % [", ".join(steps), ", ".join(crowded)])
+
+	# What is not needed goes again; the first director and the first lead stay.
+	steps.clear()
+	for count in [7, 6, 5, 4, 3, 2, 1, 0]:
+		var dropped := false
+		var last: Dictionary = _parts_of(project, "supporting_actor")[-1]
+		var lines: Array = prod._detail.find_children("*", "Button", true, false).filter(func(b: Button) -> bool: return b.text == "Remove" and not b.is_queued_for_deletion())
+		if not lines.is_empty():
+			lines[-1].pressed.emit()
+			dropped = await _until(func() -> bool: return _parts_of(project, "supporting_actor").size() == count and not client.is_busy())
+			await _frames(3)
+		if not dropped or _parts_of(project, "supporting_actor").any(func(x: Dictionary) -> bool: return int(x.get("id", 0)) == int(last.get("id", 0))):
+			steps.append("supporting part %d" % (count + 1))
+	var removable: int = prod._detail.find_children("*", "Button", true, false).filter(func(b: Button) -> bool: return b.text == "Remove" and not b.is_queued_for_deletion()).size()
+	_check("GD-T7-028", "parts nobody has can be removed; the first director and the first lead cannot", steps.is_empty() and removable == 4 and _parts_of(project, "supporting_actor").is_empty() and _parts_of(project, "lead_actor").size() == 4,
+		"%s removable=%d" % [", ".join(steps), removable])
+
+	# A third lead is cast from the same dialog, and the page tells what the names do.
+	var asked := {}
+	for _i in 12:
+		await _offer_team(project, asked)
+		await _advance_days(8)
+		if int(_project_row(project).get("required_open", 1)) == 0:
+			break
+	var before: Dictionary = client.native.get_team_fame(project)
+	for _try in 8:
+		var role: Dictionary = _parts_of(project, "lead_actor")[2]
+		if role.get("contract_id") != null:
+			break
+		prod._open_cast(role, "Fourteen Strangers")
+		await _frames(3)
+		for x in prod._cast_table._rows:
+			if not asked.has(int(x.get("id", 0))):
+				asked[int(x.get("id", 0))] = 1
+				prod._on_cast_pick(x)
+				break
+		prod._cast_pct.value = 140
+		await _frames(2)
+		prod._make_offer()
+		await _until(func() -> bool: return not client.is_busy())
+		prod._cast_dialog.hide()
+		await _advance_days(8)
+	hq.open_project(project)
+	await _frames(3)
+	prod = hq._productions
+	var after: Dictionary = client.native.get_team_fame(project)
+	var told: bool = _says(prod._detail, "Fame of the names at home: %d of 100 (%d from the first director and two leads, %d from the others)" % [
+		roundi(int(after.get("main", 0)) / 100.0) + roundi(int(after.get("more", 0)) / 100.0), roundi(int(after.get("main", 0)) / 100.0), roundi(int(after.get("more", 0)) / 100.0)])
+	await _to_section(prod, prod._detail.find_child("Parts", true, false))
+	await _shot("171_third_lead")
+	_check("GD-T7-029", "a third lead is cast like the others, and the page says how famous the names are together",
+		_parts_of(project, "lead_actor")[2].get("contract_id") != null and int(before.get("more", -1)) == 0 and int(after.get("more", 0)) > 0 and told, "before=%s after=%s told=%s" % [before, after, told])
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)
+
+
+# ------------------------------------------------------------- T7.7 shares of a film
+
+# The part of this kind and number in the credits, as the page lists it.
+func _one_part(project: int, kind: String, billing: int) -> Dictionary:
+	for x in _parts_of(project, kind):
+		if int(x.get("billing_order", 0)) == billing:
+			return x
+	return {}
+
+
+# Offers famous people a share, answers those who name other terms, and looks at what the finances say, all through the pages.
+func _run_shares() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Copper Lamp Films", "founder_name": "Ira Quill", "home_market_code": "IND",
+		"start_year": 2026, "capital_tier": "major", "world_size": "mvp", "seed": 2036}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T7-030", "career created for film shares", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	r = await _wait(client.studio_command("create_project", {"title": "Five of a Hundred", "genre": "drama", "budget_tier": "mid", "logline": "Everybody wants a piece of the theatre."}, _cb))
+	var project := int(r.get("entity_id", 0))
+	for _i in 2:
+		await _wait(client.studio_command("add_part", {"project_id": project, "role_kind": "lead_actor"}, _cb))
+	hq.open_project(project)
+	await _frames(3)
+	var prod = hq._productions
+	var famous := {}
+	var unknown := {}
+	for kind in ["director", "actor"]:
+		famous[kind] = []
+		var part := _one_part(project, "director" if kind == "director" else "lead_actor", 1)
+		for p in client.query({"kind": "people", "role": kind, "state": "working", "sort": "popularity", "ascending": false, "limit": 60}).get("rows", []):
+			var q: Dictionary = client.native.get_share_quote(int(part.get("id", 0)), int(p.get("id", 0)))
+			if bool(q.get("possible", false)):
+				famous[kind].append(p)
+			elif kind == "actor" and unknown.is_empty():
+				unknown = p
+	var steps: PackedStringArray = []
+	if famous["director"].is_empty() or famous["actor"].size() < 6 or unknown.is_empty():
+		steps.append("nobody to ask: %d directors, %d actors" % [famous["director"].size(), famous["actor"].size()])
+
+	# The casting window: a fee only, or less of it and a share.
+	prod._open_cast(_one_part(project, "director", 1), "Five of a Hundred")
+	await _frames(2)
+	prod._on_cast_pick(famous["director"][0])
+	await _frames(2)
+	var terms = prod._cast_terms
+	var quote: Dictionary = terms.quote
+	if not terms.how.visible or terms.how.disabled or terms.share.visible or terms.share_bp() != 0 or int(prod._cast_pct.value) != 100:
+		steps.append("it begins with a fee only")
+	terms.how.select(1)
+	terms.how.item_selected.emit(1)
+	await _frames(2)
+	var usual := int(quote.get("usual_bp", 0))
+	if terms.share_bp() != usual or not terms.share.visible or terms.fee() >= terms.asking() or terms.fee() < int(quote.get("least_fee_minor", 0)) or terms.fee() + terms.share_worth() < terms.asking():
+		steps.append("the usual share: %d of %d, fee %d of %d, worth %d" % [terms.share_bp(), usual, terms.fee(), terms.asking(), terms.share_worth()])
+	if terms.info.text.find("%s%% of what the film earns in cinemas above its costs" % terms.percent(usual)) < 0 or terms.info.text.find("at most 5%") < 0 or terms.info.text.find("still give away 5%") < 0:
+		steps.append("told: %s" % terms.info.text)
+	terms.share.value = 2.5
+	await _frames(2)
+	if terms.share_bp() != 250 or absi(terms.share_worth() + terms.fee() - terms.asking()) > terms.asking() / 50 and terms.fee() > int(quote.get("least_fee_minor", 0)) + terms.asking() / 50:
+		steps.append("another share, another fee")
+	var crowded: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		prod = hq._productions
+		prod._open_cast(_one_part(project, "director", 1), "Five of a Hundred")
+		await _frames(2)
+		prod._on_cast_pick(famous["director"][0])
+		terms = prod._cast_terms
+		terms.how.select(1)
+		terms.how.item_selected.emit(1)
+		terms.share.value = 2.5
+		await _frames(4)
+		await _shot("172_share_offer_%d" % int(scale * 100.0))
+		if not _dialog_fits(prod._cast_dialog) or not _cut_values(prod._cast_dialog).is_empty():
+			crowded.append("%d%%" % int(scale * 100.0))
+	prod._cast_pct.value = 140
+	await _frames(2)
+	prod._make_offer()
+	await _until(func() -> bool: return _one_part(project, "director", 1).get("offer_id") != null and not client.is_busy())
+	var offered := _one_part(project, "director", 1)
+	if int(offered.get("offer_share_bp", 0)) != 250 or String(offered.get("offer_share_from", "")) != "costs":
+		steps.append("offered: %s" % offered)
+	await _frames(3)
+	if not _says(prod._detail, "and 2.5% after costs) awaiting reply"):
+		steps.append("the page does not show the offer")
+	# Somebody the public does not know well enough, and what is left of the 5%.
+	prod._open_cast(_one_part(project, "lead_actor", 1), "Five of a Hundred")
+	await _frames(2)
+	prod._on_cast_pick(unknown)
+	await _frames(1)
+	if not prod._cast_terms.how.disabled or prod._cast_terms.how.tooltip_text == "":
+		steps.append("a share for somebody unknown")
+	prod._on_cast_pick(famous["actor"][0])
+	await _frames(1)
+	prod._cast_terms.how.select(1)
+	prod._cast_terms.how.item_selected.emit(1)
+	prod._cast_terms.share.value = 5.0
+	await _frames(1)
+	if int(prod._cast_terms.quote.get("room_bp", 0)) != 250 or prod._cast_terms.how.disabled or prod._cast_terms.share_bp() != 250:
+		steps.append("room for %d, offered %d" % [int(prod._cast_terms.quote.get("room_bp", 0)), prod._cast_terms.share_bp()])
+	prod._cast_dialog.hide()
+	_check("GD-T7-030", "the casting window offers famous directors and leads a lower fee and a share, never more than 5% of a film, and fits at 100% and 130%", steps.is_empty() and crowded.is_empty(), "%s crowded=%s" % ["; ".join(steps), ", ".join(crowded)])
+
+	# Whoever wants something else says so, and the studio answers.
+	steps.clear()
+	var tries := 0
+	var next := 0
+	var done := {}
+	var pictures := false
+	var film := project
+	var title := "Five of a Hundred"
+	while tries < 20 and done.size() < 3:
+		tries += 1
+		if [1, 2, 3, 4].all(func(billing: int) -> bool: return _one_part(film, "lead_actor", billing).get("contract_id") != null):
+			title = "Five of a Hundred %d" % tries # everybody has signed, so the talks go on for another film
+			r = await _wait(client.studio_command("create_project", {"title": title, "genre": "drama", "budget_tier": "mid", "logline": ""}, _cb))
+			film = int(r.get("entity_id", 0))
+			for _i in 2:
+				await _wait(client.studio_command("add_part", {"project_id": film, "role_kind": "lead_actor"}, _cb))
+		for billing in [1, 2, 3, 4]:
+			var part := _one_part(film, "lead_actor", billing)
+			if part.get("contract_id") == null and part.get("offer_id") == null and next < famous["actor"].size():
+				var who: Dictionary = famous["actor"][next]
+				next += 1
+				var q: Dictionary = client.native.get_share_quote(int(part.get("id", 0)), int(who.get("id", 0)))
+				await _wait(client.studio_command("make_offer", {"role_id": int(part.get("id", 0)), "person_id": int(who.get("id", 0)), "amount_minor": int(q.get("asking_minor", 0)) * (120 if billing % 2 == 0 else 80) / 100}, _cb))
+		await _advance_days(7)
+		for billing in [1, 2, 3, 4]:
+			var part := _one_part(film, "lead_actor", billing)
+			if part.get("counter_round") == null or done.size() >= 3:
+				continue
+			var name := String(part.get("offer_person_name", ""))
+			if done.is_empty():
+				hq.show_page_named("Home")
+				await _frames(3)
+				if not hq.next_steps().any(func(s: Dictionary) -> bool: return String(s.get("text", "")).find("other terms and wait") >= 0 and String(s.get("button", "")) == "Answer"):
+					steps.append("Home does not say so")
+				if client.query({"kind": "inbox", "limit": 50}).get("rows", []).filter(func(m: Dictionary) -> bool: return String(m.get("kind", "")) == "offer_counter").is_empty():
+					steps.append("no letter")
+			if not pictures:
+				pictures = true
+				for scale in [1.3, 1.0]:
+					UiSettings.apply_scale(get_tree(), scale)
+					hq.open_project(film)
+					await _frames(3)
+					prod = hq._productions
+					var row: Control = prod._detail.find_child("Counter%d" % int(part.get("offer_id", 0)), true, false)
+					await _to_section(prod, row)
+					await _shot("173_other_terms_%d" % int(scale * 100.0))
+					if row == null or not hq.layout_fits() or not _cut_values(hq).is_empty():
+						crowded.append("the page at %d%%" % int(scale * 100.0))
+					prod.open_terms(part, title)
+					await _frames(4)
+					await _shot("174_new_terms_%d" % int(scale * 100.0))
+					if not _dialog_fits(prod._terms_dialog):
+						crowded.append("new terms at %d%%" % int(scale * 100.0))
+					if absi(prod._terms.fee() - int(part.get("counter_fee_minor", 0))) > prod._terms.asking() / 50 or prod._terms.share_bp() != int(part.get("counter_share_bp", 0)):
+						steps.append("new terms begin with what %s asked" % name)
+					prod._terms_dialog.hide()
+			hq.open_project(film)
+			await _frames(3)
+			prod = hq._productions
+			var under: Control = prod._detail.find_child("Counter%d" % int(part.get("offer_id", 0)), true, false)
+			if under == null or not _says(prod._detail, "%s would do it for" % name) or not _says(prod._detail, "%s names other terms" % name):
+				steps.append("no line about %s" % name)
+				continue
+			var offer := int(part.get("offer_id", 0))
+			if not done.has("terms"):
+				done["terms"] = true
+				prod.open_terms(part, title)
+				await _frames(2)
+				prod._terms.fee_pct.value += 8
+				prod._send_terms()
+				prod._terms_dialog.hide()
+				await _until(func() -> bool: return _one_part(film, "lead_actor", billing).get("counter_round") == null and not client.is_busy())
+				await _advance_days(4)
+				if _one_part(film, "lead_actor", billing).get("contract_id") == null:
+					steps.append("%s says no to more than was asked" % name)
+			elif not done.has("accept"):
+				done["accept"] = true
+				_press(under, "Accept")
+				await _until(func() -> bool: return _one_part(film, "lead_actor", billing).get("contract_id") != null and not client.is_busy())
+				var hired := _one_part(film, "lead_actor", billing)
+				if int(hired.get("fee_minor", 0)) != int(part.get("counter_fee_minor", 0)) or int(hired.get("share_bp") if hired.get("share_bp") != null else 0) != int(part.get("counter_share_bp", 0)):
+					steps.append("accepted, but %s" % hired)
+			else:
+				done["refuse"] = true
+				_press(under, "Refuse")
+				await _until(func() -> bool: return _one_part(film, "lead_actor", billing).get("offer_id") == null and not client.is_busy())
+				if (_one_part(film, "lead_actor", billing).get("contract_id") != null) != (int(part.get("takes_offer", 0)) == 1):
+					steps.append("refused, but %s" % offer)
+	_check("GD-T7-031", "somebody names other terms: Home and a letter say so, and the page accepts, refuses or answers with new terms", steps.is_empty() and crowded.is_empty() and done.size() == 3,
+		"done=%s after %d tries; %s crowded=%s" % [done.keys(), tries, "; ".join(steps), ", ".join(crowded)])
+
+	# What was promised, in the finances.
+	steps.clear()
+	crowded.clear()
+	var shares: Array = client.query({"kind": "film_shares", "entity_id": project, "limit": 50}).get("rows", [])
+	var given := 0
+	for s in shares:
+		given += int(s.get("share_bp", 0))
+	if shares.is_empty() or given > 500:
+		steps.append("%d shares of %d together" % [shares.size(), given])
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_finances("Commitments")
+		await _frames(4)
+		if not hq._finances._shares_card.visible or not _says(hq._finances, "Shares you promised") or hq._finances._shares_table._rows.size() < shares.size():
+			steps.append("commitments at %d%%" % int(scale * 100.0))
+		if not hq.layout_fits() or not _cut_values(hq).is_empty():
+			crowded.append("commitments at %d%% %s" % [int(scale * 100.0), _cut_values(hq)])
+		hq._finances._scroll.scroll_vertical = 100000
+		await _shot("175_shares_promised_%d" % int(scale * 100.0))
+		hq._finances.show_film(project)
+		await _frames(4)
+		if not _says(hq._finances, "Shares of this film") or (not shares.is_empty() and not _says(hq._finances, String(shares[0].get("person_name", "")))):
+			steps.append("the film at %d%%" % int(scale * 100.0))
+		if not hq.layout_fits():
+			crowded.append("the film at %d%%" % int(scale * 100.0))
+		await _shot("176_shares_of_a_film_%d" % int(scale * 100.0))
+	_check("GD-T7-032", "the finances list the shares a studio promised, for all films and for one, at 100% and 130%", steps.is_empty() and crowded.is_empty(), "%s crowded=%s" % ["; ".join(steps), ", ".join(crowded)])
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)
+
 
 # ------------------------------------------- T6.10 people behind the camera and visual effects
 
@@ -4662,3 +5048,174 @@ func _run_finances(hq) -> void:
 	hq.show_page_named("Home")
 	await _frames(2)
 	_check("GD-T7-011", "every section of Finances and a movie's own page fit at 100% and 130% with no figure cut", crowded.is_empty(), ", ".join(crowded))
+
+
+# What does not fit on the page of saved careers at this size of text.
+func _crowded_list(where: String) -> PackedStringArray:
+	var crowded: PackedStringArray = []
+	var view: Vector2 = get_tree().root.get_visible_rect().size
+	for b in app.current_screen().find_children("*", "Button", true, false):
+		if b.is_visible_in_tree() and (b.get_global_rect().end.x > view.x + 0.5 or b.get_global_rect().end.y > view.y + 0.5 or b.get_global_rect().position.x < 0.0):
+			crowded.append("%s: %s at %s" % [where, b.text, b.get_global_rect()])
+	for l in app.current_screen().find_children("*", "Label", true, false):
+		if l.is_visible_in_tree() and (l.get_global_rect().end.x > view.x + 0.5 or l.size.x < 60.0):
+			crowded.append("%s: %s is %d wide" % [where, l.text.left(24), int(l.size.x)])
+	return crowded
+
+
+# T7.5: earlier versions of a career, going back, damaged saves, a full device, and deleting.
+func _run_saves() -> void:
+	_remove_tree(ProjectSettings.globalize_path(SAVES_DIR))
+	client.use_careers_dir(SAVES_DIR) # a list of careers with nothing else in it
+	var r := await _wait(client.create_career({"studio_name": "Harbour Light Pictures", "founder_name": "Noor Vance", "home_market_code": "IND",
+		"start_year": 2026, "capital_tier": "established", "world_size": "tiny", "seed": 2041}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T7-021", "career created for its earlier versions", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	var folder := ProjectSettings.globalize_path(SAVES_DIR).path_join(uuid)
+	var began := String(client.summary().get("current", {}).get("date", ""))
+	app.show_hq()
+	var started := Time.get_ticks_msec()
+	while int(client.snapshot.get("copies_made", 0)) == 0 and Time.get_ticks_msec() - started < 30_000:
+		await get_tree().process_frame
+	await _advance_days(30)
+	var later := String(client.summary().get("current", {}).get("date", ""))
+	var kept: Array = client.list_copies(uuid)
+	_check("GD-T7-021", "the game keeps an earlier version of a career by itself", String(client.snapshot.get("copy_state", "")) == "made" and kept.size() == 1
+		and String(kept[0].get("kind", "")) == "automatic" and String(kept[0].get("current_date", "")) == began and bool(kept[0].get("readable", false)) and later > began,
+		"state=%s copies=%s from %s to %s" % [client.snapshot.get("copy_state", ""), kept, began, later])
+
+	# Home speaks up before the device is full, and says nothing otherwise.
+	var hq = app.current_screen()
+	var crowded: PackedStringArray = []
+	hq.show_page_named("Home")
+	await _frames(3)
+	var quiet: bool = hq.save_warning({"free_bytes": 5_000_000_000, "copy_state": "made"}) == "" and hq.save_warning({"free_bytes": -1, "copy_state": "none"}) == ""
+	var low: String = hq.save_warning({"free_bytes": 120 * 1024 * 1024, "copy_state": "made"})
+	var damaged: String = hq.save_warning({"free_bytes": 5_000_000_000, "copy_state": "damaged"})
+	var shown := false
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		client.snapshot["copy_state"] = "no_room"
+		client.snapshot["free_bytes"] = 5_000_000_000
+		hq.show_page_named("Home")
+		shown = _says(hq, "too little room on this device to keep earlier versions")
+		await _frames(5)
+		if not hq.layout_fits():
+			crowded.append("Home at %d%% needs %s of %s" % [int(scale * 100.0), hq.layout_need(), get_tree().root.get_visible_rect().size])
+		await _shot("230_home_no_room_%d" % int(scale * 100.0))
+	_check("GD-T7-022", "Home warns when little room is left or the save is damaged", quiet and shown and low.find("Only 120 MB are left") >= 0 and damaged.find("damaged") >= 0 and crowded.is_empty(),
+		"quiet=%s shown=%s low='%s' damaged='%s' %s" % [quiet, shown, low, damaged, ", ".join(crowded)])
+	hq.show_page_named("Home")
+
+	# Going back, from the list of careers.
+	await _wait(client.close_career(_cb))
+	var fits := true
+	var list = null
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		app.show_load()
+		await _frames(4)
+		list = app.current_screen()
+		crowded.append_array(_crowded_list("careers at %d%%" % int(scale * 100.0)))
+		await _shot("231_careers_%d" % int(scale * 100.0))
+		fits = _press(list, "Earlier Versions (1)") and fits
+		await _frames(4)
+		fits = fits and _dialog_fits(list._versions) and _says(list._versions, began) and _says(list._versions, "Kept while you played")
+		await _shot("232_versions_%d" % int(scale * 100.0))
+		if scale > 1.0:
+			list._versions.hide()
+	fits = _press(list._versions, "Go Back to This") and fits
+	await _frames(4)
+	fits = fits and _dialog_fits(list._versions._ask) and list._versions._ask.dialog_text.find(later) >= 0
+	await _shot("233_go_back")
+	list._versions._ask.get_ok_button().pressed.emit()
+	await _until_idle()
+	var row: Dictionary = client.list_careers()[0]
+	kept = client.list_copies(uuid)
+	var other: Dictionary = kept[0] if kept.size() == 2 else {}
+	_check("GD-T7-023", "Load Career goes back to an earlier version and keeps the one there was", fits and crowded.is_empty() and String(row.get("current_date", "")) == began
+		and String(other.get("kind", "")) == "before_return" and String(other.get("current_date", "")) == later and not list._versions.visible,
+		"fits=%s %s now=%s copies=%s" % [fits, ", ".join(crowded), row.get("current_date", ""), kept])
+
+	# A save that can't be opened.
+	var f := FileAccess.open(folder.path_join("career.sqlite3"), FileAccess.WRITE)
+	f.store_string("not a career".repeat(4000))
+	f.close()
+	app.show_main_menu()
+	await _frames(3)
+	var told: bool = _says(app.current_screen(), "Harbour Light Pictures can't be opened") and app.current_screen()._continue_btn.disabled
+	await _shot("234_menu_damaged")
+	r = await _wait(client.open_career(uuid, _cb))
+	await _frames(4)
+	var trouble: ConfirmationDialog = app._trouble
+	told = told and String(r.get("error_code", "")) == "save_damaged" and _dialog_fits(trouble) and trouble.ok_button_text == "Earlier Versions" and trouble.dialog_text.find("go back to an earlier version") >= 0
+	await _shot("235_damaged")
+	trouble.get_ok_button().pressed.emit()
+	await _frames(4)
+	list = app.current_screen()
+	told = told and list._versions.visible and _says(list, "Harbour Light Pictures can't be opened")
+	await _shot("236_damaged_versions")
+	# The newest one that can be read: day 30.
+	told = _press(list._versions, "Go Back to This") and told
+	await _frames(3)
+	list._versions._ask.get_ok_button().pressed.emit()
+	await _until_idle()
+	r = await _wait(client.open_career(uuid, _cb))
+	kept = client.list_copies(uuid)
+	_check("GD-T7-024", "a damaged save is said to be damaged, and its earlier versions are one press away", told and bool(r.get("ok", false))
+		and String(client.summary().get("current", {}).get("date", "")) == later and kept.any(func(c: Dictionary) -> bool: return String(c.get("kind", "")) == "damaged"),
+		"told=%s open=%s copies=%s" % [told, r, kept])
+
+	# No room, while the career is open; and what a version in the list can have done to it.
+	app.show_hq()
+	await _frames(2)
+	var texts: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		client.job_finished.emit({"ok": false, "kind": "command", "error_code": "disk_full", "error": "There is no room left on this device.", "technical": "test"})
+		await _frames(4)
+		if not _dialog_fits(trouble):
+			texts.append("the window does not fit at %d%%" % int(scale * 100.0))
+		await _shot("237_no_room_%d" % int(scale * 100.0))
+		var says := trouble.dialog_text.find("no room left on this device") >= 0 and trouble.dialog_text.find("earlier versions of your careers take") >= 0 and not trouble.get_cancel_button().visible
+		if not says:
+			texts.append(trouble.dialog_text)
+		trouble.hide()
+	client.job_finished.emit({"ok": false, "kind": "command", "error_code": "invalid", "error": "No."})
+	await _frames(2)
+	var silent := not trouble.visible
+	await _wait(client.close_career(_cb))
+	_check("GD-T7-025", "a full device is explained in a window of its own, and an ordinary refusal is not", texts.is_empty() and silent, ", ".join(texts))
+
+	app.show_load(uuid)
+	await _frames(4)
+	list = app.current_screen()
+	var before: int = client.list_copies(uuid).size()
+	var cleaned := _press(list._versions, "Delete")
+	await _frames(3)
+	cleaned = cleaned and _dialog_fits(list._versions._ask) and list._versions._ask.dialog_text.find("can't be undone") >= 0
+	list._versions._ask.get_ok_button().pressed.emit()
+	await _until_idle()
+	cleaned = cleaned and client.list_copies(uuid).size() == before - 1 and client.list_careers().size() == 1
+	list._versions.hide()
+	await _frames(2)
+	cleaned = _press(list, "Delete") and cleaned
+	await _frames(4)
+	var asks: String = list._delete.dialog_text
+	cleaned = cleaned and _dialog_fits(list._delete) and asks.find("Harbour Light Pictures and its %d earlier versions" % (before - 1)) >= 0 and asks.find("can't be undone") >= 0
+	await _shot("238_delete")
+	list._delete.get_ok_button().pressed.emit()
+	await _until_idle()
+	_check("GD-T7-026", "a version or a whole career can be deleted, after a question", cleaned and client.list_careers().is_empty() and not DirAccess.dir_exists_absolute(folder) and _says(list, "No careers yet"),
+		"cleaned=%s of %d asks='%s' left=%s" % [cleaned, before, asks, client.list_careers()])
+
+
+# Waits for a job that a page has started by itself.
+func _until_idle() -> void:
+	var started := Time.get_ticks_msec()
+	await get_tree().process_frame
+	while client.is_busy() and Time.get_ticks_msec() - started < 60_000:
+		await get_tree().process_frame
+	await _frames(3)

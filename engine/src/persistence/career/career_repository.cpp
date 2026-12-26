@@ -492,7 +492,8 @@ namespace greenlight::persistence::career
     {
         auto st = conn.prepare(
             "INSERT INTO inbox_item(company_id,source_event_id,kind,created_at,title,body,read_at,payload_version,payload_json) "
-            "VALUES(?,?,?,?,?,?,NULL,1,?);");
+            "VALUES(?,?,?,?,?,?,NULL,1,?) "
+            "ON CONFLICT(source_event_id,company_id,kind) DO UPDATE SET body=body||char(10)||char(10)||CASE WHEN title=excluded.title THEN '' ELSE excluded.title||': ' END||excluded.body,read_at=NULL;");
         if (!st.is_valid()) return fail(error_message, conn.last_error());
         if (!Bind(st).i64(item.company_id).opt(item.source_event_id).text(item.kind).i64(item.created_at)
                  .text(item.title).text(item.body).text(item.payload_json).run(error_message))
@@ -500,6 +501,15 @@ namespace greenlight::persistence::career
             return false;
         }
         out_id = sqlite3_last_insert_rowid(conn.handle());
+        if (!item.source_event_id.has_value()) return true;
+        // Added to a letter that was there: its id is another one.
+        auto q = conn.prepare("SELECT id FROM inbox_item WHERE source_event_id=? AND company_id=? AND kind=?;");
+        bool there = false, done = false;
+        if (!q.is_valid() || !q.bind_int64(1, *item.source_event_id) || !q.bind_int64(2, item.company_id) || !q.bind_text(3, item.kind) || !q.step(there, done) || !there)
+        {
+            return fail(error_message, "The letter could not be read back.");
+        }
+        out_id = q.column_int64(0);
         return true;
     }
 

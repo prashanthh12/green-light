@@ -243,6 +243,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -697,7 +707,7 @@ namespace
 
     bool pf001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
+        CHECK(pc::latest_career_schema_version() == 24, "migration 024 is the latest");
         const fs::path root = fresh_dir("pf001");
         std::string uuid;
         std::string networks;
@@ -892,7 +902,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.4 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
+        CHECK(scalar(c, "PRAGMA user_version;") == 24, "upgraded to schema 24");
         CHECK(text_scalar(c, digest) == before, "no show day, booking, programme or version is lost: " + before + " vs " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM show_day WHERE format<>'2d')+(SELECT count(*) FROM booking_day WHERE format<>'2d')+"
                         "(SELECT count(*) FROM programme_week WHERE format<>'2d')+(SELECT count(*) FROM movie_version WHERE method<>'original');") == 0,

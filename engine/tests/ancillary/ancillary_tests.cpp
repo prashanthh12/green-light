@@ -246,6 +246,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -785,7 +795,7 @@ namespace
 
     bool ar001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
+        CHECK(pc::latest_career_schema_version() == 24, "migration 024 is the latest");
         const fs::path root = fresh_dir("ar001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(company_id||kind||executive||genre1||genre2||COALESCE(market_id,'')||strength_bp) FROM ancillary_buyer)||'/'||"
@@ -953,7 +963,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
+        CHECK(scalar(c, "PRAGMA user_version;") == 24, "upgraded to schema 24");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_buyer;") > 0, "networks, labels and goods companies arrive");
         REQUIRE(check_all(c, why));
@@ -1035,7 +1045,7 @@ namespace
         ac::StudioArgs a = terms(*svc, "music", s->big_movie, label, 60);
         const ac::RightsQuote q = quote_of(*svc, a);
         CHECK(q.problem.empty() && q.low_minor > 0 && q.high_minor > q.low_minor && q.expected_units > 0, "a quote: " + q.problem);
-        a.amount_minor = q.high_minor * 14 / 10;
+        a.amount_minor = q.high_minor * 11 / 10; // above what it pays, and near enough to talk about
         const ac::CommandResult first = offer_rights(*svc, a);
         CHECK(first.ok, first.error);
         const std::int64_t talk = first.entity_id;

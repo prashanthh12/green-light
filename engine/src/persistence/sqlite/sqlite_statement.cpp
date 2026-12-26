@@ -1,4 +1,5 @@
 #include "sqlite_statement.h"
+#include "sqlite_trouble.h"
 
 #include <utility>
 
@@ -62,6 +63,7 @@ namespace greenlight::persistence::sqlite
             return true;
         }
         last_error_ = (db_ != nullptr) ? sqlite3_errmsg(db_) : sqlite3_errstr(rc);
+        note_trouble(rc);
         return false;
     }
 

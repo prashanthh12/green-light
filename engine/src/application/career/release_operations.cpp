@@ -7,6 +7,8 @@
 #include "exchange_rates.h"
 #include "franchises.h"
 #include "career_outcomes.h"
+#include "cast_size.h"
+#include "film_shares.h"
 #include "premium_formats.h"
 #include "rereleases.h"
 #include "ancillary_rights.h"
@@ -614,29 +616,17 @@ namespace greenlight::application::career
     bool film_star_power(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t& out, std::string* e)
     {
         out = 0;
-        std::vector<std::int64_t> people;
+        TeamFame names;
+        if (!movie_fame(conn, movie_id, market_id, names, e)) return false;
+        if (!names.anybody) return true;
+        out = names.total();
         std::int64_t composer = 0;
         {
-            Sql q(conn,
-                "SELECT person_id,role_kind='composer' FROM movie_credit WHERE movie_id=? AND (role_kind IN('director','composer') OR (role_kind='lead_actor' AND billing_order<=2)) "
-                "ORDER BY role_kind,billing_order;");
+            Sql q(conn, "SELECT person_id FROM movie_credit WHERE movie_id=? AND role_kind='composer' ORDER BY billing_order LIMIT 1;");
             q.i(movie_id);
-            while (q.next())
-            {
-                if (q.col_i(1) != 0) composer = q.col_i(0);
-                else people.push_back(q.col_i(0));
-            }
+            if (q.next()) composer = q.col_i(0);
             if (!q.ok()) return q.fail_into(e);
         }
-        if (people.empty()) return true;
-        std::int64_t sum = 0;
-        for (std::int64_t p : people)
-        {
-            std::int64_t pop = 0;
-            if (!studio_detail::person_popularity(conn, p, market_id, pop)) return fail(e, conn.last_error());
-            sum += pop;
-        }
-        out = sum / static_cast<std::int64_t>(people.size());
         if (composer == 0) return true;
         // Songs sell a film before anybody has seen it, in some countries far more than in others (ADR 0024).
         std::string country;
@@ -2027,6 +2017,18 @@ namespace greenlight::application::career
             for (std::int64_t c : contracts)
             {
                 if (!settle_contract(t, c, receipts, e)) return false;
+            }
+            // T7.7: whoever has a share of a film gets it as soon as the money is there.
+            std::set<std::int64_t> runs;
+            for (const auto& r : receipts) runs.insert(r.first);
+            std::vector<SharePaid> paid;
+            if (!pay_shares(t.conn, runs, t.today, paid, e)) return false;
+            for (const SharePaid& s : paid)
+            {
+                if (!s.first) continue;
+                t.notify(s.company_id, "film_share", s.title + " pays shares",
+                         s.person + " gets " + share_text(s.share_bp, s.from) + ". The first payment for " + s.title + " was " + money(t.conn, s.amount_minor, s.currency) + "; more follows every week the film earns.",
+                         "{\"project_id\":" + num(s.project_id) + ",\"person_id\":" + num(s.person_id) + "}");
             }
             return true;
         }

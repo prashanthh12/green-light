@@ -20,13 +20,17 @@ namespace greenlight::application::career
         case CareerJobKind::Command: return "command";
         case CareerJobKind::Export: return "export";
         case CareerJobKind::Import: return "import";
+        case CareerJobKind::ReturnToCopy: return "return_to_copy";
+        case CareerJobKind::DeleteCopy: return "delete_copy";
+        case CareerJobKind::DeleteCareer: return "delete_career";
         }
         return "unknown";
     }
 
-    CareerRuntime::CareerRuntime(std::filesystem::path careers_root)
+    CareerRuntime::CareerRuntime(std::filesystem::path careers_root, std::optional<CopyRules> copy_rules)
         : root_(std::move(careers_root)), service_(std::make_unique<CareerService>(root_))
     {
+        if (copy_rules.has_value()) service_->keep_copies(*copy_rules);
         worker_ = std::thread([this]() { worker_loop(); });
     }
 
@@ -82,8 +86,13 @@ namespace greenlight::application::career
 
     CareerRuntimeSnapshot CareerRuntime::snapshot() const
     {
-        std::lock_guard<std::mutex> lock(snapshot_mutex_);
-        return snapshot_;
+        CareerRuntimeSnapshot s;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            s = snapshot_;
+        }
+        s.copy = service_->copy_keeper().report(); // it works on its own, between the jobs
+        return s;
     }
 
     bool CareerRuntime::ensure_reader_locked(std::string& error)
@@ -164,6 +173,56 @@ namespace greenlight::application::career
         }
         const bool ok = talent_quote(reader_, person_id, player, role_kind, out_fee_minor, &error);
         reader_.execute("COMMIT;");
+        return ok;
+    }
+
+    bool CareerRuntime::share_quote_for_player(std::int64_t role_id, std::int64_t person_id, ShareQuote& out, std::string& error)
+    {
+        std::int64_t player = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = share_quote(reader_, player, role_id, person_id, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
+    bool CareerRuntime::team_fame_for_player(std::int64_t project_id, std::int64_t& out_main, std::int64_t& out_more, std::string& error)
+    {
+        out_main = out_more = 0;
+        std::int64_t player = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        studio_detail::CompanyInfo studio;
+        studio_detail::ProjectInfo film;
+        TeamFame names;
+        bool ok = studio_detail::load_company(reader_, player, studio, &error) && studio_detail::load_project(reader_, project_id, film, &error);
+        if (ok && (studio.id == 0 || film.id == 0 || film.company_id != player))
+        {
+            error = "Project not found.";
+            ok = false;
+        }
+        ok = ok && project_fame(reader_, project_id, studio.home_market_id, names, &error);
+        reader_.execute("COMMIT;");
+        out_main = names.main;
+        out_more = names.total() - names.main;
         return ok;
     }
 
@@ -606,6 +665,9 @@ namespace greenlight::application::career
         next.busy = busy;
         next.running_job = running;
         next.open = service_->is_open();
+        std::error_code ec;
+        const std::filesystem::space_info space = std::filesystem::space(root_, ec);
+        if (!ec) next.free_bytes = static_cast<std::int64_t>(space.available);
         if (next.open)
         {
             std::string ignored;
@@ -740,6 +802,23 @@ namespace greenlight::application::career
             error = imported.error;
             break;
         }
+        case CareerJobKind::ReturnToCopy:
+            result.ok = service_->return_to_copy(job.uuid, job.path, &error);
+            result.uuid = job.uuid;
+            break;
+        case CareerJobKind::DeleteCopy:
+            result.ok = service_->delete_copy(job.uuid, job.path, &error);
+            result.uuid = job.uuid;
+            break;
+        case CareerJobKind::DeleteCareer:
+            result.ok = service_->delete_career(job.uuid, &error);
+            result.uuid = job.uuid;
+            break;
+        }
+        if (!result.ok)
+        {
+            if (result.error_code.empty()) result.error_code = trouble_code(service_->last_trouble());
+            result.technical = service_->last_technical();
         }
 
         if (result.status.empty()) result.status = result.ok ? "completed" : "failed";

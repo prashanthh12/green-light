@@ -3,7 +3,9 @@
 
 #include "sqlite_connection.h"
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace greenlight::persistence::sqlite
@@ -101,6 +103,15 @@ namespace greenlight::persistence::sqlite
         int max_busy_retries = 8;
         int retry_delay_ms = 15;
         bool fail_after_staging_before_replace = false;
+        /** Set from another thread: the copy stops at the next step and leaves nothing behind (SQLITE_INTERRUPT). */
+        const std::atomic<bool>* cancel = nullptr;
+        /**
+         * For a copy that is made while a game runs: what a step has written goes to the disk at once, and the copy then
+         * rests as long as the step took. A large copy would otherwise fill the disk's queue, and the game would wait.
+         */
+        bool gentle = false;
+        /** Looks at the finished copy before it takes its place, instead of the usual check of pages and references. */
+        std::function<bool(SqliteConnection&, std::string*)> check;
     };
 
     struct SqliteBackupStats

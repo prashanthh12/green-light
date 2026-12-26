@@ -46,26 +46,27 @@ The roadmap had ticked a seat map since T4, but there was none. There is one now
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| CB (CineBook), new | **11/11** | not run yet |
-| LT (the long term) | **16/16** | not run yet |
-| MD (news, rumours, showcases) | **17/17** | not run yet |
-| RR (re-releases) | **14/14** | not run yet |
-| FR (franchises) | **14/14** | not run yet |
-| AR (the other four rights) | **14/14** | not run yet |
-| OT (streaming) | **15/15** | not run yet |
-| CR (career) | **30/30** | not run yet |
-| ST (studio) | **18/18** | not run yet |
-| RL (release) | **20/20** | not run yet |
-| PF (premium formats) | **12/12** | not run yet |
-| AW (awards) | **10/10** | not run yet |
-| Godot smoke | **93/93** | not run yet |
+| CB (CineBook), new | **11/11** | run later, with T7.5 |
+| LT (the long term) | **16/16** | run later, with T7.5 |
+| MD (news, rumours, showcases) | **17/17** | run later, with T7.5 |
+| RR (re-releases) | **14/14** | run later, with T7.5 |
+| FR (franchises) | **14/14** | run later, with T7.5 |
+| AR (the other four rights) | **14/14** | run later, with T7.5 |
+| OT (streaming) | **15/15** | run later, with T7.5 |
+| CR (career) | **30/30** | run later, with T7.5 |
+| ST (studio) | **18/18** | run later, with T7.5 |
+| RL (release) | **20/20** | run later, with T7.5 |
+| PF (premium formats) | **12/12** | run later, with T7.5 |
+| AW (awards) | **10/10** | run later, with T7.5 |
+| Godot smoke | **93/93** | run later, with T7.5 |
 
 - **T1 foundation suites:** 187/187 on Windows.
 - **Goldens:** created `001a827ed876efd3`, one year `2d0c56aa0b5500db`. They changed because every world has the new rule, and rival studios ask for extra shows.
 - **What extra shows do:** in two worlds of eighteen months rivals asked 144 and 261 times, and 0.21% and 0.52% of all seats were in extra shows. For one sold-out film of the player, two weeks brought 4.05 million visits with extra shows and 3.23 million without (CB-004).
 - **How good the forecast is:** in CB-009 it said 1.2 to 1.9 million tickets, and 1.72 million were sold.
 - **Timing on Windows:** a year of a new career took 7.1 s in CR-027. In a ten-year-old MVP world a month took 5.3 to 5.4 s once it was open, against 4.5 to 5.6 s in T6.7. **The budget of 5 s a month is still only just met in old careers**; this is work for T7. (Much of it came with T6.9: ADR 0007.) Every CineBook query took 14 ms or less there, and a clash forecast 6 ms. Opening that save for the first time took 7 s, because its counters are filled in.
-- **Not run:** the Pixel 7, and the timing benchmarks.
+- **Pixel 7:** not run at this step. All suites and page checks passed there on 2026-12-26 with the code of T7.5, and the worlds are the same as on Windows. See `T7_5_SAFE_SAVES.md`.
+- **Not run:** the timing benchmarks.
 
 ### CineBook suite
 

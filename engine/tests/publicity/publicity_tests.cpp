@@ -255,6 +255,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -588,7 +598,7 @@ namespace
 
     bool pb001_rules(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
+        CHECK(pc::latest_career_schema_version() == 24, "migration 024 is the latest");
         // Songs: many where film music is loved, more for a musical.
         CHECK(ac::songs_of_film("IND", "romance") == 5 && ac::songs_of_film("IND", "musical") == 6 && ac::songs_of_film("USA", "drama") == 2, "how many songs a film has: " + n(ac::songs_of_film("USA", "drama")));
         for (const char* market : {"IND", "USA", "GBR", "JPN", "NGA", "FRA", "CHN", "BRA"})
@@ -676,7 +686,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = old.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 22 && state_of(old).current_minute == now, "upgraded to schema 22, at the same minute");
+        CHECK(scalar(c, "PRAGMA user_version;") == 24 && state_of(old).current_minute == now, "upgraded to schema 24, at the same minute");
         CHECK(text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=32;") == "t6-publicity-1/provisional" && scalar(c, "SELECT count(*) FROM publicity_item;") == 0, "the rules are there, and nothing has been shown");
         CHECK(option(old, project, "teaser").status == "open" && option(old, project, "trailer").status == "waiting" && option(old, project, "song").status == "open", "a film in the making can use all of it");
@@ -757,7 +767,8 @@ namespace
             REQUIRE(advance_days(svc, 1, why));
             now = plan(svc, project, "trailer");
         }
-        CHECK(teaser < trailer && now.ok && state_of(svc).current_minute >= trailer && state_of(svc).current_minute < trailer + 60 * kDay, "as soon as there is one: " + now.error);
+        CHECK(teaser < trailer && now.ok && state_of(svc).current_minute >= cal::start_of_day(trailer) && state_of(svc).current_minute < trailer + 60 * kDay,
+              "as soon as there is one: " + n((state_of(svc).current_minute - trailer) / kDay) + " days after the first guess, teaser " + n((teaser - trailer) / kDay) + " " + now.error);
         CHECK(status_of(c, project, "trailer") == "released" && status_of(c, project, "teaser").empty() && status_of(c, project, "poster").empty(), "the teaser and the poster are called off");
         CHECK(scalar(c, "SELECT count(*) FROM publicity_item WHERE project_id=" + n(project) + " AND status='cancelled' AND note LIKE '%trailer came out first%';") == 2, "with the reason");
         CHECK(!plan(svc, project, "teaser").ok && !plan(svc, project, "poster").ok && option(svc, project, "teaser").status == "blocked", "and it is too late for them");

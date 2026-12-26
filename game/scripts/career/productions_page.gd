@@ -12,6 +12,7 @@ const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 const EffectsSection = preload("res://scripts/career/effects_section.gd")
+const OfferTerms = preload("res://scripts/career/offer_terms.gd")
 const PublicitySection = preload("res://scripts/career/publicity_section.gd")
 
 const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-production", "shooting": "Shooting",
@@ -26,6 +27,7 @@ const ROLE_PROFESSION := {"director": "director", "writer": "writer", "lead_acto
 	"cinematographer": "cinematographer", "composer": "composer", "editor": "editor"}
 const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole", "mega": "Mega"}
 const TASK_LABELS := {"preproduction": "Pre-production", "shooting": "Shooting", "postproduction": "Post-production"}
+const PART_LABELS := {"director": "Second Director", "lead_actor": "Lead", "supporting_actor": "Supporting Part"}
 const SLATE_FILTERS := [["Active slate", "active"], ["Finished films", "finished"], ["Cancelled", "cancelled"], ["Everything", ""]]
 
 var hq = null
@@ -51,7 +53,12 @@ var _cast_dialog: AcceptDialog
 var _cast_table = null
 var _cast_role: Dictionary = {}
 var _cast_person: Dictionary = {}
-var _cast_quote: int = 0
+var _cast_terms = null
+var _terms_dialog: ConfirmationDialog
+var _terms = null
+var _terms_note: Label
+var _terms_offer := 0
+var _terms_person := ""
 var _cast_info: Label
 var _cast_pct: SpinBox
 var _cast_offer_btn: Button
@@ -503,13 +510,23 @@ func _render_team(p: Dictionary) -> void:
 	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": int(p.get("id", 0)), "limit": 20})
 	var castable := String(p.get("stage", "")) == "development"
 	var characters: Array = _characters_for(p) if castable and p.get("franchise_id") != null else []
+	var ranges: Dictionary = _catalogue.get("parts", {})
+	var counts := {}
 	for r in roles.get("rows", []):
+		counts[String(r.get("role_kind", ""))] = int(counts.get(String(r.get("role_kind", "")), 0)) + 1
+	var number := {}
+	var parts_shown := not castable
+	for r in roles.get("rows", []):
+		if CREW_WORK.has(String(r.get("role_kind", ""))) and not parts_shown:
+			_render_parts(p, ranges, counts) # right under the cast
+			parts_shown = true
 		var line := HBoxContainer.new()
 		line.add_theme_constant_override("separation", 8)
 		_detail.add_child(line)
 		var kind := String(r.get("role_kind", ""))
 		var crew := CREW_WORK.has(kind)
-		var label := "%s%s" % [ROLE_LABELS.get(kind, kind), " %d" % int(r.get("billing_order", 1)) if kind in ["lead_actor", "supporting_actor"] else ""]
+		number[kind] = int(number.get(kind, 0)) + 1 # a part in the middle can be gone
+		var label := "%s%s" % [ROLE_LABELS.get(kind, kind), " %d" % number[kind] if kind in ["lead_actor", "supporting_actor"] or int(counts[kind]) > 1 else ""]
 		var role_lbl := Label.new()
 		role_lbl.text = label + (" *" if int(r.get("required", 0)) == 1 else "")
 		role_lbl.custom_minimum_size = Vector2(122, 32)
@@ -522,17 +539,30 @@ func _render_team(p: Dictionary) -> void:
 		var who := Label.new()
 		who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		who.clip_text = true
+		who.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		line.add_child(who)
 		if r.get("contract_id") != null:
-			who.text = "%s%s, %s" % [r.get("person_name", ""), " as %s" % r.get("character_name") if r.get("character_name") != null and not castable else "", money(int(r.get("fee_minor", 0)))]
+			var part := int(r.get("share_bp", 0)) if r.get("share_bp") != null else 0
+			var since := String(r.get("share_from", "")) if part > 0 else ""
+			who.text = "%s%s, %s%s" % [r.get("person_name", ""), " as %s" % r.get("character_name") if r.get("character_name") != null and not castable else "", money(int(r.get("fee_minor", 0))),
+				OfferTerms.share_short(part, since)]
+			if part > 0:
+				who.mouse_filter = Control.MOUSE_FILTER_PASS
+				who.tooltip_text = "A fee of %s and %s. Paid from the share so far: %s." % [money(int(r.get("fee_minor", 0))), OfferTerms.share_words(part, since), money(int(r.get("share_paid_minor", 0)))]
 		elif r.get("offer_id") != null:
-			who.text = "Offer to %s (%s) awaiting reply" % [r.get("offer_person_name", ""), money(int(r.get("offer_fee_minor", 0)))]
+			who.text = "Offer to %s (%s%s) awaiting reply" % [r.get("offer_person_name", ""), money(int(r.get("offer_fee_minor", 0))), OfferTerms.share_short(int(r.get("offer_share_bp", 0)), String(r.get("offer_share_from", "")))]
+			if r.get("counter_round") != null:
+				who.text = "%s names other terms" % r.get("offer_person_name", "")
+			who.tooltip_text = who.text
+			who.mouse_filter = Control.MOUSE_FILTER_PASS
 			who.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 			var oid := int(r.get("offer_id", 0))
 			var withdraw := Button.new()
 			withdraw.text = "Withdraw"
 			withdraw.pressed.connect(func() -> void: _submit("withdraw_offer", {"offer_id": oid}, "Withdraw offer"))
 			line.add_child(withdraw)
+			if r.get("counter_round") != null:
+				_render_counter(r, String(p.get("title", "")))
 		else:
 			who.text = "Open" if r.get("performer_name") == null else "Open, last played by %s" % r.get("performer_name")
 			if crew:
@@ -546,9 +576,95 @@ func _render_team(p: Dictionary) -> void:
 				var role_row: Dictionary = r
 				cast.pressed.connect(func() -> void: _open_cast(role_row, String(p.get("title", ""))))
 				line.add_child(cast)
+			if castable and ranges.has(kind) and int(r.get("required", 0)) == 0:
+				var drop := Button.new()
+				drop.text = "Remove"
+				drop.tooltip_text = "The film is made without this part."
+				var part_id := int(r.get("id", 0))
+				drop.pressed.connect(func() -> void: _submit("drop_part", {"role_id": part_id}, "Remove part"))
+				line.add_child(drop)
 		if not characters.is_empty() and kind in ["lead_actor", "supporting_actor"]:
 			_character_choice(line, r, characters)
+	if not parts_shown:
+		_render_parts(p, ranges, counts)
 	_detail.add_child(CareerTheme.muted("* required before a greenlight. The cast signs before it; a DOP can join until shooting starts, a music director and an editor until it ends. A music director works on several films at a time, everybody else on one.", 11))
+
+
+# What somebody asks for instead of the studio's offer (T7.7).
+func _render_counter(r: Dictionary, project_title: String) -> void:
+	var name := String(r.get("offer_person_name", ""))
+	var until := String(client.native.describe_minute(int(r.get("counter_until", 0))).get("long_date", ""))
+	var offer := money(int(r.get("offer_fee_minor", 0))) + OfferTerms.share_short(int(r.get("offer_share_bp", 0)), String(r.get("offer_share_from", "")))
+	var signs := int(r.get("takes_offer", 0)) == 1
+	var asked := money(int(r.get("counter_fee_minor", 0)))
+	if int(r.get("counter_share_bp", 0)) > 0:
+		asked += " and " + OfferTerms.share_words(int(r.get("counter_share_bp", 0)), String(r.get("counter_share_from", "")))
+	_detail.add_child(CareerTheme.muted("%s would do it for %s. %s Answer by %s." % [name, asked,
+		"If you refuse, they sign for your offer of %s." % offer if signs else "If you refuse, they will not do the film; your offer was %s." % offer, until], 13))
+	var row := HFlowContainer.new()
+	row.name = "Counter%d" % int(r.get("offer_id", 0))
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 6)
+	_detail.add_child(row)
+	var oid := int(r.get("offer_id", 0))
+	var accept := Button.new()
+	accept.text = "Accept"
+	CareerTheme.style_button(accept, "primary")
+	accept.pressed.connect(func() -> void: _submit("answer_counter", {"offer_id": oid, "answer": "accept"}, "Terms of %s" % name))
+	row.add_child(accept)
+	var refuse := Button.new()
+	refuse.text = "Refuse"
+	refuse.pressed.connect(func() -> void: _submit("answer_counter", {"offer_id": oid, "answer": "refuse"}, "Answer to %s" % name))
+	row.add_child(refuse)
+	var terms := Button.new()
+	terms.text = "New Terms…"
+	terms.pressed.connect(func() -> void: open_terms(r, project_title))
+	row.add_child(terms)
+
+
+## Another offer to somebody who has named their own terms.
+func open_terms(r: Dictionary, project_title: String) -> void:
+	_terms_offer = int(r.get("offer_id", 0))
+	_terms_person = String(r.get("offer_person_name", ""))
+	_terms_dialog.title = "New Terms - %s for %s" % [_terms_person, project_title]
+	_terms.choose(r, int(r.get("offer_person_id", 0)), _terms_person)
+	_terms.start_from(int(r.get("counter_fee_minor", 0)), int(r.get("counter_share_bp", 0)), String(r.get("counter_share_from", "")))
+	_terms_note.text = "%s asked for %s%s. %s" % [_terms_person, money(int(r.get("counter_fee_minor", 0))), OfferTerms.share_short(int(r.get("counter_share_bp", 0)), String(r.get("counter_share_from", ""))),
+		"Your next offer is the last one: after it, it is yes or no." if int(r.get("counter_round", 1)) >= 2 else "They answer within three days, with yes, no, or something in between."]
+	_terms_dialog.popup_centered()
+
+
+func _send_terms() -> void:
+	if not _terms.ready_to_offer():
+		return
+	var args: Dictionary = _terms.args()
+	args["offer_id"] = _terms_offer
+	args["answer"] = "terms"
+	_submit("answer_counter", args, "New terms for %s" % _terms_person)
+
+
+# How many people direct and act in the film (T7.6).
+func _render_parts(p: Dictionary, ranges: Dictionary, counts: Dictionary) -> void:
+	var row := HFlowContainer.new()
+	row.name = "Parts"
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 6)
+	_detail.add_child(row)
+	var project_id := int(p.get("id", 0))
+	for kind in PART_LABELS:
+		var most := int(ranges.get(kind, {}).get("most", 0))
+		var add := Button.new()
+		add.text = "Add %s" % PART_LABELS[kind]
+		add.disabled = int(counts.get(kind, 0)) >= most
+		add.tooltip_text = "A film can have %d." % most
+		add.pressed.connect(func() -> void: _submit("add_part", {"project_id": project_id, "role_kind": kind}, "Add part"))
+		row.add_child(add)
+	var fame: Dictionary = client.native.get_team_fame(project_id)
+	if bool(fame.get("ok", false)):
+		var more := roundi(float(fame.get("more", 0)) / 100.0)
+		var main := roundi(float(fame.get("main", 0)) / 100.0)
+		_detail.add_child(CareerTheme.muted("Fame of the names at home: %d of 100%s. More stars make more people hear about the film, each one a little less than the one before. How good the film gets depends on how good people are, not on how many. Everybody wants a fee, and all have to be free on the same dates. A part left open does no harm." % [
+			main + more, " (%d from the first director and two leads, %d from the others)" % [main, more] if more > 0 else ""]))
 
 
 # The characters a film of a franchise can use: its own, and those of the franchise it meets.
@@ -773,21 +889,12 @@ func _build_dialogs() -> void:
 	], "popularity", false, 25)
 	hq._search(cast_filters, _cast_table)
 	_cast_table.row_selected.connect(_on_cast_pick)
-	_cast_info = CareerTheme.muted("Pick someone to see their asking fee.", 13)
-	cast_box.add_child(_cast_info)
-	var offer_row := HBoxContainer.new()
-	offer_row.add_theme_constant_override("separation", 10)
-	cast_box.add_child(offer_row)
-	offer_row.add_child(_label("Offer"))
-	_cast_pct = SpinBox.new()
-	_cast_pct.min_value = 50
-	_cast_pct.max_value = 300
-	_cast_pct.step = 5
-	_cast_pct.value = 100
-	_cast_pct.suffix = "% of asking"
-	_cast_pct.custom_minimum_size = Vector2(170, 0)
-	_cast_pct.value_changed.connect(func(_v: float) -> void: _update_cast_info())
-	offer_row.add_child(_cast_pct)
+	_cast_terms = OfferTerms.new()
+	cast_box.add_child(_cast_terms)
+	_cast_terms.setup(client.native, money)
+	_cast_info = _cast_terms.info
+	_cast_pct = _cast_terms.fee_pct
+	var offer_row: Control = _cast_terms.buttons
 	_cast_audition_btn = Button.new()
 	_cast_audition_btn.text = "Hold Audition"
 	_cast_audition_btn.tooltip_text = "Costs a little, but gives your own read on their fit for the part."
@@ -799,6 +906,21 @@ func _build_dialogs() -> void:
 	_cast_offer_btn.pressed.connect(_make_offer)
 	offer_row.add_child(_cast_offer_btn)
 	add_child(_cast_dialog)
+
+	# New terms (T7.7)
+	_terms_dialog = ConfirmationDialog.new()
+	_terms_dialog.ok_button_text = "Send Offer"
+	_terms_dialog.min_size = Vector2i(660, 180)
+	var terms_box := VBoxContainer.new()
+	terms_box.add_theme_constant_override("separation", 8)
+	_terms_dialog.add_child(terms_box)
+	_terms_note = CareerTheme.muted("", 13)
+	terms_box.add_child(_terms_note)
+	_terms = OfferTerms.new()
+	terms_box.add_child(_terms)
+	_terms.setup(client.native, money)
+	_terms_dialog.confirmed.connect(_send_terms)
+	add_child(_terms_dialog)
 
 	# Pitches
 	_pitch_dialog = AcceptDialog.new()
@@ -942,7 +1064,7 @@ func _build_dialogs() -> void:
 	_format_dialog.add_child(_format_text)
 	_format_dialog.confirmed.connect(_confirm_format_order)
 	add_child(_format_dialog)
-	for d in [_new_dialog, _cast_dialog, _pitch_dialog, _campaign_dialog, _release_dialog, _tease_dialog, _format_dialog]:
+	for d in [_new_dialog, _cast_dialog, _pitch_dialog, _campaign_dialog, _release_dialog, _tease_dialog, _format_dialog, _terms_dialog]:
 		CareerTheme.settle_dialog(d)
 
 
@@ -979,11 +1101,9 @@ func _create_project() -> void:
 func _open_cast(role_row: Dictionary, project_title: String) -> void:
 	_cast_role = role_row
 	_cast_person = {}
-	_cast_quote = 0
 	var kind := String(role_row.get("role_kind", ""))
 	_cast_dialog.title = "%s - %s for %s" % ["Hiring" if CREW_WORK.has(kind) else "Casting", ROLE_LABELS.get(kind, kind), project_title]
 	_cast_table.set_filter("role", ROLE_PROFESSION.get(kind, "actor"))
-	_cast_pct.value = 100
 	_cast_audition_btn.visible = kind == "lead_actor" or kind == "supporting_actor"
 	_update_cast_info()
 	_cast_dialog.popup_centered()
@@ -991,33 +1111,25 @@ func _open_cast(role_row: Dictionary, project_title: String) -> void:
 
 func _on_cast_pick(r: Dictionary) -> void:
 	_cast_person = r
-	var q: Dictionary = client.native.get_talent_quote(int(r.get("id", 0)), String(_cast_role.get("role_kind", "")))
-	_cast_quote = int(q.get("fee_minor", 0)) if bool(q.get("ok", false)) else 0
+	_cast_terms.choose(_cast_role, int(r.get("id", 0)), String(r.get("name", "")))
 	_update_cast_info()
 
 
-func _offer_amount() -> int:
-	return int(_cast_quote * int(_cast_pct.value) / 100)
-
-
 func _update_cast_info() -> void:
-	var ready := not _cast_person.is_empty() and _cast_quote > 0
-	_cast_offer_btn.disabled = not ready
+	_cast_offer_btn.disabled = not _cast_terms.ready_to_offer()
 	_cast_audition_btn.disabled = _cast_person.is_empty()
 	if _cast_person.is_empty():
-		_cast_info.text = "%sPick someone to see their asking fee. Popularity and past audience reception drive what they ask." % (
-			String(CREW_WORK.get(String(_cast_role.get("role_kind", "")), "")) + " " if CREW_WORK.has(String(_cast_role.get("role_kind", ""))) else "")
-	elif _cast_quote <= 0:
-		_cast_info.text = "%s: no quote available." % _cast_person.get("name", "")
-	else:
-		_cast_info.text = "%s asks %s. Your offer: %s. Offers below the asking fee may be turned down; replies arrive within days." % [
-			_cast_person.get("name", ""), money(_cast_quote), money(_offer_amount())]
+		_cast_terms.clear(_cast_role, "%sPick someone to see their asking fee. Popularity and past audience reception drive what they ask." % (
+			String(CREW_WORK.get(String(_cast_role.get("role_kind", "")), "")) + " " if CREW_WORK.has(String(_cast_role.get("role_kind", ""))) else ""))
+		_cast_offer_btn.disabled = true
 
 
 func _make_offer() -> void:
 	if _cast_person.is_empty():
 		return
-	var args := {"role_id": int(_cast_role.get("id", 0)), "person_id": int(_cast_person.get("id", 0)), "amount_minor": _offer_amount()}
+	var args: Dictionary = _cast_terms.args()
+	args["role_id"] = int(_cast_role.get("id", 0))
+	args["person_id"] = int(_cast_person.get("id", 0))
 	_submit("make_offer", args, "Offer to %s" % _cast_person.get("name", ""), func(_r: Dictionary) -> void: _cast_dialog.hide())
 
 
@@ -1030,7 +1142,7 @@ func _audition() -> void:
 		var detail = JSON.parse_string(String(r.get("detail_json", "{}")))
 		if detail is Dictionary and detail.has("estimate_low"):
 			_cast_info.text = "Audition: you rate %s %d - %d for this part. %s" % [name, int(detail.get("estimate_low", 0)) / 100,
-				int(detail.get("estimate_high", 0)) / 100, "Asking fee %s." % money(_cast_quote) if _cast_quote > 0 else ""])
+				int(detail.get("estimate_high", 0)) / 100, "Asking fee %s." % money(_cast_terms.asking()) if _cast_terms.asking() > 0 else ""])
 
 
 func _open_pitches() -> void:

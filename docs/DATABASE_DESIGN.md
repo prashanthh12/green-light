@@ -44,7 +44,8 @@ Suggested layout (not user-visible path contracts):
 
 ```text
 user://careers/<career_uuid>/career.sqlite3
-user://careers/<career_uuid>/backups/
+user://careers/<career_uuid>/career.sqlite3.ready      a checked save on its way to that place (T7.5)
+user://careers/<career_uuid>/backups/<kind>_<UTC>.sqlite3   earlier versions
 user://settings.cfg
 repository/database/migrations/
 repository/database/seed_data/
@@ -466,7 +467,8 @@ For original versus re-release filter/join the run kind; for worldwide reporting
 - Enable `PRAGMA foreign_keys=ON` before transactions on every connection. Test journal mode, busy timeout and durability configuration on Windows/Android; do not weaken durability blindly. WAL is a candidate, not mandatory.
 - Commit world state at event boundaries; autosave is the last committed state, not a second independent simulation snapshot. Manual save flushes through the same service.
 - For export and backups, use SQLite Backup API or coordinated close/checkpoint; never copy only the live main file while a WAL may hold committed changes. Include career UUID, schema/rule versions and manifest. Export to temporary file and atomically publish only after successful validation where filesystem permits.
-- Validate imported save size, path, schema version, integrity, foreign keys, required rules and invariants before activation. Reject newer unsupported versions; do not execute untrusted SQL scripts. Backup retention count is pending.
+- Validate imported save size, path, schema version, integrity, foreign keys, required rules and invariants before activation. Reject newer unsupported versions; do not execute untrusted SQL scripts. Earlier versions are kept by themselves (T7.5, ADR 0030, provisional): the last three made while playing and two of each other kind, at most 1 GB of a kind, none that would leave less than 300 MB free. The kind is in the name of the file: `auto_`, `pre_migration_`, `replaced_`, `before_return_`, `damaged_`. Each copy goes through the same checks as an imported file before it counts.
+- A career's file is never written over. The present one is moved aside, then the new one takes its place; the next start finishes what was interrupted. A leftover `-wal` is moved with its own file or removed, so that it never meets another save.
 - Schema migrations are numbered, reviewed SQL plus engine data transforms where needed. Record version/checksum/application time in migration history (planned table) and `user_version`. Backup before applying; transactional migration updates schema and version together. Test upgrades from supported versions; never migrate the only copy. Rule versions are independent from schema versions. New rules must not silently reprice past contracts.
 
 Suggested migration sequence:
@@ -512,6 +514,17 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 - `business_month`: the statement of one company and one month, in its own currency and in that of its owner. It never changes and never goes.
 - New accounts: `1500` companies owned, `4310` snacks, drinks and records, `4750` profit of companies, `4760` and `5990` gain or loss when one is sold, `5980` losses of companies. What members of a founded platform pay goes to `4700` like that of all platforms. Entries belong to the group `business:<ownership>`. Source keys: `business:<ownership>:founded`, `:opening`, `:<minute>`, `:<minute>:owner`, `:grown:…`, `:trained:…`, `:sold`, `:lost`, `:bills`.
 - An older career gets its last full year from the books when it is opened.
+
+**Cast size (T7.6, migration `023_cast_size.sql`, ADR 0031):**
+- `project_role.dropped_at`: when a part of a planned film was taken out. The row stays, so that the same part can come back. No contract, waiting offer or character belongs to a dropped part.
+- A film can have several rows of the kinds `director`, `lead_actor` and `supporting_actor`, told apart by `billing_order`.
+
+**Film shares (T7.7, migration `024_film_shares.sql`, ADR 0032):**
+
+- `talent_offer.share_bp`, `share_from` (`costs` or `first_day`) and `round`: what is offered beside the fee, and the how-manieth offer it is.
+- `offer_counter(offer_id, round, …)`: the terms somebody named instead, the offer they answer, whether that person signs for it when the studio refuses (`takes_offer`), and how it ended (`accepted`, `refused`, `new_terms`, `lapsed`, `withdrawn`). At most one waits per offer. A trigger ends it when the offer ends in another way.
+- `film_share(contract_id, …)`: who gets how much of a film, with what was earned and what was paid so far. Triggers refuse more than 5% for one film, changed terms, and money taken back.
+- Account `5150` "Film shares". The key of a payment is `share:<contract>:<minute>`.
 
 ## 18. Verification and test scenarios
 

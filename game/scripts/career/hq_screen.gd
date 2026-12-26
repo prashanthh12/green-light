@@ -32,6 +32,8 @@ const StageTrack = preload("res://components/stage_track.gd")
 const IndustryPage = preload("res://scripts/career/industry_page.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 
+const LOW_ROOM_BYTES := 200 * 1024 * 1024 # Home warns below this
+
 const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
@@ -43,6 +45,7 @@ const EVENT_LABELS := {
 	"industry.screens": "Cinemas open and close",
 	"industry.monthly_review": "Studios review their slates",
 	"talent.offer_response": "Talent replies to an offer",
+	"talent.counter_lapses": "Somebody stops waiting for your answer",
 	"development.script_draft": "Script draft due",
 	"production.stage_end": "Production milestone",
 	"marketing.campaign_week": "Campaign week",
@@ -636,6 +639,18 @@ func _search(parent: Control, table) -> LineEdit:
 func _page_home(page: VBoxContainer) -> void:
 	var sm := _summary()
 	page.add_theme_constant_override("separation", 14)
+	var warning := save_warning(client.snapshot)
+	if warning != "":
+		var bar := CareerTheme.panel()
+		bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 10)
+		bar.add_child(line)
+		line.add_child(Icons.rect("warning", 20, CareerTheme.AMBER_WARN))
+		var said := CareerTheme.muted(warning, 14)
+		said.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		line.add_child(said)
+		page.add_child(bar)
 	# The slate and, beside it, how the studio stands.
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 18)
@@ -729,7 +744,7 @@ func _home_slate(page: VBoxContainer) -> void:
 		say.add_child(CareerTheme.muted("Start a project of your own, or develop an idea a director brings you.", 14))
 		var go := Button.new()
 		go.text = "Open Productions"
-		go.custom_minimum_size = Vector2(170, 40)
+		go.custom_minimum_size = Vector2(0, 40)
 		go.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		go.pressed.connect(func() -> void: show_page_named("Productions"))
 		say.add_child(go)
@@ -865,6 +880,12 @@ func _home_story(parent: Control, r: Dictionary) -> void:
 
 # What the studio can do next, read from the player's own read models.
 # Each step: {text, page?, button?, project_id?, run_id?, warn?}
+# The warning about a run whose cinemas sell out.
+func seats_step(run: Dictionary) -> Dictionary:
+	return {"text": "Seats are running out for %s. The cinemas can open early and late if you ask." % run.get("title", ""), "page": "CineBook", "button": "See the Shows",
+		"cinebook_run": int(run.get("id", 0)), "tab": CineBookPage.TABS[1], "warn": true}
+
+
 func next_steps() -> Array:
 	var steps: Array = []
 	var pitches := int(client.query({"kind": "pitches", "role": "pending", "limit": 1}).get("total", 0))
@@ -881,8 +902,7 @@ func next_steps() -> Array:
 			"booking": text = "CineBook is selling tickets for %s, opening %s." % [r.get("title", ""), String(r.get("release_at_date", ""))]
 			_: text = "%s is in cinemas: %s admissions so far." % [r.get("title", ""), PagedTable._group(int(r.get("admissions", 0)))]
 		if int(r.get("seats_short", 0) if r.get("seats_short") != null else 0) == 1:
-			steps.append({"text": "Seats are running out for %s. The cinemas can open early and late if you ask." % r.get("title", ""), "page": "CineBook", "button": "See the Shows",
-				"cinebook_run": int(r.get("id", 0)), "tab": CineBookPage.TABS[1], "warn": true})
+			steps.append(seats_step(r))
 		elif status == "playing":
 			steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
 		else:
@@ -901,6 +921,10 @@ func next_steps() -> Array:
 		match stage:
 			"development":
 				in_works += 1
+				if int(p.get("counters_waiting", 0)) > 0:
+					var asking := int(p.get("counters_waiting", 0))
+					steps.append({"text": "%s: %s other terms and wait%s for your answer until %s." % [title, "one person names" if asking == 1 else "%d people name" % asking, "s" if asking == 1 else "",
+						String(client.native.describe_minute(int(p.get("counter_until", 0))).get("long_date", ""))], "page": "Productions", "button": "Answer", "project_id": pid})
 				if int(p.get("required_open", 0)) > 0:
 					var waiting := int(p.get("offers_pending", 0))
 					steps.append({"text": "%s needs its director, writer and lead signed%s." % [title, " (%d offer(s) awaiting replies)" % waiting if waiting > 0 else ""],
@@ -1298,6 +1322,18 @@ func _show_mail(r: Dictionary) -> void:
 		look.text = "See Proposals" if asks else "Open Back Catalogue"
 		look.pressed.connect(func() -> void: open_catalogue(old_id, CataloguePage.TABS[1] if asks else ""))
 		_inbox_actions.add_child(look)
+	elif kind in ["offer_counter", "film_share"]:
+		var talks = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var talks_id := int(talks.get("project_id", 0)) if talks is Dictionary else 0
+		var to_film := Button.new()
+		to_film.text = "Open Project" if kind == "offer_counter" else "Open Its Finances"
+		to_film.pressed.connect(func() -> void:
+			if kind == "offer_counter":
+				open_project(talks_id)
+			else:
+				open_finances("Movie Finances")
+				_finances.show_film(talks_id))
+		_inbox_actions.add_child(to_film)
 	elif kind.begins_with("format."):
 		var info = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var pid := int(info.get("project_id", 0)) if info is Dictionary else 0
@@ -1810,6 +1846,18 @@ func _on_advanced(r: Dictionary) -> void:
 				app.toast("Time could not advance: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 7.0)
 
 
+## What Home says when a career may soon not be saved any more, or no earlier version can be kept (T7.5).
+static func save_warning(s: Dictionary) -> String:
+	var free := int(s.get("free_bytes", -1))
+	if String(s.get("copy_state", "")) == "damaged":
+		return "This save is damaged. Close it and go back to an earlier version under Load Career."
+	if free >= 0 and free < LOW_ROOM_BYTES:
+		return "Only %s are left on this device. When it is full, your career can't be saved any more." % LoadScreen.size_text(free)
+	if String(s.get("copy_state", "")) == "no_room":
+		return "There is too little room on this device to keep earlier versions of this career. The career itself is saved."
+	return ""
+
+
 func _on_export() -> void:
 	var sm := _summary()
 	var slug := ""
@@ -1822,7 +1870,7 @@ func _on_export() -> void:
 			var copy := FileAccess.open(path, FileAccess.READ)
 			app.toast("Saved a copy%s to %s" % ["" if copy == null else " (%s)" % LoadScreen.size_text(copy.get_length()), ProjectSettings.globalize_path(path)], CareerTheme.ICE_PASS, 6.0)
 		else:
-			app.toast("Export failed: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 7.0))
+			app.toast("Could not save a copy: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 7.0))
 
 
 func _on_menu() -> void:

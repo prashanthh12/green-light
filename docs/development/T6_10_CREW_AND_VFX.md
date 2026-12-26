@@ -58,21 +58,21 @@ Four older checks depended on luck, and the new worlds showed it. None of them h
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| CW (crew and effects), new | **14/14** | not run yet |
-| CO (countries) | **12/12** | not run yet |
-| CB (CineBook) | **11/11** | not run yet |
-| LT (the long term) | **16/16** | not run yet |
-| MD (news, rumours, showcases) | **17/17** | not run yet |
-| RR (re-releases) | **14/14** | not run yet |
-| FR (franchises) | **14/14** | not run yet |
-| AR (the other four rights) | **14/14** | not run yet |
-| OT (streaming) | **15/15** | not run yet |
-| CR (career) | **31/31** | not run yet |
-| ST (studio) | **18/18** | not run yet |
-| RL (release) | **21/21** | not run yet |
-| PF (premium formats) | **12/12** | not run yet |
-| AW (awards) | **10/10** | not run yet |
-| Godot smoke | **101/101** | not run yet |
+| CW (crew and effects), new | **14/14** | run later, with T7.5 |
+| CO (countries) | **12/12** | run later, with T7.5 |
+| CB (CineBook) | **11/11** | run later, with T7.5 |
+| LT (the long term) | **16/16** | run later, with T7.5 |
+| MD (news, rumours, showcases) | **17/17** | run later, with T7.5 |
+| RR (re-releases) | **14/14** | run later, with T7.5 |
+| FR (franchises) | **14/14** | run later, with T7.5 |
+| AR (the other four rights) | **14/14** | run later, with T7.5 |
+| OT (streaming) | **15/15** | run later, with T7.5 |
+| CR (career) | **31/31** | run later, with T7.5 |
+| ST (studio) | **18/18** | run later, with T7.5 |
+| RL (release) | **21/21** | run later, with T7.5 |
+| PF (premium formats) | **12/12** | run later, with T7.5 |
+| AW (awards) | **10/10** | run later, with T7.5 |
+| Godot smoke | **101/101** | run later, with T7.5 |
 
 - **T1 foundation suites:** 187/187 on Windows.
 - **Goldens:** created `4226d18bc7fbc250`, one year `2de9289957eb4d22`. They changed because every world now has more people and companies. A small world has 96 companies and 454 people.
@@ -80,7 +80,7 @@ Four older checks depended on luck, and the new worlds showed it. None of them h
 - **The smoke run in other worlds:** four of six worlds passed 101 of 101 (seeds 2036, 5, 7 and 11). Seeds 3 and 41 passed 100: no festival there ever got the three films it needs. The rules allow that, because the test world has only six rival studios.
 - **Pages:** the new parts were looked at on pictures at 100% and 130%.
 - **Timing on Windows:** the slowest month of seven years took 0.9 s in a small world on a quiet computer (budget 5 s). In ten-year worlds it took 2.9 to 5.0 s while two worlds ran at the same time.
-- **Not run:** the Pixel 7.
+- **Pixel 7:** not run at this step. All suites and page checks passed there on 2026-12-26 with the code of T7.5, and the worlds are the same as on Windows. That run found a mistake of this step: crew members had other birth dates on the phone. It was corrected in T7.5, see `T7_5_SAFE_SAVES.md`.
 
 ### New suite
 
@@ -116,5 +116,4 @@ Four older checks depended on luck, and the new worlds showed it. None of them h
 See ADR 0024. The main ones:
 
 - approval of pay, quality shares, the effect of music in each country, and the prices and delays of effects;
-- owning an effects company is an option for later;
-- the run on the Pixel 7.
+- owning an effects company is an option for later.

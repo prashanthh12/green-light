@@ -4,6 +4,7 @@
 #include "../../core/platform/utf8_path.h"
 #include "../sqlite/sqlite_configuration.h"
 #include "../sqlite/sqlite_statement.h"
+#include "../sqlite/sqlite_trouble.h"
 
 #include <algorithm>
 #include <chrono>
@@ -169,8 +170,8 @@ namespace greenlight::persistence::career
         if (version > latest)
         {
             return fail(error_message,
-                "Career schema version " + std::to_string(version) +
-                " is newer than this build supports (" + std::to_string(latest) + ").");
+                "This career was played with a newer version of the game (save version " + std::to_string(version) +
+                ", this game knows " + std::to_string(latest) + ").");
         }
 
         std::int64_t has_history = 0;
@@ -432,21 +433,20 @@ namespace greenlight::persistence::career
     CareerFileCheck validate_career_file(const std::string& path)
     {
         CareerFileCheck check;
-        auto reject = [&](std::string why)
+        const auto reject = [&](std::string why)
         {
-            check.ok = false;
             check.error = std::move(why);
             return check;
         };
 
         std::error_code ec;
         const std::filesystem::path p = core::platform::path_from_utf8(path);
-        if (path.empty() || !std::filesystem::is_regular_file(p, ec)) return reject("Save file not found or not a regular file.");
+        if (path.empty() || !std::filesystem::is_regular_file(p, ec)) return reject("There is no such file.");
         const auto size = std::filesystem::file_size(p, ec);
         if (ec) return reject("Unable to read save file size.");
         check.file_bytes = static_cast<std::uint64_t>(size);
-        if (size < 512U) return reject("Save file is too small to be a career database.");
-        if (static_cast<std::uint64_t>(size) > kMaxCareerFileBytes) return reject("Save file exceeds the maximum supported size.");
+        if (size < 512U) return reject("This file is not a career of this game.");
+        if (static_cast<std::uint64_t>(size) > kMaxCareerFileBytes) return reject("The file is larger than any career can be.");
 
         {
             std::ifstream in(p, std::ios::binary);
@@ -454,7 +454,7 @@ namespace greenlight::persistence::career
             in.read(header, 16);
             if (!in || std::string(header, 16) != std::string("SQLite format 3\0", 16))
             {
-                return reject("Save file is not a SQLite database.");
+                return reject("This file is not a career of this game.");
             }
         }
 
@@ -462,11 +462,31 @@ namespace greenlight::persistence::career
         if (!conn.open(path, false)) return reject("Unable to open save file: " + conn.last_error());
         // Untrusted file: never let its schema (views/triggers) invoke functions.
         if (!conn.execute("PRAGMA trusted_schema=OFF;")) return reject("Unable to harden save file connection.");
+        const std::uint64_t bytes = check.file_bytes;
+        check = validate_career_content(conn);
+        check.file_bytes = bytes;
+        return check;
+    }
+
+    CareerFileCheck validate_career_content(sqlite::SqliteConnection& conn)
+    {
+        CareerFileCheck check;
+        const auto reject = [&](std::string why)
+        {
+            check.ok = false;
+            check.error = std::move(why);
+            return check;
+        };
+        const auto damaged = [&](std::string why)
+        {
+            sqlite::note_trouble(sqlite::Trouble::Damaged);
+            return reject(std::move(why));
+        };
 
         std::string integrity;
         if (!conn.query_text("PRAGMA integrity_check(1);", integrity) || integrity != "ok")
         {
-            return reject("Save file failed integrity_check.");
+            return damaged("Save file failed integrity_check: " + integrity);
         }
 
         {
@@ -474,20 +494,20 @@ namespace greenlight::persistence::career
             bool has_row = false;
             bool done = false;
             if (!fk.is_valid() || !fk.step(has_row, done)) return reject("Unable to run foreign_key_check.");
-            if (has_row) return reject("Save file has foreign key violations.");
+            if (has_row) return damaged("Save file has foreign key violations.");
         }
 
         std::string err;
         int version = 0;
         if (!verify_migration_history(conn, career_migrations(), version, &err)) return reject(err);
-        if (version < 1) return reject("File is not a Greenlight career database.");
+        if (version < 1) return reject("This file is not a career of this game.");
         check.schema_version = version;
 
         std::uint64_t actual_sig = 0ULL;
         std::uint64_t expected_sig = 0ULL;
         if (!schema_signature(conn, actual_sig, &err)) return reject(err);
         if (!expected_schema_signature(version, expected_sig, &err)) return reject(err);
-        if (actual_sig != expected_sig) return reject("Save file schema objects do not match its declared version.");
+        if (actual_sig != expected_sig) return damaged("Save file schema objects do not match its declared version.");
 
         {
             auto stmt = conn.prepare(
@@ -496,7 +516,7 @@ namespace greenlight::persistence::career
                 "FROM career c WHERE c.id=1;");
             bool has_row = false;
             bool done = false;
-            if (!stmt.is_valid() || !stmt.step(has_row, done) || !has_row) return reject("Save file has no career record.");
+            if (!stmt.is_valid() || !stmt.step(has_row, done) || !has_row) return damaged("Save file has no career record.");
             check.career_uuid = stmt.column_text(0);
             check.display_name = stmt.column_text(1);
             check.current_minute = stmt.column_int64(2);
@@ -510,7 +530,7 @@ namespace greenlight::persistence::career
                 "(SELECT COALESCE(sum(debit_minor),0)-COALESCE(sum(credit_minor),0) FROM journal_line l WHERE l.entry_id=e.id)<>0;",
                 bad) || bad != 0)
         {
-            return reject("Save file ledger is unbalanced or has unposted entries.");
+            return damaged("Save file ledger is unbalanced or has unposted entries.");
         }
         if (check.schema_version >= 16 &&
             (!conn.query_int64(
@@ -519,18 +539,18 @@ namespace greenlight::persistence::career
                  bad) ||
              bad != 0))
         {
-            return reject("Save file balances do not match its ledger.");
+            return damaged("Save file balances do not match its ledger.");
         }
         if (!conn.query_int64(
                 "SELECT count(*) FROM scheduled_event, career WHERE state='pending' AND due_minute<career.current_minute;",
                 bad) || bad != 0)
         {
-            return reject("Save file has overdue unprocessed events.");
+            return damaged("Save file has overdue unprocessed events.");
         }
         if (!conn.query_int64("SELECT count(*) FROM company c WHERE NOT EXISTS(SELECT 1 FROM company_role r WHERE r.company_id=c.id);", bad) ||
             bad != 0)
         {
-            return reject("Save file has companies without a role.");
+            return damaged("Save file has companies without a role.");
         }
 
         check.ok = true;

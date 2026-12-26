@@ -47,6 +47,7 @@ Seconds for one month of game time, one world at a time on a quiet computer:
 | Large, 22 years old | | 4.5 to 5.9 |
 | Large, 100 years old | | **8.6** |
 
+- **On the Pixel 7** (measured on 2026-12-26 with the code of T7.5) a month in a large world of a hundred years takes 8.2 to 9.9 s, and the same months take 6.2 to 7.7 s on Windows.
 - The budget is 5 s for the medium world. The large world is not covered by it. It keeps to about 5 s for some twenty years and gets slower after that.
 - **Opening a save:** 0.06 s in the medium world, 0.2 s in the large one. After a forced stop in the middle of a month it takes 0.25 to 0.34 s.
 - **Memory** of the simulation: about 190 MB after opening an old save, and 425 MB at most when the large world ran for a hundred years without a break.
@@ -94,23 +95,23 @@ Films also get better over the decades: from 57 to 69 of 100 in the medium world
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| LC (long careers), new | **11/11** | not run yet |
-| CR (career) | **32/32** | not run yet |
-| PB (publicity) | **15/15** | not run yet |
-| CW (crew and effects) | **14/14** | not run yet |
-| CO (countries) | **12/12** | not run yet |
-| CB (CineBook) | **11/11** | not run yet |
-| LT (the long term) | **16/16** | not run yet |
-| MD (news, rumours, showcases) | **17/17** | not run yet |
-| RR (re-releases) | **14/14** | not run yet |
-| FR (franchises) | **14/14** | not run yet |
-| AR (the other four rights) | **14/14** | not run yet |
-| OT (streaming) | **15/15** | not run yet |
-| ST (studio) | **18/18** | not run yet |
-| RL (release) | **21/21** | not run yet |
-| PF (premium formats) | **12/12** | not run yet |
-| AW (awards) | **10/10** | not run yet |
-| Godot smoke, seeds 2036, 5, 7 and 11 | **107/107** each | not run yet |
+| LC (long careers), new | **11/11** | run later, with T7.5 |
+| CR (career) | **32/32** | run later, with T7.5 |
+| PB (publicity) | **15/15** | run later, with T7.5 |
+| CW (crew and effects) | **14/14** | run later, with T7.5 |
+| CO (countries) | **12/12** | run later, with T7.5 |
+| CB (CineBook) | **11/11** | run later, with T7.5 |
+| LT (the long term) | **16/16** | run later, with T7.5 |
+| MD (news, rumours, showcases) | **17/17** | run later, with T7.5 |
+| RR (re-releases) | **14/14** | run later, with T7.5 |
+| FR (franchises) | **14/14** | run later, with T7.5 |
+| AR (the other four rights) | **14/14** | run later, with T7.5 |
+| OT (streaming) | **15/15** | run later, with T7.5 |
+| ST (studio) | **18/18** | run later, with T7.5 |
+| RL (release) | **21/21** | run later, with T7.5 |
+| PF (premium formats) | **12/12** | run later, with T7.5 |
+| AW (awards) | **10/10** | run later, with T7.5 |
+| Godot smoke, seeds 2036, 5, 7 and 11 | **107/107** each | run later, with T7.5 |
 
 - **T1 foundation suites:** 187/187 on Windows.
 - **The archive changes nothing but details:** LC-002 plays the same career with and without it. Every speed change was checked by comparing whole worlds before and after, table by table.
@@ -118,7 +119,7 @@ Films also get better over the decades: from 57 to 69 of 100 in the medium world
 - **Older saves:** a save of schema 19 upgrades and catches up in steps (LC-009).
 - **Tests that looked at old payments one by one** in the suites above now look at the recent ones, and check old ones by their totals (`archive_checks.h`). Four worlds switch the archive off to keep checking every single payment: PF-011, PF-012, and those of CW and PB.
 - **Pages:** Load Career was looked at on a picture.
-- **Not run:** the Pixel 7.
+- **Pixel 7:** not run at this step. All suites and page checks passed there on 2026-12-26 with the code of T7.5, and the worlds are the same as on Windows. See `T7_5_SAFE_SAVES.md`.
 
 ### New tests
 
@@ -144,4 +145,4 @@ Films also get better over the decades: from 57 to 69 of 100 in the medium world
 - What rich studios do with their money (section 4), and with it whether a studio of the player can fail (ADR 0009).
 - **Speed of an old large world:** 8.6 s a month after a hundred years. A profile shows where most of the extra time goes: old streaming figures of rivals are still condensed one licence at a time (payments are done in bulk already), saving to the disk, and a few questions about news and film ideas that read all years. All three can be improved.
 - One update a day instead of one an hour for films that sell few tickets would save more.
-- The run on the Pixel 7. The log can take up to 150 MB of storage there while a career is open.
+- The log can take up to 150 MB of storage on a phone while a career is open.

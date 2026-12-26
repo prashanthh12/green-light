@@ -20,4 +20,5 @@ The same seed and rules must produce the same world on Windows (MSVC) and Androi
 ## Consequences
 
 - Adding, removing or reordering draws inside a handler changes results for that event kind only. Such changes must bump the rule version.
+- **Never draw two random numbers inside one sum or one call.** C++ lets each compiler choose which part it works out first, so Windows and Android can take them in a different order. Draw into named values, one after the other. Five places broke this rule until T7.5; the run on the Pixel 7 found it.
 - Cross-platform parity is guarded by golden fingerprints in CR-025. On Windows (MSVC), MVP / VRD / seed 2026 gives `c8c9a301983ec432` at creation and `f87be221e2b98deb` after one year. The Pixel 7 (Android 17, Clang ARM64) prints the same values; verified 2026-12-14.
