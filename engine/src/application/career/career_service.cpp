@@ -5,6 +5,8 @@
 #include "cinebook.h"
 #include "crew.h"
 #include "publicity.h"
+#include "cast_size.h"
+#include "film_shares.h"
 #include "studio_economy.h"
 #include "premium_formats.h"
 #include "ancillary_rights.h"
@@ -35,6 +37,7 @@ namespace greenlight::application::career
         namespace fs = std::filesystem;
         namespace pc = persistence::career;
         namespace plat = core::platform;
+        namespace sq = persistence::sqlite;
         using persistence::sqlite::SqliteConnection;
         using persistence::sqlite::SqliteDatabaseConfig;
 
@@ -53,16 +56,6 @@ namespace greenlight::application::career
             fs::remove(plat::with_suffix(p, "-wal"), ec);
             fs::remove(plat::with_suffix(p, "-shm"), ec);
             fs::remove(plat::with_suffix(p, "-journal"), ec);
-        }
-
-        std::string file_stamp()
-        {
-            std::string s = pc::utc_timestamp_now();
-            for (char& c : s)
-            {
-                if (c == ':' || c == '-') c = '_';
-            }
-            return s;
         }
 
         bool valid_command_id(const std::string& id)
@@ -97,21 +90,49 @@ namespace greenlight::application::career
             return r;
         }
 
+        bool not_a_career(std::string* error_message) { return fail(error_message, "This file is not a career of this game."); }
+
         bool pre_check_file(const fs::path& p, std::string* error_message)
         {
             std::error_code ec;
-            if (!fs::is_regular_file(p, ec)) return fail(error_message, "Save file not found or not a regular file.");
+            if (!fs::is_regular_file(p, ec)) return fail(error_message, "There is no such file.");
             const auto size = fs::file_size(p, ec);
-            if (ec || size < 512U) return fail(error_message, "Save file is too small to be a career database.");
-            if (static_cast<std::uint64_t>(size) > pc::kMaxCareerFileBytes) return fail(error_message, "Save file exceeds the maximum supported size.");
+            if (ec || size < 512U) return not_a_career(error_message);
+            if (static_cast<std::uint64_t>(size) > pc::kMaxCareerFileBytes) return fail(error_message, "The file is larger than any career can be.");
             std::ifstream in(p, std::ios::binary);
             char header[16] = {};
             in.read(header, 16);
             if (!in || std::string(header, 16) != std::string("SQLite format 3\0", 16))
             {
-                return fail(error_message, "Save file is not a SQLite database.");
+                return not_a_career(error_message);
             }
             return true;
+        }
+    }
+
+    const char* trouble_code(sq::Trouble trouble) noexcept
+    {
+        switch (trouble)
+        {
+        case sq::Trouble::DiskFull: return "disk_full";
+        case sq::Trouble::DiskError: return "disk_error";
+        case sq::Trouble::Damaged: return "save_damaged";
+        case sq::Trouble::WriteProtected: return "write_protected";
+        case sq::Trouble::None:
+        default: return "";
+        }
+    }
+
+    const char* trouble_text(sq::Trouble trouble) noexcept
+    {
+        switch (trouble)
+        {
+        case sq::Trouble::DiskFull: return "There is no room left on this device.";
+        case sq::Trouble::DiskError: return "This device could not read or write the save.";
+        case sq::Trouble::Damaged: return "The save is damaged.";
+        case sq::Trouble::WriteProtected: return "The save is write-protected.";
+        case sq::Trouble::None:
+        default: return "";
         }
     }
 
@@ -141,9 +162,132 @@ namespace greenlight::application::career
         register_long_term_handlers(calendar_);
         register_crew_handlers(calendar_);
         register_publicity_handlers(calendar_);
+        sq::keep_temporary_files_in(plat::utf8_from_path(root_));
+        finish_interrupted_saves(root_);
     }
 
     CareerService::~CareerService() { close_career(); }
+
+    void CareerService::read_trouble()
+    {
+        trouble_ = sq::trouble();
+        if (trouble_ != sq::Trouble::DiskError) return;
+        // Some systems call a full disk a failed write.
+        std::error_code ec;
+        const fs::space_info space = fs::space(root_, ec);
+        if (!ec && space.available < 1024U * 1024U) trouble_ = sq::Trouble::DiskFull;
+    }
+
+    bool CareerService::guarded(std::string* error_message, const std::function<bool(std::string*)>& work)
+    {
+        sq::forget_trouble();
+        trouble_ = sq::Trouble::None;
+        technical_.clear();
+        std::string e;
+        if (work(&e)) return true;
+        read_trouble();
+        if (trouble_ != sq::Trouble::None) technical_ = std::exchange(e, trouble_text(trouble_));
+        return fail(error_message, std::move(e));
+    }
+
+    bool CareerService::create_career(const domain::career::CareerSetup& setup, std::string& out_uuid, std::string* error_message, const CreateOptions& options)
+    {
+        return guarded(error_message, [&](std::string* e) { return create_unguarded(setup, out_uuid, e, options); });
+    }
+
+    bool CareerService::open_career(const std::string& uuid, std::string* error_message)
+    {
+        return guarded(error_message, [&](std::string* e) { return open_unguarded(uuid, e); });
+    }
+
+    bool CareerService::export_career(const std::string& destination_path, std::string* error_message)
+    {
+        return guarded(error_message, [&](std::string* e) { return export_unguarded(destination_path, e); });
+    }
+
+    ImportResult CareerService::import_career(const std::string& source_path, bool replace_existing)
+    {
+        ImportResult r;
+        r.ok = guarded(&r.error, [&](std::string* e) { return import_unguarded(source_path, replace_existing, r.uuid, e); });
+        if (trouble_ == sq::Trouble::Damaged)
+        {
+            r.error = "This file is damaged."; // it is not one of the player's careers
+            trouble_ = sq::Trouble::None;
+        }
+        return r;
+    }
+
+    CommandResult CareerService::execute(const CareerCommand& command, const std::atomic<bool>* cancel_requested, const AdvanceProgress& progress)
+    {
+        CommandResult r;
+        guarded(nullptr, [&](std::string* e) {
+            r = execute_unguarded(command, cancel_requested, progress);
+            *e = r.error;
+            return r.ok;
+        });
+        if (!r.ok && trouble_ != sq::Trouble::None) // not the player's request was wrong, but the disk or the save
+        {
+            r.status = "failed";
+            r.error_code = trouble_code(trouble_);
+            r.error = trouble_text(trouble_);
+            r.technical = technical_;
+        }
+        keeper_.ask();
+        return r;
+    }
+
+    std::vector<SaveCopy> CareerService::list_copies(const fs::path& root, const std::string& uuid)
+    {
+        return is_safe_uuid(uuid) ? list_save_copies(root / uuid, true) : std::vector<SaveCopy>();
+    }
+
+    bool CareerService::return_to_copy(const std::string& uuid, const std::string& file, std::string* error_message, bool stop_between)
+    {
+        return guarded(error_message, [&](std::string* e) {
+            if (!is_safe_uuid(uuid)) return fail(e, "Invalid career identifier.");
+            if (uuid == open_uuid_) return fail(e, "Close the career first.");
+            const fs::path dir = root_ / uuid, copy = save_copy_path(dir, file);
+            if (copy.empty()) return fail(e, "This version is not there any more.");
+            const fs::path ready = ready_save_path(dir);
+            {
+                SqliteConnection source;
+                if (!source.open(plat::utf8_from_path(copy), false)) return fail(e, source.last_error());
+                sq::SqliteBackupOptions options;
+                options.check = [&uuid](SqliteConnection& c, std::string* why)
+                {
+                    const pc::CareerFileCheck check = pc::validate_career_content(c);
+                    return check.ok ? check.career_uuid == uuid || fail(why, "This version belongs to another career.") : fail(why, check.error);
+                };
+                if (!sq::backup_sqlite_database(source, plat::utf8_from_path(ready), options, nullptr, e)) return false;
+            }
+            if (!install_ready_save(dir, CopyKind::BeforeReturn, e, stop_between))
+            {
+                if (!stop_between) remove_save_files(ready);
+                return false;
+            }
+            trim_save_copies(dir, copy_rules_.value_or(CopyRules()));
+            return true;
+        });
+    }
+
+    bool CareerService::delete_copy(const std::string& uuid, const std::string& file, std::string* error_message)
+    {
+        return guarded(error_message, [&](std::string* e) {
+            const fs::path copy = is_safe_uuid(uuid) ? save_copy_path(root_ / uuid, file) : fs::path();
+            if (copy.empty()) return fail(e, "This version is not there any more.");
+            return remove_save_files(copy) || fail(e, "The file is in use.");
+        });
+    }
+
+    bool CareerService::delete_career(const std::string& uuid, std::string* error_message)
+    {
+        return guarded(error_message, [&](std::string* e) {
+            std::error_code ec;
+            if (!is_safe_uuid(uuid) || !fs::is_directory(root_ / uuid, ec)) return fail(e, "Career not found.");
+            if (uuid == open_uuid_) return fail(e, "Close the career first.");
+            return delete_save(root_ / uuid, e);
+        });
+    }
 
     bool CareerService::is_safe_uuid(const std::string& s)
     {
@@ -198,10 +342,32 @@ namespace greenlight::application::career
             const std::string name = plat::utf8_from_path(it->path().filename());
             if (!it->is_directory(ec) || !is_safe_uuid(name)) continue;
             const fs::path db = it->path() / kCareerFile;
-            if (!fs::is_regular_file(db, ec)) continue;
+            std::error_code there;
+            const bool found = fs::is_regular_file(db, there);
+            const std::vector<SaveCopy> copies = list_save_copies(it->path(), false);
+            if ((!found && copies.empty()) || save_is_going(it->path())) continue;
 
             CareerListing l;
             l.uuid = name;
+            l.copies = static_cast<std::int64_t>(copies.size());
+            for (const SaveCopy& c : copies) l.copies_bytes += c.size_bytes;
+            const auto from_copy = [&](std::string why) // a career that cannot be read has its name from its newest copy
+            {
+                l.error = std::move(why);
+                for (const SaveCopy& c : list_save_copies(it->path(), true))
+                {
+                    if (!c.readable) continue;
+                    l.studio_name = c.studio_name;
+                    break;
+                }
+            };
+            if (!found)
+            {
+                l.modified_unix = copies.front().made_unix;
+                from_copy("The save is missing.");
+                out.push_back(std::move(l));
+                continue;
+            }
             std::error_code tec;
             auto t = fs::last_write_time(db, tec);
             const fs::path wal = plat::with_suffix(db, "-wal");
@@ -235,12 +401,12 @@ namespace greenlight::application::career
                 }
                 else
                 {
-                    l.error = "Career record unreadable.";
+                    from_copy(trouble_text(sq::Trouble::Damaged));
                 }
             }
             else
             {
-                l.error = conn.last_error();
+                from_copy(conn.last_error());
             }
             out.push_back(std::move(l));
         }
@@ -252,8 +418,8 @@ namespace greenlight::application::career
         return out;
     }
 
-    bool CareerService::create_career(const domain::career::CareerSetup& setup, std::string& out_uuid,
-                                      std::string* error_message, const CreateOptions& options)
+    bool CareerService::create_unguarded(const domain::career::CareerSetup& setup, std::string& out_uuid,
+                                         std::string* error_message, const CreateOptions& options)
     {
         WorldBuildResult built = build_career_world(setup);
         if (!built.ok) return fail(error_message, built.error);
@@ -301,6 +467,8 @@ namespace greenlight::application::career
             if (!ensure_publicity(conn, &e)) return e;
             if (!ensure_studio_economy(conn, &e)) return e;
             if (!ensure_businesses(conn, &e)) return e;
+            if (!ensure_cast_size(conn, &e)) return e;
+            if (!ensure_film_shares(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -315,7 +483,7 @@ namespace greenlight::application::career
         if (ec) return discard("Unable to publish career database: " + ec.message());
 
         out_uuid = uuid;
-        return open_career(uuid, error_message);
+        return open_unguarded(uuid, error_message);
     }
 
     bool CareerService::open_reader(std::string* error_message)
@@ -330,7 +498,7 @@ namespace greenlight::application::career
         return true;
     }
 
-    bool CareerService::open_career(const std::string& uuid, std::string* error_message)
+    bool CareerService::open_unguarded(const std::string& uuid, std::string* error_message)
     {
         close_career();
         if (!is_safe_uuid(uuid)) return fail(error_message, "Invalid career identifier.");
@@ -348,8 +516,7 @@ namespace greenlight::application::career
             close_career();
             return fail(error_message, e);
         }
-        fs::create_directories(root_ / uuid / "backups", ec);
-        const fs::path backup = root_ / uuid / "backups" / ("pre_migration_" + file_stamp() + ".sqlite3");
+        const fs::path backup = new_save_copy_path(root_ / uuid, CopyKind::BeforeUpdate);
         pc::MigrationReport report;
         if (!pc::migrate_career_database(writer_, pc::career_migrations(), plat::utf8_from_path(backup), &report, &e))
         {
@@ -442,6 +609,16 @@ namespace greenlight::application::career
             close_career();
             return fail(error_message, e);
         }
+        if (!ensure_cast_size(writer_, &e)) // careers that predate T7.6
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_film_shares(writer_, &e)) // careers that predate T7.7
+        {
+            close_career();
+            return fail(error_message, e);
+        }
         pc::CareerState state;
         if (!pc::read_career_state(writer_, state, &e) || state.uuid != uuid)
         {
@@ -456,11 +633,14 @@ namespace greenlight::application::career
         }
         // Without the thread the writer copies its log itself, as SQLite does by default: slower, and just as safe.
         checkpointer_.start(writer_, plat::utf8_from_path(db), nullptr);
+        if (!report.backup_path.empty()) trim_save_copies(root_ / uuid, copy_rules_.value_or(CopyRules()));
+        if (copy_rules_.has_value()) keeper_.start(root_ / uuid, *copy_rules_);
         return true;
     }
 
     void CareerService::close_career() noexcept
     {
+        keeper_.stop();
         checkpointer_.stop();
         reader_.close();
         if (writer_.is_open())
@@ -504,8 +684,8 @@ namespace greenlight::application::career
         return true;
     }
 
-    CommandResult CareerService::execute(const CareerCommand& cmd, const std::atomic<bool>* cancel_requested,
-                                         const AdvanceProgress& progress)
+    CommandResult CareerService::execute_unguarded(const CareerCommand& cmd, const std::atomic<bool>* cancel_requested,
+                                                   const AdvanceProgress& progress)
     {
         if (!is_open()) return rejected("no_career", "No career is open.");
         if (!valid_command_id(cmd.command_id)) return rejected("invalid_command", "Command id must be 1-64 characters [A-Za-z0-9._:-].");
@@ -767,7 +947,7 @@ namespace greenlight::application::career
                                    [&](StudioContext& ctx) { return apply_studio_action(ctx, company_id, action, args); });
     }
 
-    bool CareerService::export_career(const std::string& destination_path, std::string* error_message)
+    bool CareerService::export_unguarded(const std::string& destination_path, std::string* error_message)
     {
         if (!is_open()) return fail(error_message, "No career is open.");
         if (destination_path.empty()) return fail(error_message, "Export path is empty.");
@@ -795,25 +975,27 @@ namespace greenlight::application::career
         return true;
     }
 
-    ImportResult CareerService::import_career(const std::string& source_path, bool replace_existing)
+    bool CareerService::import_unguarded(const std::string& source_path, bool replace_existing, std::string& out_uuid, std::string* error_message)
     {
-        ImportResult result;
-        if (!pre_check_file(plat::path_from_utf8(source_path), &result.error)) return result;
+        if (!pre_check_file(plat::path_from_utf8(source_path), error_message)) return false;
 
         std::error_code ec;
         fs::create_directories(root_, ec);
         const fs::path staging = root_ / (".import-" + generate_uuid() + ".sqlite3");
-        auto reject = [&](std::string why)
+        const auto reject = [&](std::string why)
         {
-            remove_db_files(staging);
-            result.ok = false;
-            result.error = std::move(why);
-            return result;
+            remove_save_files(staging);
+            return fail(error_message, std::move(why));
         };
 
         // Work on a private copy: the source file is never written to.
         fs::copy_file(plat::path_from_utf8(source_path), staging, fs::copy_options::overwrite_existing, ec);
-        if (ec) return reject("Unable to read save file: " + ec.message());
+        if (ec)
+        {
+            if (ec == std::errc::no_space_on_device) sq::note_trouble(sq::Trouble::DiskFull);
+            return reject("The file could not be read: " + ec.message());
+        }
+        fs::permissions(staging, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::add, ec); // the source may be write-protected
         bool opened = false;
         {
             // Scoped so the handle is released before any cleanup (Windows cannot delete open files).
@@ -821,33 +1003,30 @@ namespace greenlight::application::career
             opened = c.open(plat::utf8_from_path(staging)) && c.execute("PRAGMA trusted_schema=OFF;") &&
                      c.execute("PRAGMA journal_mode=DELETE;");
         }
-        if (!opened) return reject("Save file could not be opened as a database.");
+        if (!opened) return reject("This file could not be opened as a career.");
         const pc::CareerFileCheck check = pc::validate_career_file(plat::utf8_from_path(staging));
         if (!check.ok) return reject(check.error);
         if (check.career_uuid == open_uuid_) return reject("Close this career before importing a copy over it.");
 
         const fs::path dir = root_ / check.career_uuid;
-        const fs::path final_path = dir / kCareerFile;
-        if (fs::exists(final_path, ec))
-        {
-            if (!replace_existing) return reject("A career with this identity already exists.");
-            fs::create_directories(dir / "backups", ec);
-            const fs::path keep = dir / "backups" / ("replaced_" + file_stamp() + ".sqlite3");
-            std::string e;
-            bool backed_up = false;
-            {
-                SqliteConnection existing;
-                backed_up = existing.open(plat::utf8_from_path(final_path)) &&
-                            persistence::sqlite::backup_sqlite_database(existing, plat::utf8_from_path(keep), &e);
-            }
-            if (!backed_up) return reject("Unable to back up the career being replaced: " + e);
-            remove_db_files(final_path);
-        }
+        // A career that was being deleted has to go first, or its mark would take the new one along at the next start.
+        std::string going;
+        if (save_is_going(dir) && !delete_save(dir, &going)) return reject(std::move(going));
+        const bool there = fs::exists(dir / kCareerFile, ec) || !list_save_copies(dir, false).empty();
+        if (there && !replace_existing) return reject("A career with this identity already exists.");
         fs::create_directories(dir, ec);
-        fs::rename(staging, final_path, ec);
+        const fs::path ready = ready_save_path(dir);
+        remove_save_files(ready);
+        fs::rename(staging, ready, ec);
         if (ec) return reject("Unable to install imported career: " + ec.message());
-        result.ok = true;
-        result.uuid = check.career_uuid;
-        return result;
+        // The career that is there is moved aside, not copied: that also works when it is damaged (T7.5).
+        if (!install_ready_save(dir, CopyKind::BeforeImport, error_message))
+        {
+            remove_save_files(ready);
+            return false;
+        }
+        trim_save_copies(dir, copy_rules_.value_or(CopyRules()));
+        out_uuid = check.career_uuid;
+        return true;
     }
 }

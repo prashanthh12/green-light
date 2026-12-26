@@ -50,6 +50,7 @@ namespace greenlight::persistence::career
             {kAccountMerchandiseRights, "Merchandise rights", "revenue"},
             {kAccountCrossovers, "Characters lent to other studios", "revenue"},
             {kAccountEffects, "Visual effects", "expense"},
+            {kAccountFilmShares, "Film shares", "expense"},
             {kAccountEffectsRevenue, "Effects work", "revenue"},
             {kAccountCompanySales, "Company sales", "revenue"},
             {kAccountRightsPurchases, "Film rights bought", "expense"},

@@ -1,3 +1,5 @@
+#include "cast_size.h"
+#include "film_shares.h"
 #include "crew.h"
 #include "publicity.h"
 #include "studio_operations.h"
@@ -20,6 +22,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -483,7 +486,27 @@ namespace greenlight::application::career
             StudioArgs args;
             args.role_id = role_id;
             args.person_id = chosen.id;
-            args.amount_minor = chosen.fee * (100 + prof.risk / 1000) / 100;
+            std::int64_t fee = chosen.fee;
+            if (shares_for_role(role_kind))
+            {
+                // T7.7: careful studios would rather pay a star out of what the film earns.
+                std::int64_t fame = 0, room = 0;
+                if (!share_fame(conn, chosen.id, c.id, fame, e)) return false;
+                if (fame >= kShareFame && uniform_i64(ctx.rng(), 0, 99) < kRivalSharePct + (10'000 - prof.risk) * kRivalCarefulPct / 10'000)
+                {
+                    if (!share_room(conn, p.id, 0, room, e)) return false;
+                    const std::int64_t share = std::min(usual_share_bp(fame, ShareFrom::Costs), room / kShareStepBp * kShareStepBp);
+                    BudgetTier tier = BudgetTier::Micro;
+                    parse_budget_tier(p.budget_tier, tier);
+                    if (share > 0)
+                    {
+                        fee = fee_beside_share(fee, share_worth(tier, p.production_budget, share, ShareFrom::Costs));
+                        args.share_bp = share;
+                        args.share_from = share_from_code(ShareFrom::Costs);
+                    }
+                }
+            }
+            args.amount_minor = fee * (100 + prof.risk / 1000) / 100;
             (void)apply_studio_action(ctx, c.id, StudioAction::MakeOffer, args);
             return true;
         }
@@ -522,7 +545,7 @@ namespace greenlight::application::career
             bool required_open = false;
             {
                 Sql q(conn,
-                    "SELECT r.id,r.role_kind,r.required FROM project_role r WHERE r.project_id=? "
+                    "SELECT r.id,r.role_kind,r.required FROM project_role r WHERE r.project_id=? AND r.dropped_at IS NULL "
                     "AND NOT EXISTS(SELECT 1 FROM talent_contract k WHERE k.project_role_id=r.id AND k.status<>'terminated') ORDER BY r.id;");
                 q.i(p.id);
                 while (q.next())
@@ -531,6 +554,12 @@ namespace greenlight::application::career
                     required_open = required_open || q.col_i(2) != 0;
                 }
                 if (!q.ok()) return q.fail_into(e);
+            }
+            // A large cast shares what a cast of the usual size is paid (ADR 0031).
+            std::map<std::string, std::int64_t> parts;
+            for (const PartRange& r : kPartRanges)
+            {
+                if (!count_parts(conn, p.id, r.role_kind, parts[r.role_kind], e)) return false;
             }
             for (const OpenRole& role : open)
             {
@@ -543,6 +572,7 @@ namespace greenlight::application::career
                 const std::int64_t share = role.kind == "director" || role.kind == "lead_actor" ? 4 : 8;
                 std::int64_t cap = std::max<std::int64_t>(0, available) / 10000 * prof.risk / share;
                 if (realistic(market.scale)) cap = std::min(cap, p.production_budget / 100 * (share == 4 ? kNpcStarPayPct : (is_crew_role(role.kind) ? kNpcCrewPayPct : kNpcOtherPayPct)));
+                if (const PartRange* usual = part_range(role.kind); usual != nullptr && parts[role.kind] > usual->usual) cap = cap * usual->usual / parts[role.kind];
                 if (!cast_role(ctx, market, c, prof, p, role.id, role.kind, cap, price, e)) return false;
             }
             if (!required_open && estimate.has_value() && !rewriting)
@@ -701,7 +731,7 @@ namespace greenlight::application::career
             // Directors are the scarce resource: a studio that is still looking for one does not open another project.
             {
                 Sql q(ctx.conn(),
-                    "SELECT count(*) FROM project p JOIN project_role r ON r.project_id=p.id AND r.role_kind='director' "
+                    "SELECT count(*) FROM project p JOIN project_role r ON r.project_id=p.id AND r.role_kind='director' AND r.required=1 "
                     "WHERE p.lead_company_id=? AND p.stage='development' AND NOT EXISTS("
                     "SELECT 1 FROM talent_contract k WHERE k.project_role_id=r.id AND k.status<>'terminated');");
                 q.i(c.id);

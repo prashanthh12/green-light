@@ -252,6 +252,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -494,7 +504,7 @@ namespace
         ac::CareerService svc(root);
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Indie), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 22 && scalar(c, "PRAGMA user_version;") == 22, "schema 22");
+        CHECK(pc::latest_career_schema_version() == 24 && scalar(c, "PRAGMA user_version;") == 24, "schema 24");
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=31;") == "t6-crew-1/provisional", "the rules are recorded as provisional");
         const std::pair<const char*, std::int64_t> share[] = {{"cinematographer", ac::kCinematographersPct}, {"composer", ac::kComposersPct}, {"editor", ac::kEditorsPct}};
         for (const auto& [kind, pct] : share)
@@ -581,7 +591,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = old.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 22 && state_of(old).current_minute == now, "upgraded, at the same minute");
+        CHECK(scalar(c, "PRAGMA user_version;") == 24 && state_of(old).current_minute == now, "upgraded, at the same minute");
         CHECK(text_scalar(c, "SELECT (SELECT count(*) FROM talent_contract)||':'||(SELECT count(*) FROM talent_offer)||':'||(SELECT count(*) FROM project);") == expected, "everything kept");
         CHECK(text_scalar(c, "SELECT group_concat(id||role_kind||required,',') FROM (SELECT * FROM project_role WHERE role_kind NOT IN('cinematographer','composer','editor') ORDER BY id);") == roles, "the roles are as they were");
         CHECK(scalar(c, "SELECT count(*) FROM person_profession WHERE profession='composer';") > 0 && scalar(c, "SELECT count(*) FROM effects_house;") >= ac::kFewestHouses, "people and companies have joined");

@@ -380,7 +380,7 @@ namespace greenlight::persistence::career
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
                     "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
-                    "(SELECT p.name FROM movie_credit mc JOIN person p ON p.id=mc.person_id WHERE mc.movie_id=mv.id AND mc.role_kind='director') AS director,"
+                    "(SELECT group_concat(p.name,' & ' ORDER BY mc.billing_order) FROM movie_credit mc JOIN person p ON p.id=mc.person_id WHERE mc.movie_id=mv.id AND mc.role_kind='director') AS director,"
                     "(SELECT p.name FROM movie_credit mc JOIN person p ON p.id=mc.person_id WHERE mc.movie_id=mv.id AND mc.role_kind='lead_actor' AND mc.billing_order=1) AS lead_actor";
                 q.from =
                     "movie mv JOIN project pr ON pr.id=mv.project_id JOIN company co ON co.id=pr.lead_company_id "
@@ -500,6 +500,8 @@ namespace greenlight::persistence::career
                     "(SELECT count(*) FROM project_role ro WHERE ro.project_id=pr.id AND ro.required=1 AND NOT EXISTS(SELECT 1 FROM talent_contract k "
                     " WHERE k.project_role_id=ro.id AND k.status<>'terminated')) AS required_open,"
                     "(SELECT count(*) FROM talent_offer o JOIN project_role ro ON ro.id=o.project_role_id WHERE ro.project_id=pr.id AND o.status='pending') AS offers_pending,"
+                    "(SELECT count(*) FROM talent_offer o JOIN project_role ro ON ro.id=o.project_role_id JOIN offer_counter n ON n.offer_id=o.id AND n.answer IS NULL WHERE ro.project_id=pr.id) AS counters_waiting,"
+                    "(SELECT min(n.valid_until) FROM talent_offer o JOIN project_role ro ON ro.id=o.project_role_id JOIN offer_counter n ON n.offer_id=o.id AND n.answer IS NULL WHERE ro.project_id=pr.id) AS counter_until,"
                     "COALESCE((SELECT sum(l.credit_minor) FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id "
                     " WHERE e.business_group='project:'||pr.id AND a.code='1000'),0) AS spent_minor,"
                     "COALESCE((SELECT sum(m.remaining_minor) FROM commitment m WHERE m.project_id=pr.id AND m.status='open'),0) AS committed_minor,"
@@ -534,7 +536,7 @@ namespace greenlight::persistence::career
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
                     "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
-                    "(SELECT p.name FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
+                    "(SELECT group_concat(p.name,' & ' ORDER BY ro.billing_order) FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
                     " WHERE k.project_id=pr.id AND ro.role_kind='director' AND k.status<>'terminated') AS director,"
                     "(SELECT p.name FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
                     " WHERE k.project_id=pr.id AND ro.role_kind='lead_actor' AND ro.billing_order=1 AND k.status<>'terminated') AS lead_actor";
@@ -559,16 +561,20 @@ namespace greenlight::persistence::career
                     "ro.id,ro.project_id,ro.role_kind,ro.billing_order,ro.required,"
                     "k.id AS contract_id,k.person_id,(SELECT p.name FROM person p WHERE p.id=k.person_id) AS person_name,k.fee_minor,k.status AS contract_status,"
                     "o.id AS offer_id,o.person_id AS offer_person_id,(SELECT p.name FROM person p WHERE p.id=o.person_id) AS offer_person_name,"
+                    "s.share_bp,s.share_from,s.paid_minor AS share_paid_minor,o.share_bp AS offer_share_bp,o.share_from AS offer_share_from,"
+                    "n.round AS counter_round,n.fee_minor AS counter_fee_minor,n.share_bp AS counter_share_bp,n.share_from AS counter_share_from,n.takes_offer,n.valid_until AS counter_until,"
                     "o.fee_minor AS offer_fee_minor,o.created_at AS offered_at,ch.character_id,sc.name AS character_name,(pr.stage='development' OR (pr.stage='preproduction' AND ro.role_kind IN('cinematographer','composer','editor')) OR (pr.stage='shooting' AND ro.role_kind IN('composer','editor'))) AS can_fill," +
                     last_performer("ch.character_id", "a.person_id", "AND mv.project_id<>ro.project_id") + " AS performer_id," +
                     last_performer("ch.character_id", "p.name", "AND mv.project_id<>ro.project_id") + " AS performer_name";
                 q.from = "project_role ro JOIN project pr ON pr.id=ro.project_id "
                          "LEFT JOIN talent_contract k ON k.project_role_id=ro.id AND k.status<>'terminated' "
                          "LEFT JOIN talent_offer o ON o.project_role_id=ro.id AND o.status='pending' "
+                         "LEFT JOIN film_share s ON s.contract_id=k.id LEFT JOIN offer_counter n ON n.offer_id=o.id AND n.answer IS NULL "
                          "LEFT JOIN project_character ch ON ch.project_role_id=ro.id LEFT JOIN story_character sc ON sc.id=ch.character_id";
                 q.where.push_back(own_project);
+                q.where.push_back("ro.dropped_at IS NULL");
                 add_int_filter(q, "ro.project_id=?", r.entity_id);
-                q.sorts = {{"role", "ro.id"}};
+                q.sorts = {{"role", "(CASE ro.role_kind WHEN 'director' THEN 100 WHEN 'writer' THEN 200 WHEN 'lead_actor' THEN 300 WHEN 'supporting_actor' THEN 400 WHEN 'cinematographer' THEN 500 WHEN 'composer' THEN 600 ELSE 700 END+ro.billing_order)"}};
                 q.default_sort = "role";
                 q.tiebreak = "ro.id";
                 return true;
@@ -673,7 +679,8 @@ namespace greenlight::persistence::career
             {
                 q.select =
                     "o.id,ro.project_id,pr.working_title AS project_title,ro.role_kind,ro.billing_order,o.person_id,p.name AS person_name,"
-                    "o.fee_minor,o.currency_code,o.status,o.created_at,o.responded_at,o.response_reason";
+                    "o.fee_minor,o.currency_code,o.status,o.created_at,o.responded_at,o.response_reason,o.share_bp,o.share_from,o.round,"
+                    "(SELECT count(*) FROM offer_counter n WHERE n.offer_id=o.id AND n.answer IS NULL) AS counter_waiting";
                 q.from = "talent_offer o JOIN project_role ro ON ro.id=o.project_role_id JOIN project pr ON pr.id=ro.project_id "
                          "JOIN person p ON p.id=o.person_id";
                 q.where.push_back("o.company_id=" + player);
@@ -683,6 +690,23 @@ namespace greenlight::persistence::career
                 q.default_sort = "created";
                 q.default_ascending = false;
                 q.tiebreak = "o.id DESC";
+                return true;
+            }
+            if (r.kind == "film_shares")
+            {
+                // T7.7: who gets a part of what the player's films earn in cinemas.
+                q.select =
+                    "s.contract_id AS id,s.project_id,COALESCE((SELECT mv.title FROM movie mv WHERE mv.project_id=s.project_id),pr.working_title) AS project_title,ro.role_kind,s.person_id,p.name AS person_name,"
+                    "s.share_bp,s.share_from,s.currency_code,s.earned_minor,s.paid_minor,s.earned_minor-s.paid_minor AS owed_minor,s.first_paid_at,pr.stage,"
+                    "CASE WHEN s.share_bp%100=0 THEN (s.share_bp/100)||'%' ELSE printf('%.1f%%',s.share_bp/100.0) END||CASE s.share_from WHEN 'first_day' THEN ' from the first day' ELSE ' after costs' END AS share_text";
+                q.from = "film_share s JOIN talent_contract k ON k.id=s.contract_id AND k.status<>'terminated' JOIN project pr ON pr.id=s.project_id JOIN project_role ro ON ro.id=k.project_role_id "
+                         "JOIN person p ON p.id=s.person_id";
+                q.where.push_back("s.company_id=" + player);
+                if (r.entity_id > 0) add_int_filter(q, "s.project_id=?", r.entity_id);
+                q.sorts = {{"signed", "s.contract_id"}, {"film", "project_title COLLATE NOCASE"}, {"share", "s.share_bp"}, {"paid", "s.paid_minor"}};
+                q.default_sort = "signed";
+                q.default_ascending = false;
+                q.tiebreak = "s.contract_id DESC";
                 return true;
             }
             if (r.kind == "contracts")

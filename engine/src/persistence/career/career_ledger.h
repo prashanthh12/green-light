@@ -52,6 +52,7 @@ namespace greenlight::persistence::career
     // T6.10 visual effects (ADR 0024)
     inline constexpr const char* kAccountEffects = "5250";
     inline constexpr const char* kAccountEffectsRevenue = "4550";
+    inline constexpr const char* kAccountFilmShares = "5150"; // T7.7: what directors and leads get of a film (ADR 0032)
     inline constexpr const char* kAccountCompanySales = "4900";
     inline constexpr const char* kAccountRightsPurchases = "5900";
     inline constexpr const char* kAccountCompanyOperations = "5950";

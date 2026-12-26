@@ -25,6 +25,12 @@ namespace greenlight::persistence::sqlite
     };
 
     /**
+     * Where the library puts temporary files, except on Windows, where every account has a folder for them. Counts
+     * once, for the whole program, and before anything else uses the library.
+     */
+    void keep_temporary_files_in(const std::string& folder) noexcept;
+
+    /**
      * Non-copyable, movable RAII wrapper around an on-disk sqlite3 connection.
      * It has no lock of its own: only one thread may use a connection at any time.
      */

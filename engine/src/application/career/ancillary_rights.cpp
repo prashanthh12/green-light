@@ -554,7 +554,9 @@ namespace greenlight::application::career
 
         bool schedule_turn(StudioContext& ctx, std::int64_t talk_id, std::int64_t revision, std::int64_t days_lo, std::int64_t days_hi, std::string* e)
         {
-            const std::int64_t due = cal::start_of_day(ctx.now()) + uniform_i64(ctx.rng(), days_lo, days_hi) * kDay + uniform_i64(ctx.rng(), 9, 17) * 60;
+            // drawn one after the other: inside one sum each compiler may choose its own order
+            const std::int64_t days = uniform_i64(ctx.rng(), days_lo, days_hi), hour = uniform_i64(ctx.rng(), 9, 17);
+            const std::int64_t due = cal::start_of_day(ctx.now()) + days * kDay + hour * 60;
             return ctx.schedule(due, kPriorityRightsTurn, kEventRightsTurn, talk_id, "{\"revision\":" + num(revision) + "}", e);
         }
 

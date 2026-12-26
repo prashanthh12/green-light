@@ -41,6 +41,8 @@ namespace godot
 
         // Career library and setup (synchronous, read-only)
         Array list_careers() const;
+        // T7.5: earlier versions of a career, newest first, with their dates.
+        Array list_copies(const String &uuid) const;
         Array get_home_market_choices(int32_t start_year) const;
         Dictionary get_setup_limits() const;
         Dictionary validate_setup(const Dictionary &setup) const;
@@ -58,6 +60,8 @@ namespace godot
         int64_t submit_studio_command(const String &command_id, const String &action, const Dictionary &args,
                                       int64_t expected_revision);
         Dictionary get_talent_quote(int64_t person_id, const String &role_kind);
+        Dictionary get_team_fame(int64_t project_id);
+        Dictionary get_share_quote(int64_t role_id, int64_t person_id);
         Dictionary get_studio_catalogue() const;
         /** T4: would this distributor take the film in this market (public forecast only)? */
         Dictionary get_distribution_quote(int64_t project_id, int64_t market_id, int64_t distributor_id);
@@ -85,6 +89,10 @@ namespace godot
         Dictionary get_founding_quote(const String &role, int64_t market_id, int64_t size);
         int64_t submit_export(const String &destination_path);
         int64_t submit_import(const String &source_path, bool replace_existing = false);
+        // T7.5: these need the career to be closed. `file` is a name list_copies gave.
+        int64_t submit_return_to_copy(const String &uuid, const String &file);
+        int64_t submit_delete_copy(const String &uuid, const String &file);
+        int64_t submit_delete_career(const String &uuid);
         void request_cancel();
         Array poll_completed_jobs(int32_t max_count = 16);
 

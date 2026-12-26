@@ -260,6 +260,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -669,7 +679,7 @@ namespace
         ac::CareerService svc(fresh_dir("bz001"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 22 && scalar(c, "PRAGMA user_version;") == 22, "migration 022 is the latest");
+        CHECK(pc::latest_career_schema_version() == 24 && scalar(c, "PRAGMA user_version;") == 24, "migration 024 is the latest");
         CHECK(text_scalar(c, "SELECT module||'/'||version||'/'||status FROM rule_version WHERE id=34;") == "businesses/t7-business-1/provisional", "the rule is there and provisional");
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM ownership)+(SELECT count(*) FROM business_year)+(SELECT count(*) FROM business_month)+(SELECT count(*) FROM music_label);") == 0, "nobody owns anything on the first day");
         const std::vector<ac::Business> all = companies(svc);
@@ -1410,7 +1420,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 22 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=34;") == 1, "upgraded to schema 22");
+        CHECK(scalar(c, "PRAGMA user_version;") == 24 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=34;") == 1, "upgraded to schema 24");
         CHECK(scalar(c, "SELECT count(*) FROM business_year WHERE year=2027;") >= 14 && scalar(c, "SELECT count(*) FROM business_year WHERE year<>2027;") == 0, "the last full year is known from the books");
         CHECK(scalar(c, "SELECT count(*) FROM business_year WHERE income_tickets>0;") >= 10, "and not empty");
         const std::int64_t rows = scalar(c, "SELECT count(*) FROM business_year;");

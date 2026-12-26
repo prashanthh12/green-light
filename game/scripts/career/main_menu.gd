@@ -185,6 +185,11 @@ func _refresh_continue() -> void:
 	_continue_btn.disabled = latest.is_empty()
 	CareerTheme.style_button(_continue_btn, "" if latest.is_empty() else "primary")
 	_last_row.visible = not latest.is_empty()
+	var careers: Array = app.client.list_careers()
+	if not careers.is_empty() and not bool(careers[0].get("readable", false)):
+		var studio := String(careers[0].get("studio_name", ""))
+		_status.text = "%s can't be opened. Look for an earlier version under Load Career." % (studio if studio != "" else "Your last career")
+		_status.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 	if not latest.is_empty():
 		var studio := String(latest.get("studio_name", ""))
 		_last_crest.texture = CrestArt.crest(studio, 26)
@@ -196,6 +201,7 @@ func _set_busy(busy: bool, message: String = "") -> void:
 		if b.text != "Exit":
 			b.disabled = busy or not app.client.available
 	_status.text = message
+	_status.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
 	if not busy:
 		_refresh_continue()
 
@@ -230,7 +236,7 @@ func _build_import_dialogs() -> void:
 
 	_replace_dialog = ConfirmationDialog.new()
 	_replace_dialog.title = "Replace career?"
-	_replace_dialog.dialog_text = "A career with the same identity already exists.\nReplace it with the imported save? The current copy is backed up first."
+	_replace_dialog.dialog_text = "You already have this career.\nReplace it with the imported save? The version you have now is kept under Load Career, Earlier Versions."
 	_replace_dialog.confirmed.connect(func() -> void: _do_import(_pending_import, true))
 	add_child(_replace_dialog)
 
@@ -241,7 +247,7 @@ func _on_import() -> void:
 
 func _do_import(path: String, replace_existing: bool) -> void:
 	_pending_import = path
-	_set_busy(true, "Validating save…")
+	_set_busy(true, "Checking the save…")
 	app.client.import_career(path, replace_existing, func(r: Dictionary) -> void:
 		_set_busy(false)
 		if bool(r.get("ok", false)):
@@ -249,4 +255,4 @@ func _do_import(path: String, replace_existing: bool) -> void:
 		elif String(r.get("error", "")).find("already exists") >= 0:
 			_replace_dialog.popup_centered()
 		else:
-			app.toast("Import rejected: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 7.0))
+			app.toast("Could not import it: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 7.0))

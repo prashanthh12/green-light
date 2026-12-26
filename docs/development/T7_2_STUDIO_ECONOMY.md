@@ -87,24 +87,24 @@ One year in a large world, one world at a time on a quiet computer:
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| EC (studio economy), new | **16/16** | not run yet |
-| CR (career) | **32/32** | not run yet |
-| LC (long careers) | **11/11** | not run yet |
-| PB (publicity) | **15/15** | not run yet |
-| CW (crew and effects) | **14/14** | not run yet |
-| CO (countries) | **12/12** | not run yet |
-| CB (CineBook) | **11/11** | not run yet |
-| LT (the long term) | **16/16** | not run yet |
-| MD (news, rumours, showcases) | **17/17** | not run yet |
-| RR (re-releases) | **14/14** | not run yet |
-| FR (franchises) | **14/14** | not run yet |
-| AR (the other rights) | **14/14** | not run yet |
-| OT (streaming) | **15/15** | not run yet |
-| ST (studio) | **18/18** | not run yet |
-| RL (release) | **21/21** | not run yet |
-| PF (premium formats) | **12/12** | not run yet |
-| AW (awards) | **10/10** | not run yet |
-| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | **112/112** each | not run yet |
+| EC (studio economy), new | **16/16** | run later, with T7.5 |
+| CR (career) | **32/32** | run later, with T7.5 |
+| LC (long careers) | **11/11** | run later, with T7.5 |
+| PB (publicity) | **15/15** | run later, with T7.5 |
+| CW (crew and effects) | **14/14** | run later, with T7.5 |
+| CO (countries) | **12/12** | run later, with T7.5 |
+| CB (CineBook) | **11/11** | run later, with T7.5 |
+| LT (the long term) | **16/16** | run later, with T7.5 |
+| MD (news, rumours, showcases) | **17/17** | run later, with T7.5 |
+| RR (re-releases) | **14/14** | run later, with T7.5 |
+| FR (franchises) | **14/14** | run later, with T7.5 |
+| AR (the other rights) | **14/14** | run later, with T7.5 |
+| OT (streaming) | **15/15** | run later, with T7.5 |
+| ST (studio) | **18/18** | run later, with T7.5 |
+| RL (release) | **21/21** | run later, with T7.5 |
+| PF (premium formats) | **12/12** | run later, with T7.5 |
+| AW (awards) | **10/10** | run later, with T7.5 |
+| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | **112/112** each | run later, with T7.5 |
 
 - **T1 foundation suites:** 187/187 on Windows.
 - **Goldens** at the end of this step (T7.4 changes them again): created `e6a886a1e7aa74c1`, one year `38f53a328b102488`. The created world differs from T7.1 only in the new tables, the list of migrations and the texts of three rules.
@@ -112,7 +112,7 @@ One year in a large world, one world at a time on a quiet computer:
 - **The usual world of the smoke run is seed 5 now, not 2036.** In the very small world of the smoke run too few films are made for most festivals, before T7.2 as well (6 in 10 were not held). In world 2036 none was held for six years, so its festival check fails. World 42 fails six checks because its first film is a complete failure that nobody wants to continue or show again. Both are the luck of a world, not a fault.
 - **The studio of the smoke run borrows money now.** It makes very few films, and with offices and staff to pay it can run short before the sequel.
 - **Pages:** the Finances page, its dialogs, Home with open bills and a long notice were looked at on pictures, at 100% and 130%.
-- **Not run:** the Pixel 7.
+- **Pixel 7:** not run at this step. All suites and page checks passed there on 2026-12-26 with the code of T7.5, and the worlds are the same as on Windows. See `T7_5_SAFE_SAVES.md`.
 
 
 ### New tests
@@ -143,4 +143,3 @@ One year in a large world, one world at a time on a quiet computer:
 - Approval of all new numbers (ADR 0027), above all what offices and staff cost and how much the bank lends.
 - More films over $1 billion, if the owner misses them after trying the game. The three biggest studios would probably become stronger again.
 - Whether a career can end when the player's studio cannot pay (ADR 0009). Until then it never closes.
-- The run on the Pixel 7.

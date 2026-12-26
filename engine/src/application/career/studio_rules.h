@@ -34,6 +34,7 @@ namespace greenlight::application::career
     // ------------------------------------------------------------ event kinds
     inline constexpr const char* kEventIndustryReview = "industry.monthly_review";
     inline constexpr const char* kEventOfferResponse = "talent.offer_response";
+    inline constexpr const char* kEventCounterLapses = "talent.counter_lapses"; // T7.7
     inline constexpr const char* kEventScriptDraft = "development.script_draft";
     inline constexpr const char* kEventStageEnd = "production.stage_end";
     inline constexpr const char* kEventCampaignWeek = "marketing.campaign_week";
@@ -235,8 +236,9 @@ namespace greenlight::application::career
         std::int64_t screenplay = 5000;          // final draft's hidden quality
         std::int64_t director_craft = 5000;
         std::int64_t director_reliability = 5000;
+        std::int64_t directors = 0;              // how many of them these are the average of
         std::int64_t lead_weighted_sum = 0;      // sum of weight * (craft*60% + presence*40%)
-        std::int64_t lead_weight = 0;            // billing 1 weighs 2, billing 2 weighs 1
+        std::int64_t lead_weight = 0;            // billing 1 weighs 2, all others 1
         std::int64_t supporting_craft_sum = 0;
         std::int64_t supporting_count = 0;
         std::int64_t budget_minor = 0;           // production budget (excluding talent)

@@ -259,6 +259,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -574,7 +584,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
+            CHECK(pc::latest_career_schema_version() == 24, "migration 024 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 14 AND 17;") == 4, "four T4 rule versions");
             CHECK(text_scalar(c, "SELECT status FROM rule_version WHERE id=16;") == "test_only", "settlement rule is TEST-ONLY");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17) AND status='provisional';") == 3, "other T4 rules provisional");
@@ -619,7 +629,7 @@ namespace
         }
         ac::CareerService svc3(root3);
         CHECK(svc3.open_career(uuid3, &e), "open T3 save: " + e);
-        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 22, "upgraded to schema 22");
+        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 24, "upgraded to schema 24");
         CHECK(scalar(svc3.writer(), "SELECT count(*) FROM cinema_circuit;") > 0, "circuits added on upgrade");
         return true;
     }

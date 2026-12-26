@@ -244,6 +244,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -331,7 +341,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
+            CHECK(pc::latest_career_schema_version() == 24, "migration 024 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -373,7 +383,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
+        CHECK(scalar(c, "PRAGMA user_version;") == 24, "upgraded to schema 24");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");
@@ -564,8 +574,8 @@ namespace
         const std::int64_t project2 = create_project(svc, "Small Hours", "drama", "micro", why);
         REQUIRE(project2 != 0);
         ac::StudioArgs a;
-        a.role_id = role_of(c, project2, "director", 1);
-        a.person_id = free_person(c, "director");
+        a.role_id = role_of(c, project2, "writer", 1); // in a tiny world every director can be taken
+        a.person_id = free_person(c, "writer");
         a.amount_minor = available1 + 1;
         const ac::CommandResult big = studio(svc, ac::StudioAction::MakeOffer, a);
         CHECK(!big.ok && big.error_code == "insufficient_funds", "offer above available cash rejected");

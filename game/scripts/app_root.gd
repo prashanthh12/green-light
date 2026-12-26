@@ -23,11 +23,22 @@ const BENCHMARK_FLAGS := ["--auto-bench", "--auto-tests", "--auto-quit", "--t0",
 const BENCHMARK_PREFIXES := ["--stability-mins=", "--idle-probe-ms=", "--idle-sleep-usec=", "--max-fps=",
 	"--stage-pause-ms=", "--vsync="]
 
+# What is wrong with the disk or the save, not with what the player asked for (T7.5).
+const TROUBLES := {
+	"disk_full": ["No room left", "There is no room left on this device, so this could not be saved. Everything that was saved before is safe. Make some room, then try again."],
+	"disk_error": ["The device could not save", "This device could not read or write the save. Everything that was saved before is safe. If it happens again, save a copy of your career on another device: the disk may be failing."],
+	"write_protected": ["The save can't be changed", "The save is write-protected, so the game can't write to it. Allow changes to the game's folder, then try again."],
+	"save_damaged": ["This save is damaged", "The save of this career is damaged and can't be read any further."],
+	"damaged_while_playing": ["This save is damaged", "The game checks a career when it keeps a version of it, and found damage in this one. You can play on, but it may get worse. An earlier version is safer."],
+}
+
 var client = null
 var _screen: Control = null
 var _layer: Control
 var _toast: Label
 var _toast_timer: Timer
+var _trouble: ConfirmationDialog
+var _told_damaged := ""            # the career the player was told about, once
 
 
 static func wants_benchmark(args: PackedStringArray) -> bool:
@@ -79,6 +90,14 @@ func _ready() -> void:
 	client = CareerClient.new()
 	client.name = "CareerClient"
 	add_child(client)
+	_trouble = ConfirmationDialog.new()
+	_trouble.min_size = Vector2i(480, 0)
+	_trouble.dialog_autowrap = true
+	_trouble.confirmed.connect(_on_trouble_button)
+	add_child(_trouble)
+	CareerTheme.settle_dialog(_trouble)
+	client.job_finished.connect(_on_job_finished)
+	client.snapshot_changed.connect(_on_snapshot)
 
 	# Idle career screens should not burn battery (T1.9 recommendation).
 	OS.low_processor_usage_mode = true
@@ -120,12 +139,68 @@ func show_new_career() -> void:
 	show_screen(NewCareerScreen.new())
 
 
-func show_load() -> void:
+## With a career's id, its earlier versions are opened at once.
+func show_load(versions_of: String = "") -> void:
 	show_screen(LoadScreen.new())
+	if versions_of != "":
+		_screen.show_versions(versions_of)
 
 
 func show_hq() -> void:
 	show_screen(HqScreen.new())
+
+
+func _on_job_finished(r: Dictionary) -> void:
+	var code := String(r.get("error_code", ""))
+	if not bool(r.get("ok", false)) and TROUBLES.has(code):
+		print("[career] %s failed: %s" % [r.get("kind", ""), r.get("technical", "")])
+		var uuid := String(r.get("uuid", ""))
+		show_trouble(code, uuid if uuid != "" else String(client.summary().get("uuid", "")))
+
+
+func _on_snapshot(s: Dictionary) -> void:
+	var uuid := String(s.get("summary", {}).get("uuid", ""))
+	if String(s.get("copy_state", "")) == "damaged" and uuid != "" and uuid != _told_damaged:
+		_told_damaged = uuid
+		show_trouble("damaged_while_playing", uuid)
+
+
+## Says what is wrong in a window of its own, and what can be done about it.
+func show_trouble(code: String, uuid: String) -> void:
+	var about: Array = TROUBLES[code]
+	var text: String = about[1]
+	var kept := 0
+	var bytes := 0
+	for c in client.list_careers():
+		bytes += int(c.get("copies_bytes", 0))
+		if String(c.get("uuid", "")) == uuid:
+			kept = int(c.get("copies", 0))
+	var damaged := code in ["save_damaged", "damaged_while_playing"]
+	if code == "disk_full" and bytes > 0:
+		text += " The earlier versions of your careers take %s; you can delete some of them under Load Career." % LoadScreen.size_text(bytes)
+	elif damaged and kept > 0 and code == "save_damaged":
+		text += " You can go back to an earlier version of it."
+	elif damaged and kept == 0:
+		text += " The game has no earlier version of it. If you saved a copy yourself, use Import Save in the main menu."
+	_trouble.title = about[0]
+	_trouble.dialog_text = text
+	_trouble.set_meta("uuid", uuid if damaged and kept > 0 else "")
+	_trouble.ok_button_text = "Earlier Versions" if damaged and kept > 0 else "OK"
+	_trouble.get_cancel_button().text = "Play On" if code == "damaged_while_playing" else "Not Now"
+	_trouble.get_cancel_button().visible = damaged and kept > 0
+	_toast.visible = false # it says the same, in fewer words
+	if not _trouble.visible:
+		_trouble.popup_centered()
+
+
+func _on_trouble_button() -> void:
+	var uuid := String(_trouble.get_meta("uuid", ""))
+	if uuid == "":
+		return
+	if client.is_open():
+		client.close_career(func(_r: Dictionary) -> void: show_load(uuid))
+	else:
+		show_load(uuid)
 
 
 func open_benchmarks() -> void:

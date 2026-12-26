@@ -1,4 +1,5 @@
 #include "media.h"
+#include "cast_size.h"
 #include "crew.h"
 #include "publicity.h"
 
@@ -117,7 +118,7 @@ namespace greenlight::application::career
         struct Faces
         {
             std::vector<std::string> directors, leads;
-            std::int64_t star = 0; // mean popularity of these people in the studio's home market
+            std::int64_t star = 0; // how much the names pull in the studio's home market (cast_size.h)
             std::string text() const
             {
                 std::string s;
@@ -131,27 +132,20 @@ namespace greenlight::application::career
         bool faces_of(SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, Faces& out, std::string* e)
         {
             out = Faces{};
-            std::vector<std::int64_t> people;
             {
                 Sql q(conn,
-                    "SELECT k.person_id,p.name,ro.role_kind FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
+                    "SELECT p.name,ro.role_kind FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
                     "WHERE k.project_id=? AND k.status<>'terminated' AND ro.role_kind IN('director','lead_actor') ORDER BY ro.role_kind,ro.billing_order,k.id;");
                 q.i(project_id);
                 while (q.next())
                 {
-                    people.push_back(q.col_i(0));
-                    (q.col_t(2) == "director" ? out.directors : out.leads).push_back(q.col_t(1));
+                    (q.col_t(1) == "director" ? out.directors : out.leads).push_back(q.col_t(0));
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
-            std::int64_t sum = 0;
-            for (std::int64_t person : people)
-            {
-                std::int64_t pop = 0;
-                if (!studio_detail::person_popularity(conn, person, market_id, pop)) return fail(e, conn.last_error());
-                sum += pop;
-            }
-            if (!people.empty()) out.star = sum / static_cast<std::int64_t>(people.size());
+            TeamFame names;
+            if (!project_fame(conn, project_id, market_id, names, e)) return false;
+            out.star = names.total();
             return true;
         }
 

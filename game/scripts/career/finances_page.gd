@@ -15,6 +15,7 @@ const WaterfallChart = preload("res://components/waterfall_chart.gd")
 const HeatMap = preload("res://components/heat_map.gd")
 const CompareBars = preload("res://components/compare_bars.gd")
 const BankSection = preload("res://scripts/career/bank_section.gd")
+const OfferTerms = preload("res://scripts/career/offer_terms.gd")
 
 const SECTIONS := ["Overview", "Income", "Expenses", "Movie Finances", "Cash Flow", "Commitments", "Subsidiaries", "Transactions", "Forecast", "Bank"]
 const PERIODS := [["month", "This month"], ["year", "This year"], ["last_year", "Last year"], ["twelve", "Last 12 months"], ["all", "Since the beginning"]]
@@ -50,6 +51,8 @@ var _filters: Dictionary = {}    # Transactions: what is chosen, kept while the 
 var _entries = null
 var _accounts: VBoxContainer     # the double-entry books behind the payments
 var _accounts_shown := false
+var _shares_card: Control        # Commitments: who gets a share of a film (T7.7)
+var _shares_table = null
 
 
 func setup(p_hq) -> void:
@@ -747,6 +750,7 @@ func _fill_film() -> void:
 			["Set aside", _short(aside), "for the people and the stages to come"],
 			["Budget", _short(int(report["budget_minor"])), "without fees, effects and advertising"],
 		])
+	_film_shares()
 	_film_results(int(report["movie_id"]))
 	var total: Array = report["total"]
 	var labels: PackedStringArray = []
@@ -794,6 +798,17 @@ func _planned_and_paid(finished: bool) -> void:
 	var later := int(report["cost_minor"]) - int(report["paid_minor"])
 	if later > 0:
 		_note(box, "Another %s went into what nobody plans at the start: trailers, songs, premium formats, awards and new drafts. It is part of the costs." % _short(later))
+
+
+# Who gets a part of what it earns (T7.7).
+func _film_shares() -> void:
+	var rows := _all_rows({"kind": "film_shares", "entity_id": film})
+	if rows.is_empty():
+		return
+	var box := _card("Shares of this film")
+	for r in rows:
+		_note(box, "%s: %s. Paid so far: %s%s." % [r.get("person_name", ""), OfferTerms.share_words(int(r.get("share_bp", 0)), String(r.get("share_from", ""))), _home(int(r.get("paid_minor", 0))),
+			", and %s is owed" % _home(int(r.get("owed_minor", 0))) if int(r.get("owed_minor", 0)) > 0 else ""])
 
 
 # How the public took it, beside the money.
@@ -873,6 +888,21 @@ func _build_commitments(box: Control) -> void:
 		t.row_activated.connect(func(r: Dictionary) -> void:
 			if int(r.get("project_id", 0)) > 0:
 				show_film(int(r.get("project_id", 0))))
+	_shares_card = CareerTheme.panel()
+	box.add_child(_shares_card)
+	var shares := VBoxContainer.new()
+	shares.add_theme_constant_override("separation", 6)
+	_shares_card.add_child(shares)
+	shares.add_child(CareerTheme.heading("Shares you promised", 18))
+	_shares_table = _detail_table(shares, {"kind": "film_shares"}, [
+		{"key": "person_name", "title": "To", "width": 150},
+		{"key": "project_title", "title": "Film", "sort": "film", "width": 170},
+		{"key": "share_text", "title": "Share", "sort": "share", "width": 190},
+		{"key": "paid_minor", "title": "Paid so far", "sort": "paid", "fmt": "money", "width": 110},
+	], "signed", false, 300)
+	_as_tall_as_its_rows(_shares_table, 36.0, 300.0)
+	_shares_table.row_activated.connect(func(r: Dictionary) -> void: show_film(int(r.get("project_id", 0))))
+	shares.add_child(CareerTheme.muted("How much this will be depends on what the films earn in cinemas. A share after costs is only paid once the film has earned back everything it cost.", 12))
 	box.add_child(CareerTheme.muted("Days that depend on a film are the planned ones and may move. Payments without a day wait for something that may never come: enough viewers, or a problem on set. Double-click a payment for its film.", 12))
 
 
@@ -881,6 +911,7 @@ func _dues(role: String) -> Array:
 
 
 func _fill_commitments() -> void:
+	_shares_card.visible = not _all_rows({"kind": "film_shares"}).is_empty()
 	var pay := 0
 	var maybe := 0
 	var aside := 0
@@ -1137,7 +1168,8 @@ func _fill_forecast() -> void:
 		_bars(box, report["films"].map(func(f: Dictionary) -> Dictionary:
 			return {"name": "%s (%s)" % [f["title"], "in cinemas" if bool(f["playing"]) else "from %s" % _date(int(f["release_at"]))], "value": int(f["expected_minor"]), "key": int(f["project_id"]), "hint": "Open its finances"}),
 			{"color": IN, "share": false, "name_width": 330}).picked.connect(func(id) -> void: show_film(int(id)))
-		_note(box, "What cinemas may still pay for them within twelve months.")
+		var given: int = report["films"].reduce(func(sum: int, f: Dictionary) -> int: return sum + int(f["shares_minor"]), 0)
+		_note(box, "What cinemas may still pay for them within twelve months%s." % (", after %s for directors and leads who have a share" % _short(given) if given > 0 else ""))
 	_note(box, "A new film is counted with %d%% of its costs coming back from cinemas: %s." % [int(report["return_pct"]),
 		"so it goes for an average film, because none of yours has finished its run yet" if int(report["return_films"]) == 0 else ("the result of your last film and an average one count" if int(report["return_films"]) == 1 else "the results of your last %d films count, and those of an average one" % int(report["return_films"]))])
 	_figures("Month by month", ["Month", "Agreed income", "Agreed costs", "Offices and staff", "Loans", "Cinemas, expected", "Royalties, expected", "Your companies, expected", "Balance"], months.map(func(m: Dictionary) -> Array:

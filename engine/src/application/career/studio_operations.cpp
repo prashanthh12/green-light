@@ -16,6 +16,8 @@
 #include "ancillary_rights.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
+#include "cast_size.h"
+#include "film_shares.h"
 #include "studio_economy.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -793,6 +795,7 @@ namespace greenlight::application::career
                 role.i(project_id).t(rs.kind).i(rs.billing).i(rs.required);
                 if (!role.exec(&e)) return from_error(e);
             }
+            if (!c.is_player && !choose_rival_cast(ctx, project_id, tier, &e)) return from_error(e);
             return OpResult::success(project_id, "{\"project_id\":" + num(project_id) + ",\"budget_minor\":" + num(budget) + "}");
         }
     }
@@ -809,14 +812,15 @@ namespace greenlight::application::career
         return create_project_impl(ctx, actor, title, genre_code, budget_tier, logline, "studio_concept");
     }
 
-    OpResult op_make_offer(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id, std::int64_t fee_minor)
+    OpResult op_make_offer(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t person_id, const ShareTerms& terms)
     {
+        const std::int64_t fee_minor = terms.fee_minor;
         SqliteConnection& conn = ctx.conn();
         std::string e;
         std::int64_t project_id = 0;
         std::string role_kind;
         {
-            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=?;");
+            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=? AND dropped_at IS NULL;");
             q.i(role_id);
             if (q.next())
             {
@@ -861,6 +865,8 @@ namespace greenlight::application::career
         {
             return OpResult::error("invalid_command", "The fee is outside the allowed range.");
         }
+        r = check_share(conn, actor, project_id, role_kind, person_id, 0, terms);
+        if (!r.ok) return r;
 
         std::int64_t start = 0;
         std::int64_t end = 0;
@@ -882,9 +888,9 @@ namespace greenlight::application::career
         if (fee_minor > available) return OpResult::error("insufficient_funds", "The studio cannot cover this fee.");
 
         Sql ins(conn,
-            "INSERT INTO talent_offer(project_role_id,person_id,company_id,fee_minor,currency_code,window_start,window_end,status,created_at) "
-            "VALUES(?,?,?,?,?,?,?,'pending',?);");
-        ins.i(role_id).i(person_id).i(actor).i(fee_minor).t(c.currency).i(start).i(end).i(ctx.now());
+            "INSERT INTO talent_offer(project_role_id,person_id,company_id,fee_minor,currency_code,window_start,window_end,status,created_at,share_bp,share_from) "
+            "VALUES(?,?,?,?,?,?,?,'pending',?,?,?);");
+        ins.i(role_id).i(person_id).i(actor).i(fee_minor).t(c.currency).i(start).i(end).i(ctx.now()).i(terms.share_bp).t(share_from_code(terms.from));
         if (!ins.exec(&e)) return from_error(e);
         const std::int64_t offer_id = pc::last_insert_id(conn);
         const std::int64_t wait = uniform_i64(ctx.rng(), kOfferResponseDaysLo, kOfferResponseDaysHi);
@@ -922,16 +928,18 @@ namespace greenlight::application::career
     namespace
     {
         bool sign_contract(StudioContext& ctx, std::int64_t offer_id, std::int64_t role_id, const std::string& role_kind,
-                           std::int64_t person_id, const CompanyInfo& c, const ProjectInfo& p, std::int64_t fee,
+                           std::int64_t person_id, const CompanyInfo& c, const ProjectInfo& p, const ShareTerms& terms,
                            std::int64_t start, std::int64_t end, std::string* e)
         {
             SqliteConnection& conn = ctx.conn();
+            const std::int64_t fee = terms.fee_minor;
             Sql ins(conn,
                 "INSERT INTO talent_contract(offer_id,project_id,project_role_id,person_id,company_id,fee_minor,currency_code,signed_at,status,terms_version) "
                 "VALUES(?,?,?,?,?,?,?,?,'active',?);");
             ins.i(offer_id).i(p.id).i(role_id).i(person_id).i(c.id).i(fee).t(c.currency).i(ctx.now()).t(kTalentMarketVersion);
             if (!ins.exec(e)) return false;
             const std::int64_t contract_id = pc::last_insert_id(conn);
+            if (!sign_share(conn, contract_id, p.id, person_id, c.id, terms, c.currency, e)) return false;
             std::int64_t commitment = 0;
             if (!pc::create_commitment(conn, c.id, p.id, contract_commitment_key(contract_id), c.currency, fee, ctx.now(), commitment, e))
             {
@@ -980,102 +988,231 @@ namespace greenlight::application::career
         }
     }
 
+    namespace
+    {
+        /** An offer with everything needed to answer it. */
+        struct OpenOffer
+        {
+            std::int64_t id = 0, role_id = 0, person_id = 0, company_id = 0, project_id = 0, round = 1;
+            std::int64_t start = 0, end = 0; // the dates as they are now
+            std::string status, role_kind, name;
+            ShareTerms terms;
+            CompanyInfo c;
+            ProjectInfo p;
+        };
+
+        bool load_open_offer(StudioContext& ctx, std::int64_t offer_id, OpenOffer& o, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            o = {};
+            {
+                Sql q(conn,
+                    "SELECT o.project_role_id,o.person_id,o.company_id,o.fee_minor,o.status,o.share_bp,o.share_from,o.round,r.project_id,r.role_kind,p.name FROM talent_offer o "
+                    "JOIN project_role r ON r.id=o.project_role_id JOIN person p ON p.id=o.person_id WHERE o.id=?;");
+                q.i(offer_id);
+                if (q.next())
+                {
+                    o.id = offer_id;
+                    o.role_id = q.col_i(0);
+                    o.person_id = q.col_i(1);
+                    o.company_id = q.col_i(2);
+                    o.terms.fee_minor = q.col_i(3);
+                    o.status = q.col_t(4);
+                    o.terms.share_bp = q.col_i(5);
+                    parse_share_from(q.col_t(6), o.terms.from);
+                    o.round = q.col_i(7);
+                    o.project_id = q.col_i(8);
+                    o.role_kind = q.col_t(9);
+                    o.name = q.col_t(10);
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (o.id == 0 || o.status != "pending") return true;
+            if (!load_company(conn, o.company_id, o.c, e) || !load_project(conn, o.project_id, o.p, e) || !load_production_dates(conn, o.p, e)) return false;
+            role_window(o.p, o.role_kind, plan_anchor(o.p, ctx.now()), ctx.now(), o.start, o.end);
+            return true;
+        }
+
+        /** Whether the part, the dates or the person stand in the way. */
+        bool person_obstacle(StudioContext& ctx, const OpenOffer& o, std::string& reason, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            bool flag = false;
+            if (!role_is_filled(conn, o.role_id, flag, e)) return false;
+            if (!role_can_be_filled(o.p.stage, o.role_kind) || flag || !o.c.active) reason = "project_unavailable";
+            if (reason.empty() && role_is_exclusive(o.role_kind))
+            {
+                bool conflict = false;
+                if (!exclusive_conflict(conn, o.person_id, o.start, o.end, o.p.id, conflict, e)) return false;
+                if (conflict) reason = "schedule_conflict";
+            }
+            if (reason.empty() && o.role_kind == "composer")
+            {
+                bool full = false;
+                if (!composer_is_full(conn, o.person_id, full, e)) return false;
+                if (full) reason = "schedule_conflict";
+            }
+            return true;
+        }
+
+        bool cash_obstacle(StudioContext& ctx, const OpenOffer& o, std::int64_t fee, std::string& reason, std::string* e)
+        {
+            std::int64_t available = 0;
+            if (!pc::available_cash(ctx.conn(), o.company_id, o.c.currency, available, e)) return false;
+            if (fee > available) reason = "insufficient_funds";
+            return true;
+        }
+
+        bool close_loaded(StudioContext& ctx, const OpenOffer& o, const ShareTerms& terms, const std::string& reason, std::string* e)
+        {
+            const bool accepted = reason.empty();
+            Sql upd(ctx.conn(), "UPDATE talent_offer SET status=?,responded_at=?,response_reason=?,fee_minor=?,share_bp=?,share_from=? WHERE id=?;");
+            upd.t(accepted ? "accepted" : "declined").i(ctx.now());
+            if (accepted) upd.n(); else upd.t(reason);
+            upd.i(terms.fee_minor).i(terms.share_bp).t(share_from_code(terms.from)).i(o.id);
+            if (!upd.exec(e)) return false;
+            if (accepted && !sign_contract(ctx, o.id, o.role_id, o.role_kind, o.person_id, o.c, o.p, terms, o.start, o.end, e)) return false;
+
+            const char* why = reason == "schedule_conflict" ? "is committed to another production for those dates"
+                            : reason == "terms" ? "turned down the terms"
+                            : reason == "no_answer" ? "got no answer in time and looked for other work"
+                            : reason == "insufficient_funds" ? "could not be paid: the studio lacks uncommitted cash"
+                            : "is no longer needed";
+            const std::string title = accepted ? o.name + " signed for " + o.p.title : o.name + " declined " + o.p.title;
+            const std::string body = accepted ? o.name + " accepted the offer and signed the contract. The first instalment was paid." +
+                                                    (terms.share_bp > 0 ? " Beside the fee, " + o.name + " gets " + share_text(terms.share_bp, terms.from) + "." : std::string())
+                                              : o.name + " " + why + ".";
+            return ctx.notify_player(o.company_id, accepted ? "offer_accepted" : "offer_declined", title, body,
+                                     "{\"offer_id\":" + num(o.id) + ",\"project_id\":" + num(o.p.id) + "}", e);
+        }
+
+        /** T7.7: what the person thinks of the terms: 0 or more is a yes. The share counts for what films of this size usually earn. */
+        struct Judgement
+        {
+            std::int64_t wants = 0;
+            std::optional<ShareTerms> counter;
+            bool takes_offer = false; // signs for the offer when the studio refuses the counter
+        };
+
+        bool judge_offer(StudioContext& ctx, const OpenOffer& o, Judgement& j, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            j = {};
+            Thoughts t;
+            t.round = o.round;
+            t.shares = shares_for_role(o.role_kind);
+            t.production_budget = o.p.production_budget;
+            parse_budget_tier(o.p.budget_tier, t.tier);
+            if (!talent_quote(conn, o.person_id, o.company_id, o.role_kind, t.asking, e) || !person_attr(conn, o.person_id, "ambition", t.ambition, e)) return false;
+            const std::int64_t most_worth = t.asking / 100 * (100 - kLeastFeePct);
+            const auto value_of = [&](const ShareTerms& x) { return x.fee_minor + std::min(most_worth, share_worth(t.tier, t.production_budget, x.share_bp, x.from)); };
+            const std::int64_t value = value_of(o.terms);
+            const bool enough_fee = o.terms.share_bp == 0 || o.terms.fee_minor >= t.asking / 100 * kLeastFeePct;
+            if (o.round == 1)
+            {
+                const std::int64_t ratio_bp = std::min(kOfferRatioCapBp, value * 10000 / std::max<std::int64_t>(1, t.asking));
+                const std::int64_t noise = uniform_i64(ctx.rng(), -kOfferNoise, kOfferNoise);
+                j.wants = (ratio_bp - 10000) + (o.c.reputation - 5000) / 5 + kOfferWillingness - (t.ambition - 5000) / 10 + noise;
+                if (!enough_fee) j.wants = std::min<std::int64_t>(j.wants, -1);
+            }
+            else
+            {
+                // The talks go on from the terms this person named.
+                ShareTerms named, first;
+                bool takes = false;
+                {
+                    Sql q(conn, "SELECT fee_minor,share_bp,share_from,offered_fee_minor,offered_share_bp,offered_from,takes_offer FROM offer_counter WHERE offer_id=? AND round=?;");
+                    q.i(o.id).i(o.round - 1);
+                    if (!q.next()) return q.ok() ? fail(e, "The talks have no beginning.") : q.fail_into(e);
+                    named = {q.col_i(0), q.col_i(1)};
+                    parse_share_from(q.col_t(2), named.from);
+                    first = {q.col_i(3), q.col_i(4)};
+                    parse_share_from(q.col_t(5), first.from);
+                    takes = q.col_i(6) != 0;
+                }
+                const std::int64_t patience = uniform_i64(ctx.rng(), 0, kPatienceBp);
+                const std::int64_t gap = (value_of(named) - value) * 10'000 / std::max<std::int64_t>(1, t.asking);
+                j.wants = (takes && value >= value_of(first)) ? 0 : patience - gap;
+                if (!enough_fee) j.wants = std::min<std::int64_t>(j.wants, -1);
+                j.takes_offer = false;
+                if (j.wants < 0 && o.round < kMostRounds)
+                {
+                    // Halfway between what was named and what is offered now, with the share the studio speaks of.
+                    ShareTerms half = o.terms.share_bp > 0 ? o.terms : named;
+                    std::int64_t room = 0;
+                    if (!share_room(conn, o.p.id, o.id, room, e)) return false;
+                    half.share_bp = std::min(half.share_bp, room);
+                    const std::int64_t worth = value_of(half) - half.fee_minor;
+                    half.fee_minor = std::max((value_of(named) + value) / 2 - worth, half.share_bp > 0 ? t.asking / 100 * kLeastFeePct : kMinFeeMinor);
+                    half.fee_minor = std::max(kMinFeeMinor, rights_detail::round_price(half.fee_minor, rights_detail::unit_of(conn, o.c.currency)));
+                    if (value * 100 >= t.asking * kInsultingPct) j.counter = half;
+                }
+                return true;
+            }
+            if (!t.shares) return true;
+            if (!share_fame(conn, o.person_id, o.company_id, t.fame, e)) return false;
+            if (t.fame < kShareFame) return true;
+            if (!share_room(conn, o.p.id, o.id, t.room_bp, e)) return false;
+            const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
+            j.counter = counter_to(t, o.terms, j.wants, roll);
+            if (j.counter.has_value()) j.counter->fee_minor = std::max(kMinFeeMinor, rights_detail::round_price(j.counter->fee_minor, rights_detail::unit_of(conn, o.c.currency)));
+            j.takes_offer = j.counter.has_value() && j.wants >= 0;
+            return true;
+        }
+    }
+
+    bool studio_detail::offer_obstacle(StudioContext& ctx, std::int64_t offer_id, std::int64_t fee_minor, std::string& out_reason, std::string* e)
+    {
+        out_reason.clear();
+        OpenOffer o;
+        if (!load_open_offer(ctx, offer_id, o, e)) return false;
+        if (o.status != "pending")
+        {
+            out_reason = "project_unavailable";
+            return true;
+        }
+        return person_obstacle(ctx, o, out_reason, e) && (!out_reason.empty() || cash_obstacle(ctx, o, fee_minor, out_reason, e));
+    }
+
+    bool studio_detail::close_offer(StudioContext& ctx, std::int64_t offer_id, const ShareTerms& terms, const std::string& reason, std::string* e)
+    {
+        OpenOffer o;
+        return load_open_offer(ctx, offer_id, o, e) && (o.status != "pending" || close_loaded(ctx, o, terms, reason, e));
+    }
+
     bool handle_offer_response(EventContext& ectx, std::string* error_message)
     {
         StudioContext ctx = StudioContext::for_event(ectx);
-        SqliteConnection& conn = ctx.conn();
         if (!ectx.event().subject_id.has_value()) return true;
-        const std::int64_t offer_id = *ectx.event().subject_id;
-
-        std::int64_t role_id = 0, person_id = 0, company_id = 0, fee = 0;
-        std::string status;
-        {
-            Sql q(conn, "SELECT project_role_id,person_id,company_id,fee_minor,status FROM talent_offer WHERE id=?;");
-            q.i(offer_id);
-            if (q.next())
-            {
-                role_id = q.col_i(0);
-                person_id = q.col_i(1);
-                company_id = q.col_i(2);
-                fee = q.col_i(3);
-                status = q.col_t(4);
-            }
-            if (!q.ok()) return q.fail_into(error_message);
-        }
-        if (status != "pending") return true; // withdrawn or already answered
-
-        std::int64_t project_id = 0;
-        std::string role_kind;
-        {
-            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=?;");
-            q.i(role_id);
-            if (q.next())
-            {
-                project_id = q.col_i(0);
-                role_kind = q.col_t(1);
-            }
-            if (!q.ok()) return q.fail_into(error_message);
-        }
-        CompanyInfo c;
-        ProjectInfo p;
-        if (!load_company(conn, company_id, c, error_message) || !load_project(conn, project_id, p, error_message)) return false;
-        std::string name;
-        if (!person_name(conn, person_id, name, error_message)) return false;
+        OpenOffer o;
+        if (!load_open_offer(ctx, *ectx.event().subject_id, o, error_message)) return false;
+        if (o.status != "pending") return true; // withdrawn or already answered
 
         std::string reason;
-        bool filled = false;
-        if (!role_is_filled(conn, role_id, filled, error_message)) return false;
-        if (!role_can_be_filled(p.stage, role_kind) || filled || !c.active) reason = "project_unavailable";
-
-        std::int64_t start = 0, end = 0;
-        if (!load_production_dates(conn, p, error_message)) return false;
-        role_window(p, role_kind, plan_anchor(p, ctx.now()), ctx.now(), start, end);
-        if (reason.empty() && role_is_exclusive(role_kind))
-        {
-            bool conflict = false;
-            if (!exclusive_conflict(conn, person_id, start, end, p.id, conflict, error_message)) return false;
-            if (conflict) reason = "schedule_conflict";
-        }
-        if (reason.empty() && role_kind == "composer")
-        {
-            bool full = false;
-            if (!composer_is_full(conn, person_id, full, error_message)) return false;
-            if (full) reason = "schedule_conflict";
-        }
+        ShareTerms agreed = o.terms;
+        if (!person_obstacle(ctx, o, reason, error_message)) return false;
         if (reason.empty())
         {
-            std::int64_t asking = 0, ambition = 0;
-            if (!talent_quote(conn, person_id, company_id, role_kind, asking, error_message)) return false;
-            if (!person_attr(conn, person_id, "ambition", ambition, error_message)) return false;
-            const std::int64_t ratio_bp = std::min(kOfferRatioCapBp, fee * 10000 / std::max<std::int64_t>(1, asking));
-            const std::int64_t noise = uniform_i64(ctx.rng(), -kOfferNoise, kOfferNoise);
-            const std::int64_t score = (ratio_bp - 10000) + (c.reputation - 5000) / 5 + kOfferWillingness - (ambition - 5000) / 10 + noise;
-            if (score < 0) reason = "terms";
+            Judgement j;
+            if (!judge_offer(ctx, o, j, error_message)) return false;
+            if (j.wants < 0) reason = "terms";
+            if (j.counter.has_value() && o.c.is_player)
+            {
+                return make_counter(ctx, o.id, o.company_id, o.p.id, o.name, o.p.title, o.round, *j.counter, o.terms, j.takes_offer, o.c.currency, error_message);
+            }
+            if (j.counter.has_value() && j.counter->fee_minor <= o.terms.fee_minor / 100 * kRivalMostMorePct) // a rival says yes or no at once
+            {
+                std::string no;
+                if (!cash_obstacle(ctx, o, j.counter->fee_minor, no, error_message)) return false;
+                if (no.empty())
+                {
+                    agreed = *j.counter;
+                    reason.clear();
+                }
+            }
         }
-        if (reason.empty())
-        {
-            std::int64_t available = 0;
-            if (!pc::available_cash(conn, company_id, c.currency, available, error_message)) return false;
-            if (fee > available) reason = "insufficient_funds";
-        }
-
-        const bool accepted = reason.empty();
-        Sql upd(conn, "UPDATE talent_offer SET status=?,responded_at=?,response_reason=? WHERE id=?;");
-        upd.t(accepted ? "accepted" : "declined").i(ctx.now());
-        if (accepted) upd.n(); else upd.t(reason);
-        upd.i(offer_id);
-        if (!upd.exec(error_message)) return false;
-        if (accepted && !sign_contract(ctx, offer_id, role_id, role_kind, person_id, c, p, fee, start, end, error_message)) return false;
-
-        const char* why = reason == "schedule_conflict" ? "is committed to another production for those dates"
-                        : reason == "terms" ? "turned down the terms"
-                        : reason == "insufficient_funds" ? "could not be paid: the studio lacks uncommitted cash"
-                        : "is no longer needed";
-        const std::string title = accepted ? name + " signed for " + p.title : name + " declined " + p.title;
-        const std::string body = accepted ? name + " accepted the offer and signed the contract. The first instalment was paid."
-                                          : name + " " + why + ".";
-        return ctx.notify_player(company_id, accepted ? "offer_accepted" : "offer_declined", title, body,
-                                 "{\"offer_id\":" + num(offer_id) + ",\"project_id\":" + num(p.id) + "}", error_message);
+        if (reason.empty() && !cash_obstacle(ctx, o, agreed.fee_minor, reason, error_message)) return false;
+        return close_loaded(ctx, o, agreed, reason, error_message);
     }
 
     bool handle_script_draft(EventContext& ectx, std::string* error_message)
@@ -1184,7 +1321,7 @@ namespace greenlight::application::career
         std::int64_t project_id = 0;
         std::string role_kind;
         {
-            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=?;");
+            Sql q(conn, "SELECT project_id,role_kind FROM project_role WHERE id=? AND dropped_at IS NULL;");
             q.i(role_id);
             if (q.next())
             {
@@ -1443,8 +1580,13 @@ namespace greenlight::application::career
             if (!person_attr(conn, k.person_id, "craft", craft, e)) return false;
             if (k.role_kind == "director")
             {
-                in.director_craft = craft;
-                return person_attr(conn, k.person_id, "reliability", in.director_reliability, e);
+                // Two directors count as their average (ADR 0031).
+                std::int64_t reliability = 0;
+                if (!person_attr(conn, k.person_id, "reliability", reliability, e)) return false;
+                in.director_craft = (in.director_craft * in.directors + craft) / (in.directors + 1);
+                in.director_reliability = (in.director_reliability * in.directors + reliability) / (in.directors + 1);
+                ++in.directors;
+                return true;
             }
             if (k.role_kind == "lead_actor")
             {
@@ -1828,12 +1970,19 @@ namespace greenlight::application::career
         {
             std::int64_t reliability = 5000;
             {
+                std::int64_t sum = 0, directors = 0, one = 0;
                 Sql q(conn,
                     "SELECT c.person_id FROM talent_contract c JOIN project_role r ON r.id=c.project_role_id "
-                    "WHERE c.project_id=? AND r.role_kind='director' AND c.status='active' LIMIT 1;");
+                    "WHERE c.project_id=? AND r.role_kind='director' AND c.status='active' ORDER BY r.billing_order;");
                 q.i(p.id);
-                if (q.next() && !person_attr(conn, q.col_i(0), "reliability", reliability, error_message)) return false;
+                while (q.next())
+                {
+                    if (!person_attr(conn, q.col_i(0), "reliability", one, error_message)) return false;
+                    sum += one;
+                    ++directors;
+                }
                 if (!q.ok()) return q.fail_into(error_message);
+                if (directors > 0) reliability = sum / directors;
             }
             const std::int64_t chance = std::max(kIncidentFloorBp, kIncidentBaseBp - reliability / 5);
             const std::int64_t roll = uniform_i64(ctx.rng(), 0, 9999);
@@ -2012,7 +2161,7 @@ namespace greenlight::application::career
         std::string e;
         std::vector<ContractRow> contracts;
         if (!active_contracts(conn, p.id, contracts, &e)) return from_error(e);
-        std::int64_t pop_sum = 0, pop_n = 0, music = 0;
+        std::int64_t music = 0;
         for (const ContractRow& k : contracts)
         {
             if (k.role_kind == "composer")
@@ -2026,13 +2175,10 @@ namespace greenlight::application::career
                 if (!q.ok() || !person_popularity(conn, k.person_id, c.home_market_id, fame)) return from_error(conn.last_error());
                 music = fame * music_matters_bp(country) / 10'000 / kComposerBuzzDivisor;
             }
-            if (k.role_kind != "director" && k.role_kind != "lead_actor") continue;
-            std::int64_t pop = 0;
-            if (!person_popularity(conn, k.person_id, c.home_market_id, pop)) return from_error(conn.last_error());
-            pop_sum += pop;
-            ++pop_n;
         }
-        const std::int64_t buzz = (pop_n > 0 ? pop_sum / pop_n / 20 : 0) + music;
+        TeamFame names;
+        if (!project_fame(conn, p.id, c.home_market_id, names, &e)) return from_error(e);
+        const std::int64_t buzz = names.total() / 20 + music;
         const std::int64_t now = ctx.now();
         Sql camp(conn,
             "INSERT INTO campaign(project_id,company_id,market_id,kind,budget_minor,currency_code,weeks,started_at,ends_at,status) "
@@ -2215,7 +2361,9 @@ namespace greenlight::application::career
             if (!q.one(role_id, &e)) return from_error(e);
             std::int64_t fee = 0;
             if (!talent_quote(conn, person, actor, role_kind, fee, &e)) return from_error(e);
-            return op_make_offer(ctx, actor, role_id, person, std::max(fee, kMinFeeMinor));
+            ShareTerms fee_only;
+            fee_only.fee_minor = std::max(fee, kMinFeeMinor);
+            return op_make_offer(ctx, actor, role_id, person, fee_only);
         };
         OpResult r = offer("director", director);
         if (!r.ok) return r;
@@ -2295,6 +2443,7 @@ namespace greenlight::application::career
             {StudioAction::PlanPublicity, "plan_publicity"}, {StudioAction::CancelPublicity, "cancel_publicity"},
             {StudioAction::TakeLoan, "take_loan"}, {StudioAction::RepayLoan, "repay_loan"}, {StudioAction::PayOwners, "pay_owners"},
             {StudioAction::FoundBusiness, "found_business"}, {StudioAction::SellBusiness, "sell_business"}, {StudioAction::GrowBusiness, "grow_business"}, {StudioAction::TrainBusiness, "train_business"},
+            {StudioAction::AddPart, "add_part"}, {StudioAction::DropPart, "drop_part"}, {StudioAction::AnswerCounter, "answer_counter"},
         };
     }
 
@@ -2375,6 +2524,9 @@ namespace greenlight::application::career
             if (a.loan_id != 0) s += "|b" + num(a.loan_id);
             else if (a.months != 0 && a.platform_id == 0 && a.negotiation_id == 0 && a.rights_kind.empty()) s += "|b0:" + num(a.months);
             if (a.business_id != 0) s += "|c" + num(a.business_id);
+            if (!a.role_kind.empty()) s += "|k" + num(static_cast<std::int64_t>(a.role_kind.size())) + ":" + a.role_kind;
+            if (a.share_bp != 0 || !a.share_from.empty()) s += "|sb" + num(a.share_bp) + ":" + num(static_cast<std::int64_t>(a.share_from.size())) + ":" + a.share_from;
+            if (!a.answer.empty()) s += "|aw" + num(static_cast<std::int64_t>(a.answer.size())) + ":" + a.answer;
             if (!a.business_role.empty()) s += "|f" + num(static_cast<std::int64_t>(a.business_role.size())) + ":" + a.business_role + ":" + num(a.business_size) + ":" + num(a.market_id) + ":" + num(static_cast<std::int64_t>(a.title.size())) + ":" + a.title;
             return s;
         }
@@ -2389,6 +2541,18 @@ namespace greenlight::application::career
                text(a.title) + "|" + text(a.genre) + "|" + text(a.budget_tier) + "|" + text(a.logline) + release_suffix(a);
     }
 
+    namespace
+    {
+        bool terms_of(const StudioArgs& a, ShareTerms& out, OpResult& r)
+        {
+            out.fee_minor = a.amount_minor;
+            out.share_bp = a.share_bp;
+            if (parse_share_from(a.share_from, out.from)) return true;
+            r = OpResult::error("invalid_command", "A share counts from the first day or after the costs.");
+            return false;
+        }
+    }
+
     OpResult apply_studio_action(StudioContext& ctx, std::int64_t actor, StudioAction action, const StudioArgs& a)
     {
         Savepoint sp(ctx.conn());
@@ -2399,7 +2563,18 @@ namespace greenlight::application::career
         case StudioAction::CreateProject: r = op_create_project(ctx, actor, a.title, a.genre, a.budget_tier, a.logline); break;
         case StudioAction::AcceptPitch: r = op_accept_pitch(ctx, actor, a.pitch_id); break;
         case StudioAction::DeclinePitch: r = op_decline_pitch(ctx, actor, a.pitch_id); break;
-        case StudioAction::MakeOffer: r = op_make_offer(ctx, actor, a.role_id, a.person_id, a.amount_minor); break;
+        case StudioAction::MakeOffer: {
+            ShareTerms terms;
+            if (!terms_of(a, terms, r)) break;
+            r = op_make_offer(ctx, actor, a.role_id, a.person_id, terms);
+            break;
+        }
+        case StudioAction::AnswerCounter: {
+            ShareTerms terms;
+            if (!terms_of(a, terms, r)) break;
+            r = op_answer_counter(ctx, actor, a.offer_id, a.answer, terms);
+            break;
+        }
         case StudioAction::WithdrawOffer: r = op_withdraw_offer(ctx, actor, a.offer_id); break;
         case StudioAction::Audition: r = op_audition(ctx, actor, a.role_id, a.person_id); break;
         case StudioAction::RequestRevision: r = op_request_revision(ctx, actor, a.project_id); break;
@@ -2478,6 +2653,8 @@ namespace greenlight::application::career
         case StudioAction::TakeLoan: r = op_take_loan(ctx, actor, a.amount_minor, a.months); break;
         case StudioAction::RepayLoan: r = op_repay_loan(ctx, actor, a.loan_id, a.amount_minor); break;
         case StudioAction::PayOwners: r = op_pay_owners(ctx, actor, a.amount_minor); break;
+        case StudioAction::AddPart: r = op_add_part(ctx, actor, a.project_id, a.role_kind); break;
+        case StudioAction::DropPart: r = op_drop_part(ctx, actor, a.role_id); break;
         case StudioAction::FoundBusiness: r = op_found_business(ctx, actor, a.business_role, a.title, a.market_id, a.business_size); break;
         case StudioAction::SellBusiness: r = op_sell_business(ctx, actor, a.business_id); break;
         case StudioAction::GrowBusiness: r = op_grow_business(ctx, actor, a.business_id); break;
@@ -2499,6 +2676,7 @@ namespace greenlight::application::career
     {
         calendar.register_handler(kEventIndustryReview, &handle_industry_review);
         calendar.register_handler(kEventOfferResponse, &handle_offer_response);
+        calendar.register_handler(kEventCounterLapses, &handle_counter_lapses);
         calendar.register_handler(kEventScriptDraft, &handle_script_draft);
         calendar.register_handler(kEventStageEnd, &handle_stage_end);
         calendar.register_handler(kEventCampaignWeek, &handle_campaign_week);

@@ -1,7 +1,10 @@
 #include "sqlite_configuration.h"
+#include "sqlite_trouble.h"
 
+#include "../../core/platform/file_sync.h"
 #include "../../core/platform/utf8_path.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -353,6 +356,13 @@ namespace greenlight::persistence::sqlite
             return fail("Failed to open staging backup destination: " + dest.last_error(), SQLITE_CANTOPEN);
         }
 
+        const auto cancelled = [&options]() noexcept { return options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed); };
+        if (options.cancel != nullptr)
+        {
+            sqlite3_progress_handler(dest.handle(), 20'000, [](void* flag) { return static_cast<const std::atomic<bool>*>(flag)->load(std::memory_order_relaxed) ? 1 : 0; },
+                                     const_cast<std::atomic<bool>*>(options.cancel));
+        }
+
         const int pages_per_step = (options.pages_per_step == 0) ? -1 : options.pages_per_step;
         sqlite3_backup* backup = nullptr;
         int init_rc = SQLITE_OK;
@@ -381,6 +391,12 @@ namespace greenlight::persistence::sqlite
         int step_rc = SQLITE_OK;
         while (true)
         {
+            if (cancelled())
+            {
+                step_rc = SQLITE_INTERRUPT;
+                break;
+            }
+            const auto step_started = std::chrono::steady_clock::now();
             step_rc = sqlite3_backup_step(backup, pages_per_step);
             if (step_rc == SQLITE_DONE)
             {
@@ -388,6 +404,11 @@ namespace greenlight::persistence::sqlite
             }
             if (step_rc == SQLITE_OK)
             {
+                if (options.gentle)
+                {
+                    core::platform::sync_file(staging_path);
+                    std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(std::chrono::steady_clock::now() - step_started, std::chrono::milliseconds(250)));
+                }
                 continue;
             }
             if ((step_rc == SQLITE_BUSY || step_rc == SQLITE_LOCKED) &&
@@ -409,6 +430,7 @@ namespace greenlight::persistence::sqlite
         if (step_rc != SQLITE_DONE || finish_rc != SQLITE_OK)
         {
             const int failure_rc = (step_rc != SQLITE_DONE) ? step_rc : finish_rc;
+            note_trouble(failure_rc);
             return fail(std::string("SQLite online backup failed: step=") +
                             sqlite3_errstr(step_rc) + ", finish=" + sqlite3_errstr(finish_rc),
                         failure_rc);
@@ -420,13 +442,20 @@ namespace greenlight::persistence::sqlite
         if (!dest.execute("PRAGMA journal_mode = DELETE;") ||
             !dest.execute("PRAGMA synchronous = FULL;") ||
             !dest.execute("PRAGMA foreign_keys = ON;") ||
-            !dest.query_text("PRAGMA integrity_check;", integrity_str) ||
-            integrity_str != "ok")
+            (!options.check && (!dest.query_text("PRAGMA integrity_check(1);", integrity_str) || integrity_str != "ok")))
         {
-            return fail("Failed to finalize staging backup pragmas/integrity: " + dest.last_error(),
+            if (cancelled()) return fail("Cancelled.", SQLITE_INTERRUPT);
+            if (!integrity_str.empty() && integrity_str != "ok") note_trouble(Trouble::Damaged);
+            return fail("Failed to finalize staging backup pragmas/integrity: " + (integrity_str.empty() || integrity_str == "ok" ? dest.last_error() : integrity_str),
                         SQLITE_CORRUPT);
         }
 
+        if (options.check)
+        {
+            std::string why;
+            if (!options.check(dest, &why)) return cancelled() ? fail("Cancelled.", SQLITE_INTERRUPT) : fail(why, SQLITE_CORRUPT);
+        }
+        else
         {
             auto fk_stmt = dest.prepare("PRAGMA foreign_key_check;");
             bool has_fk_row = false;

@@ -9,6 +9,8 @@
 #include "ancillary_rights.h"
 #include "crew.h"
 #include "publicity.h"
+#include "cast_size.h"
+#include "film_shares.h"
 #include "studio_economy.h"
 #include "finance_reports.h"
 #include "franchises.h"
@@ -38,7 +40,10 @@ namespace greenlight::application::career
         Close = 2,
         Command = 3,
         Export = 4,
-        Import = 5
+        Import = 5,
+        ReturnToCopy = 6, // T7.5: uuid, path (name of the copy)
+        DeleteCopy = 7,   // the same
+        DeleteCareer = 8  // uuid
     };
 
     const char* career_job_kind_name(CareerJobKind kind) noexcept;
@@ -47,9 +52,9 @@ namespace greenlight::application::career
     {
         CareerJobKind kind = CareerJobKind::Command;
         domain::career::CareerSetup setup;   // Create
-        std::string uuid;                    // Open
+        std::string uuid;                    // Open, ReturnToCopy, DeleteCopy, DeleteCareer
         CareerCommand command;               // Command
-        std::string path;                    // Export / Import
+        std::string path;                    // Export / Import, or the name of a copy
         bool replace_existing = false;       // Import
     };
 
@@ -61,6 +66,7 @@ namespace greenlight::application::career
         std::string status;
         std::string error_code;
         std::string error;
+        std::string technical; // what the database said, for the log
         std::string uuid;
         CommandResult command;
         double elapsed_ms = 0.0;
@@ -74,6 +80,8 @@ namespace greenlight::application::career
         std::int64_t progress_minute = 0;
         std::int64_t progress_events = 0;
         persistence::career::CareerSummary summary;
+        CopyReport copy;               // T7.5: the last automatic copy of this career
+        std::int64_t free_bytes = -1;  // on the device; -1 when it does not say
     };
 
     /**
@@ -90,7 +98,8 @@ namespace greenlight::application::career
         static constexpr std::size_t kMaxPending = 16U;
         static constexpr std::size_t kMaxCompleted = 64U;
 
-        explicit CareerRuntime(std::filesystem::path careers_root);
+        /** With `copy_rules`, earlier versions of every career are kept while it is played (save_copies.h). */
+        explicit CareerRuntime(std::filesystem::path careers_root, std::optional<CopyRules> copy_rules = std::nullopt);
         ~CareerRuntime();
 
         CareerRuntime(const CareerRuntime&) = delete;
@@ -108,6 +117,10 @@ namespace greenlight::application::career
         /** Asking fee the player would be quoted for `person_id` in `role_kind` (read connection, never blocks the writer). */
         bool talent_quote_for_player(std::int64_t person_id, const std::string& role_kind, std::int64_t& out_fee_minor,
                                      std::string& error);
+        /** T7.7: whether somebody asked for one of the player's parts can have a share of the film, and what is usual (read connection). */
+        bool share_quote_for_player(std::int64_t role_id, std::int64_t person_id, ShareQuote& out, std::string& error);
+        /** How much the names signed for one of the player's films pull at home, 0..10000 each (read connection). */
+        bool team_fame_for_player(std::int64_t project_id, std::int64_t& out_main, std::int64_t& out_more, std::string& error);
         /** What a film of each budget class costs the player to make (read connection). Classes this career does not have are left out. */
         bool budgets_for_player(std::vector<std::pair<std::string, std::int64_t>>& out, std::string& error);
         /** Whether a distributor would take the player's film in a market, from public forecasts (read connection). */

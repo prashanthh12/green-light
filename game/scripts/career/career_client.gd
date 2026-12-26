@@ -56,6 +56,11 @@ func list_careers() -> Array:
 	return native.list_careers() if available else []
 
 
+## The earlier versions of a career that the game has kept, newest first (T7.5).
+func list_copies(uuid: String) -> Array:
+	return native.list_copies(uuid) if available else []
+
+
 func query(request: Dictionary) -> Dictionary:
 	if not available:
 		return {"ok": false, "error": "Native career runtime unavailable.", "rows": [], "total": 0}
@@ -103,6 +108,19 @@ func import_career(source: String, replace_existing: bool, callback: Callable) -
 	return _track(native.submit_import(source, replace_existing), callback)
 
 
+# These three need the career to be closed.
+func return_to_copy(uuid: String, file: String, callback: Callable) -> bool:
+	return _track(native.submit_return_to_copy(uuid, file), callback)
+
+
+func delete_copy(uuid: String, file: String, callback: Callable) -> bool:
+	return _track(native.submit_delete_copy(uuid, file), callback)
+
+
+func delete_career(uuid: String, callback: Callable) -> bool:
+	return _track(native.submit_delete_career(uuid), callback)
+
+
 func cancel() -> void:
 	if available:
 		native.request_cancel()
@@ -142,8 +160,8 @@ func _refresh_snapshot(force: bool) -> void:
 	_last_snapshot_ms = Time.get_ticks_msec()
 	var s: Dictionary = native.get_snapshot()
 	var sm: Dictionary = s.get("summary", {})
-	var key := "%s|%s|%s|%s|%s|%s" % [s.get("open"), s.get("busy"), s.get("progress_minute"),
-		s.get("progress_events"), sm.get("revision", -1), sm.get("unread_inbox", -1)]
+	var key := "%s|%s|%s|%s|%s|%s|%s" % [s.get("open"), s.get("busy"), s.get("progress_minute"),
+		s.get("progress_events"), sm.get("revision", -1), sm.get("unread_inbox", -1), s.get("copy_state", "")]
 	snapshot = s
 	if force or key != _last_key:
 		_last_key = key

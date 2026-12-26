@@ -59,16 +59,16 @@ Six medium worlds with the final prices. The player's studio got enough money af
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| BZ (companies of the player), new | **17/17** | not run yet |
-| All other career suites | **272/272** | not run yet |
-| T1 foundation suites | **187/187** | not run yet |
-| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | **125/125** each | not run yet |
+| BZ (companies of the player), new | **17/17** | run later, with T7.5 |
+| All other career suites | **272/272** | run later, with T7.5 |
+| T1 foundation suites | **187/187** | run later, with T7.5 |
+| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | **125/125** each | run later, with T7.5 |
 
 - **Goldens** (CR-025) are new: created `0761636e4cc870fe`, one year `35636aa41b6d65a3`. The created world has new tables and their rule.
 - **Older saves:** a career of schema 21 opens and knows its last full year (BZ-014).
 - **Pages** were looked at on pictures at 100% and 130%, with and without companies.
 - **A year in the standard world** takes 4.1 seconds without a stop (CO-007).
-- **Not run:** the Pixel 7.
+- **Pixel 7:** not run at this step. All suites and page checks passed there on 2026-12-26 with the code of T7.5, and the worlds are the same as on Windows. See `T7_5_SAFE_SAVES.md`.
 
 ### New tests
 
@@ -104,4 +104,3 @@ Six medium worlds with the final prices. The player's studio got enough money af
 
 - All numbers of ADR 0029: prices, costs, limits, and what a company does for films.
 - Whether distributors, television channels, merchandise companies, studio lots, film libraries or whole studios should come later.
-- The run on the Pixel 7.

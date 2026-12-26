@@ -42,18 +42,18 @@ Rules: ADR 0021, rule version `t6-longterm-1` (id 28). **Every number is provisi
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| LT (the long term), new | **16/16** | not run yet |
-| MD (news, rumours, showcases) | **17/17** | not run yet |
-| RR (re-releases) | **14/14** | not run yet |
-| FR (franchises) | **14/14** | not run yet |
-| AR (the other four rights) | **14/14** | not run yet |
-| OT (streaming) | **15/15** | not run yet |
-| CR (career) | **30/30** | not run yet |
-| ST (studio) | **18/18** | not run yet |
-| RL (release) | **20/20** | not run yet |
-| PF (premium formats) | **12/12** | not run yet |
-| AW (awards) | **10/10** | not run yet |
-| Godot smoke | **89/89** | not run yet |
+| LT (the long term), new | **16/16** | run later, with T7.5 |
+| MD (news, rumours, showcases) | **17/17** | run later, with T7.5 |
+| RR (re-releases) | **14/14** | run later, with T7.5 |
+| FR (franchises) | **14/14** | run later, with T7.5 |
+| AR (the other four rights) | **14/14** | run later, with T7.5 |
+| OT (streaming) | **15/15** | run later, with T7.5 |
+| CR (career) | **30/30** | run later, with T7.5 |
+| ST (studio) | **18/18** | run later, with T7.5 |
+| RL (release) | **20/20** | run later, with T7.5 |
+| PF (premium formats) | **12/12** | run later, with T7.5 |
+| AW (awards) | **10/10** | run later, with T7.5 |
+| Godot smoke | **89/89** | run later, with T7.5 |
 
 - **Goldens:** created `4782b337b8bbd2ba`, one year `1005be56ef94b24a`. They changed because every world now has yearly books, generations and a course for each country.
 - **Timing on Windows:** the first year of a career took 7.9 s in CR-027, against a limit of 10 s. In a ten-year-old MVP world a month took 4.5 to 5.6 s. T6.6 needed 20 and 28 s for the same, because every balance added up the whole ledger. **The budget of 5 s a month is only just met in old careers**; no single query stands out any more, and what is left follows the 60 or so films in cinemas. This is work for T7.
@@ -65,7 +65,8 @@ Rules: ADR 0021, rule version `t6-longterm-1` (id 28). **Every number is provisi
   - AR-005, AR-006 and AR-011 need networks and labels with budget left. The networks of that world now have twice the audience, and AR-006 asks the label that has bought least.
   - OT-011 compared the weekly chart with totals of four weeks, which older titles report. It now compares weekly figures only. The chart was right.
   - The smoke test plays seed 2031, a world in which a rival owns a series from the start. The check of ticket premiums tests the rounding rule itself.
-- **Not run:** the Pixel 7, and the timing benchmarks.
+- **Pixel 7:** not run at this step. All suites and page checks passed there on 2026-12-26 with the code of T7.5, and the worlds are the same as on Windows. See `T7_5_SAFE_SAVES.md`.
+- **Not run:** the timing benchmarks.
 
 ### Long-term suite
 

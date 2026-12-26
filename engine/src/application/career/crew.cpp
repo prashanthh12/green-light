@@ -792,7 +792,9 @@ namespace greenlight::application::career
                 if (uniform_i64(ctx.rng(), 0, 99) >= kHouseFoundingPct) continue;
                 const std::int64_t market = markets[uniform_index(ctx.rng(), markets.size())];
                 std::int64_t id = 0;
-                if (!found_house(conn, ctx.rng(), market, now, now, uniform_i64(ctx.rng(), 800, 3'000), uniform_i64(ctx.rng(), kHouseTeamsLeast, kHouseTeamsLo + 1), id, e) ||
+                // drawn one after the other: as arguments of one call each compiler may choose its own order
+                const std::int64_t teams = uniform_i64(ctx.rng(), kHouseTeamsLeast, kHouseTeamsLo + 1), reputation = uniform_i64(ctx.rng(), 800, 3'000);
+                if (!found_house(conn, ctx.rng(), market, now, now, reputation, teams, id, e) ||
                     !record("effects_founded", market, id, std::nullopt))
                 {
                     return false;
@@ -973,7 +975,9 @@ namespace greenlight::application::career
                         while (!names.insert(name).second) name = make_person_name(rng, c.style);
                         NewPerson p;
                         p.home = c.id;
-                        p.born = cal::start_of_day(now - uniform_i64(rng, kCrewYoungest, kCrewOldest) * kYear - uniform_i64(rng, 0, 364) * kDay);
+                        // drawn one after the other: inside one sum each compiler may choose its own order
+                        const std::int64_t days = uniform_i64(rng, 0, 364), years = uniform_i64(rng, kCrewYoungest, kCrewOldest);
+                        p.born = cal::start_of_day(now - years * kYear - days * kDay);
                         Sql ins(conn, "INSERT INTO person(name,home_market_id,born_at,debut_at,status) VALUES(?,?,?,NULL,'active');");
                         ins.t(name).i(c.id).i(p.born);
                         if (!ins.exec(e)) return false;

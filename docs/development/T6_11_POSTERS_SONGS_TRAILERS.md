@@ -59,22 +59,22 @@ Four worlds of four years each (seeds 2036, 5, 7 and 11), with the old and with 
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| PB (posters, teasers, songs, trailers), new | **15/15** | not run yet |
-| CW (crew and effects) | **14/14** | not run yet |
-| CO (countries) | **12/12** | not run yet |
-| CB (CineBook) | **11/11** | not run yet |
-| LT (the long term) | **16/16** | not run yet |
-| MD (news, rumours, showcases) | **17/17** | not run yet |
-| RR (re-releases) | **14/14** | not run yet |
-| FR (franchises) | **14/14** | not run yet |
-| AR (the other four rights) | **14/14** | not run yet |
-| OT (streaming) | **15/15** | not run yet |
-| CR (career) | **31/31** | not run yet |
-| ST (studio) | **18/18** | not run yet |
-| RL (release) | **21/21** | not run yet |
-| PF (premium formats) | **12/12** | not run yet |
-| AW (awards) | **10/10** | not run yet |
-| Godot smoke | **106/106** | not run yet |
+| PB (posters, teasers, songs, trailers), new | **15/15** | run later, with T7.5 |
+| CW (crew and effects) | **14/14** | run later, with T7.5 |
+| CO (countries) | **12/12** | run later, with T7.5 |
+| CB (CineBook) | **11/11** | run later, with T7.5 |
+| LT (the long term) | **16/16** | run later, with T7.5 |
+| MD (news, rumours, showcases) | **17/17** | run later, with T7.5 |
+| RR (re-releases) | **14/14** | run later, with T7.5 |
+| FR (franchises) | **14/14** | run later, with T7.5 |
+| AR (the other four rights) | **14/14** | run later, with T7.5 |
+| OT (streaming) | **15/15** | run later, with T7.5 |
+| CR (career) | **31/31** | run later, with T7.5 |
+| ST (studio) | **18/18** | run later, with T7.5 |
+| RL (release) | **21/21** | run later, with T7.5 |
+| PF (premium formats) | **12/12** | run later, with T7.5 |
+| AW (awards) | **10/10** | run later, with T7.5 |
+| Godot smoke | **106/106** | run later, with T7.5 |
 
 - **T1 foundation suites:** 187/187 on Windows.
 - **The smoke run in other worlds:** 106 of 106 with the seeds 2036, 5, 7 and 11. Before the festival rule, seeds 7 and 11 also failed other checks: there the test's own studio had no money for its sequel, or a streaming service was already preparing an offer. Such luck is still possible in a new world.
@@ -82,7 +82,7 @@ Four worlds of four years each (seeds 2036, 5, 7 and 11), with the old and with 
 - **Older saves:** every upgrade test compares a save before and after; the numbers stay the same.
 - **Pages:** the new parts were looked at on pictures at 100% and 130%.
 - **Timing on Windows:** the slowest month of four years took 0.9 s in a small world on a quiet computer (budget 5 s).
-- **Not run:** the Pixel 7.
+- **Pixel 7:** not run at this step. All suites and page checks passed there on 2026-12-26 with the code of T7.5, and the worlds are the same as on Windows. See `T7_5_SAFE_SAVES.md`.
 
 ### New suite
 
@@ -122,5 +122,4 @@ See ADR 0025. The main ones:
 - approval of prices and reach, the number of songs and hits, forgetting, shared attention and the festival rule;
 - publicity made for other countries;
 - whether a hit makes its music director more famous;
-- a showcase takes only finished films, so a trailer made during the editing cannot have its first showing there;
-- the run on the Pixel 7.
+- a showcase takes only finished films, so a trailer made during the editing cannot have its first showing there.

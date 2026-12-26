@@ -24,7 +24,7 @@ The player establishes and manages a film production house in a living global ci
 
 ## 2. Career creation
 
-Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Database editor is a future option.
+Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Load Career also goes back to earlier versions of a career, which the game keeps by itself, and deletes careers (T7.5, ADR 0030). Database editor is a future option.
 
 New career flow:
 1. Select production-house country and operating currency. Countries, continents, currencies, exchange rates and numbers of cinema screens are real; people and companies are invented (ADR 0017, 0018, 0023). Any of the nineteen countries can be home.
@@ -78,7 +78,7 @@ Project record: working title, concept, genre, language, intended audience, scri
 
 | Stage | Key decisions and activities | Exit condition |
 |---|---|---|
-| Development | Concept, script drafts, director and lead cast, rights | Approved project |
+| Development | Concept, script drafts, how many people direct and act (one or two directors, one to four leads, up to eight supporting parts), rights | Approved project |
 | Pre-production | Supporting cast, crew, locations, sets, rehearsals, equipment, permits, scheduling, budget | Essential readiness checks met |
 | Shooting | Scene progress, crew morale, expenses, delays, reshoots, schedule conflicts | Principal photography complete |
 | Post-production | Editing, VFX, dubbing, music, sound, colour, mastering, screening, certification | Release-ready version approved |
@@ -176,7 +176,7 @@ Approved Blue Eclipse palette: `#0F0E47`, `#272757`, `#505081`, `#8686AC`. No gr
 
 ## 22. Technical direction (candidate, not benchmark-proven)
 
-Godot 4 for 2D presentation, GDScript for UI, C++20 for simulation, GDExtension for native integration, SQLite for persistent data, SCons for native builds, Python for tools, Git for version control. Compatibility renderer initially; validate on devices. Separate simulation logic from UI. Use seeded randomness, event scheduling, aggregated audience demand, indexed queries, batch transactions and immutable financial records where appropriate. Keep saves local; export/import and cloud sync are proposed later features.
+Godot 4 for 2D presentation, GDScript for UI, C++20 for simulation, GDExtension for native integration, SQLite for persistent data, SCons for native builds, Python for tools, Git for version control. Compatibility renderer initially; validate on devices. Separate simulation logic from UI. Use seeded randomness, event scheduling, aggregated audience demand, indexed queries, batch transactions and immutable financial records where appropriate. Keep saves local, with earlier versions of each career beside it (T7.5); export and import work, and cloud sync is a proposed later feature.
 
 A project-specific benchmark must verify Windows and Android native builds, database persistence, long-term simulation correctness, memory, frame times and calendar advancement. Published component benchmarks do not prove whole-game performance. Technical details belong in the TDD.
 
@@ -216,6 +216,8 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Finances in ten sections: overview, income, expenses, film finances, cash flow, commitments, subsidiaries, transactions, forecast, bank | Asked for by the owner; implemented (T7.3, ADR 0028); the forecast's numbers are provisional |
 | Founding a visual effects company, a music label, a cinema chain and a streaming platform; for every film the player chooses between the own company and others | Asked for by the owner; implemented with provisional numbers (T7.4, ADR 0029). Distributors, television channels, libraries and whole studios: open |
 | Only the player founds companies; rivals do not | Confirmed by the owner (2026-12-26), as an exception to equal rules for rivals |
+| One or two directors, one to four leads and up to eight supporting parts, chosen by the player (T7.6) | Implemented with provisional rules (ADR 0031); numbers await approval |
+| Famous directors and leads can work for a lower fee and a share of what the film earns in cinemas, 5% of a film at most for all together; they can name other terms, and the player accepts, refuses or answers (T7.7) | Implemented with provisional rules (ADR 0032); the 5% are decided, other numbers await approval |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |

@@ -87,6 +87,10 @@ namespace greenlight::persistence::career
         std::string payload_json = "{}";
     };
 
+    /**
+     * Writes a letter. A second one of the same kind from the same event to the same company is added to the first:
+     * two loans can be late on one day, and that must never stop the calendar.
+     */
     bool insert_inbox_item(sqlite::SqliteConnection& conn, const InboxInsert& item, std::int64_t& out_id, std::string* error_message);
 
     bool insert_decision(

@@ -260,6 +260,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -682,7 +692,7 @@ namespace
         Opening o;
         REQUIRE(opening_fixture(svc, o, false, 4000, 5000, why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 22 && scalar(c, "PRAGMA user_version;") == 22, "schema 22");
+        CHECK(pc::latest_career_schema_version() == 24 && scalar(c, "PRAGMA user_version;") == 24, "schema 24");
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=29;") == "t6-cinebook-1/provisional", "the rules are recorded as provisional");
         REQUIRE(advance_to(svc, o.release + 12 * kDay, why));
         REQUIRE(check_cinebook(c, why));
@@ -728,7 +738,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& k = old.writer();
-        CHECK(scalar(k, "PRAGMA user_version;") == 22 && scalar(k, "SELECT count(*) FROM rule_version WHERE id=29;") == 1, "upgraded");
+        CHECK(scalar(k, "PRAGMA user_version;") == 24 && scalar(k, "SELECT count(*) FROM rule_version WHERE id=29;") == 1, "upgraded");
         CHECK(text_scalar(k, sums) == expected && !expected.empty(), "counters filled from the bookings: " + expected + " / " + text_scalar(k, sums));
         CHECK(state_of(old).current_minute == now && scalar(k, "SELECT count(*) FROM extra_show_request;") == 0, "nothing made up about the past");
         REQUIRE(advance_days(old, 10, why));

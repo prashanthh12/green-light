@@ -257,6 +257,16 @@ namespace
             CHECK(r.ok, "offer " + kind + ": " + r.error_code + " " + r.error);
         }
         REQUIRE(advance_days(svc, 8, why));
+        // Whoever would rather have a share signs for the offer when the studio refuses (T7.7).
+        while (const std::int64_t waits = scalar(svc.writer(), "SELECT COALESCE(min(t.offer_id),0) FROM offer_counter t JOIN talent_offer o ON o.id=t.offer_id JOIN project_role r ON r.id=o.project_role_id "
+                                                              "WHERE t.answer IS NULL AND r.project_id=" + n(project) + ";"))
+        {
+            ac::StudioArgs a;
+            a.offer_id = waits;
+            a.answer = "refuse";
+            const ac::CommandResult r = studio(svc, ac::StudioAction::AnswerCounter, a);
+            CHECK(r.ok, "refuse other terms: " + r.error);
+        }
         const std::int64_t signed_n = scalar(svc.writer(), "SELECT count(*) FROM talent_contract WHERE project_id=" + n(project) +
                                                                " AND status='active';");
         CHECK(signed_n == 3, "director, writer and lead signed (got " + n(signed_n) + ")");
@@ -453,7 +463,7 @@ namespace
         ac::CareerService svc(fresh_dir("ec001"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 22 && scalar(c, "PRAGMA user_version;") == 22, "migration 022 is the latest");
+        CHECK(pc::latest_career_schema_version() == 24 && scalar(c, "PRAGMA user_version;") == 24, "migration 024 is the latest");
         CHECK(text_scalar(c, "SELECT module||'/'||version||'/'||status FROM rule_version WHERE id=33;") == "studio_economy/t7-economy-1/provisional", "the rule is there and provisional");
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM loan)+(SELECT count(*) FROM studio_finance)+(SELECT count(*) FROM owner_payment);") == 0, "nobody owes anything on the first day");
         const std::uint64_t before = fingerprint_of(svc);
@@ -668,6 +678,31 @@ namespace
         return check_money(c, why);
     }
 
+    bool ec017_two_loans(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("ec017"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t me = player_of(svc), free = money_of(svc).bank.free_minor;
+        const ac::CommandResult a = borrow(svc, free / 4, 24), b = borrow(svc, free / 3, 24);
+        CHECK(a.ok && b.ok && a.entity_id != b.entity_id, a.error + b.error);
+        REQUIRE(leave(svc, me, 0, why));
+        REQUIRE(advance_to(svc, month_start(2026, 3U), why)); // the calendar goes on
+        const std::string late = text_scalar(c, "SELECT body FROM inbox_item WHERE kind='money.loan_late';");
+        const auto times = [](const std::string& text, const std::string& part) {
+            int found = 0;
+            for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) ++found;
+            return found;
+        };
+        CHECK(inbox_count(c, "money.loan_late") == 1 && times(late, "is late now") == 2, "one letter about both: " + late);
+        CHECK(scalar(c, "SELECT count(*) FROM loan WHERE overdue_minor>0;") == 2, "both are late");
+        REQUIRE(give(svc, me, free * 4, why));
+        REQUIRE(advance_to(svc, month_start(2028, 2U), why));
+        const std::string paid = text_scalar(c, "SELECT body FROM inbox_item WHERE kind='money.loan_repaid';");
+        CHECK(scalar(c, "SELECT count(*) FROM loan WHERE status='repaid';") == 2 && inbox_count(c, "money.loan_repaid") == 1 && times(paid, "paid back in full") == 2, "both end on the same day: " + paid);
+        return check_money(c, why);
+    }
+
     bool ec008_owners(std::string& why)
     {
         ac::CareerService svc(fresh_dir("ec008"));
@@ -774,7 +809,9 @@ namespace
             if (k * 100 >= all * 3) ++kinds;
         }
         CHECK(kinds >= 5, "films of all sizes: " + sizes);
-        CHECK(scalar(c, "SELECT count(*) FROM (SELECT p.lead_company_id " + films + " GROUP BY 1 HAVING count(*)>=6 AND count(DISTINCT l.budget_tier)=1);") <= 2, "hardly any busy studio makes only one size");
+        const std::string busy_ones = "SELECT count(*) FROM (SELECT p.lead_company_id " + films + " GROUP BY 1 HAVING count(*)>=6";
+        const std::int64_t busy = scalar(c, busy_ones + ");"), one_size = scalar(c, busy_ones + " AND count(DISTINCT l.budget_tier)=1);");
+        CHECK(one_size * 5 <= busy, "hardly any busy studio makes only one size: " + n(one_size) + " of " + n(busy)); // small ones can; 5 of 114 in five worlds
         const std::int64_t loans = scalar(c, "SELECT count(*) FROM loan;");
         CHECK(loans >= 3 && scalar(c, "SELECT count(*) FROM (SELECT company_id FROM loan WHERE status='open' GROUP BY 1 HAVING count(*)>2);") == 0, "rivals borrow, two loans at most: " + n(loans));
         CHECK(scalar(c, "SELECT count(*) FROM loan WHERE status='repaid';") >= 1 && scalar(c, "SELECT count(*) FROM owner_payment;") >= 3, "and pay back, and pay their owners");
@@ -807,7 +844,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 22 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=33;") == 1, "upgraded to schema 22");
+        CHECK(scalar(c, "PRAGMA user_version;") == 24 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=33;") == 1, "upgraded to schema 24");
         const std::int64_t me = player_of(svc), cash = balance(c, me, "1000");
         CHECK(money_of(svc).costs.total() > 0 && balance(c, me, "5970") == 0 && money_of(svc).bank.problem.empty(), "nothing is charged for the past");
         REQUIRE(advance_to(svc, month_start(2027, 4U), why));
@@ -930,6 +967,7 @@ namespace
         {"EC-014", "one jump, many steps and a reopened career give the same books", ec014_determinism},
         {"EC-016", "owners give up on a studio: it finishes its films, then closes", ec016_owners_give_up},
         {"EC-015", "what a rival owes stays private", ec015_what_others_see},
+        {"EC-017", "two loans late, and paid back, on one day: one letter about both", ec017_two_loans},
     };
 }
 
