@@ -53,8 +53,8 @@ namespace
 
     // Golden world-state fingerprints for MVP / IND / seed 2026 / start 2026.
     // Android ARM64 must print the same values (T2 exit gate).
-    constexpr std::uint64_t kGoldenMvpCreated = 0xe788da290352e2c0ULL; // casts of any size (ADR 0031): one more rule and the date a part was dropped
-    constexpr std::uint64_t kGoldenMvpOneYear = 0x48bab3dd4a0c00e9ULL; // rival studios choose other casts
+    constexpr std::uint64_t kGoldenMvpCreated = 0xbdbf8e2e21af2efbULL; // film shares (ADR 0032): the rule that only people ask for one
+    constexpr std::uint64_t kGoldenMvpOneYear = 0xde32cb17254a7869ULL; // rival studios offer fees only
 
     constexpr std::int64_t kDay = cal::kCalMinutesPerDay;
 

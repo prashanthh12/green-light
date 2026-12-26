@@ -521,7 +521,7 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 
 **Film shares (T7.7, migration `024_film_shares.sql`, ADR 0032):**
 
-- `talent_offer.share_bp`, `share_from` (`costs` or `first_day`) and `round`: what is offered beside the fee, and the how-manieth offer it is.
+- `talent_offer.share_bp`, `share_from` (`costs` or `first_day`) and `round`: what is offered beside the fee, and the how-manieth offer it is. In the first round the share is 0 until both sides have agreed.
 - `offer_counter(offer_id, round, …)`: the terms somebody named instead, the offer they answer, whether that person signs for it when the studio refuses (`takes_offer`), and how it ended (`accepted`, `refused`, `new_terms`, `lapsed`, `withdrawn`). At most one waits per offer. A trigger ends it when the offer ends in another way.
 - `film_share(contract_id, …)`: who gets how much of a film, with what was earned and what was paid so far. Triggers refuse more than 5% for one film, changed terms, and money taken back.
 - Account `5150` "Film shares". The key of a payment is `share:<contract>:<minute>`.

@@ -1,8 +1,8 @@
 extends VBoxContainer
 
-# What a studio offers somebody (T7.7): a fee, and for famous directors and
-# leads also a share of what the film earns in cinemas. Used by the casting
-# window and for new terms after somebody named their own.
+# What a studio offers somebody (T7.7). The casting window offers a fee. New
+# terms can also hold a share of what the film earns in cinemas, but only when
+# the director or lead asked for one, and no more than they asked for.
 
 signal changed
 
@@ -15,6 +15,8 @@ var money := Callable()
 var role: Dictionary = {}
 var quote: Dictionary = {}
 var person := ""
+var asked_bp := 0 # the share they asked for; a studio never offers one by itself
+var asked_from := ""
 var fee_pct: SpinBox
 var how: OptionButton
 var share: SpinBox
@@ -66,6 +68,7 @@ func clear(p_role: Dictionary, text: String) -> void:
 	role = p_role
 	person = ""
 	quote = {}
+	asked_bp = 0
 	_setting = true
 	fee_pct.min_value = 50
 	fee_pct.value = 100
@@ -79,6 +82,7 @@ func choose(p_role: Dictionary, person_id: int, person_name: String) -> void:
 	role = p_role
 	person = person_name
 	quote = native.get_share_quote(int(role.get("id", 0)), person_id)
+	asked_bp = 0
 	_setting = true
 	how.select(0)
 	fee_pct.min_value = 50
@@ -115,16 +119,15 @@ func args() -> Dictionary:
 	return a
 
 
-## Starts from terms that were named before.
+## Starts from the terms somebody named.
 func start_from(fee_minor: int, p_share_bp: int, from: String) -> void:
 	_setting = true
-	if p_share_bp > 0 and bool(quote.get("possible", false)) and p_share_bp <= int(quote.get("room_bp", 0)):
-		how.select(2 if from == "first_day" else 1)
-		_limits()
-		share.value = p_share_bp / 100.0
-	else:
-		how.select(0)
-		_limits()
+	asked_bp = p_share_bp
+	asked_from = from
+	how.select(0 if asked_bp <= 0 else (2 if from == "first_day" else 1))
+	_limits()
+	if asked_bp > 0:
+		share.value = asked_bp / 100.0
 	fee_pct.value = ceili(float(fee_minor) * 100.0 / maxf(1.0, float(asking())))
 	_setting = false
 	_changed()
@@ -137,18 +140,18 @@ func share_worth() -> int:
 
 
 func _limits() -> void:
-	share.max_value = maxf(0.5, int(quote.get("room_bp", 0)) / 100.0)
+	share.max_value = maxf(0.5, asked_bp / 100.0)
 	fee_pct.min_value = 60 if share_from() != "" else 50
 
 
 # A share was chosen or changed: the fee that goes with it.
-func _fair(usual: bool = true) -> void:
+func _fair(all: bool = true) -> void:
 	if _setting:
 		return
 	_setting = true
 	_limits()
-	if usual and share_from() != "":
-		share.value = int(quote.get("first_day_bp" if share_from() == "first_day" else "usual_bp", 50)) / 100.0
+	if all and share_from() != "":
+		share.value = asked_bp / 100.0
 	fee_pct.value = ceili((asking() - share_worth()) * 100.0 / maxf(1.0, float(asking())))
 	_setting = false
 	_changed()
@@ -167,22 +170,21 @@ func _changed() -> void:
 				share_words(share_bp(), share_from()), person, money.call(share_worth()), roundi((fee() + share_worth()) * 100.0 / asking())]
 			if share_from() == "costs":
 				text += " If the film does not earn its costs back, you pay the fee and nothing more."
-			text += " All shares of a film together are at most 5%%; this one can still give away %s%%." % percent(int(quote.get("room_bp", 0)))
+			text += " They asked for %s%%; you can offer that much or less." % percent(asked_bp)
 		else:
 			text += ". Offers below the asking fee may be turned down; replies arrive within days."
-			if bool(quote.get("possible", false)):
-				text += " Famous enough for a share of the film: usual is %s%% after costs for a lower fee." % percent(int(quote.get("usual_bp", 0)))
+			if asked_bp > 0:
+				text += " They asked for %s%% of the film as well." % percent(asked_bp)
+			elif bool(quote.get("possible", false)):
+				text += " %s is famous enough to ask for a lower fee and a share of the film, usually %s%% after costs." % [person, percent(int(quote.get("usual_bp", 0)))]
 		info.text = text
 	changed.emit()
 
 
 func _show() -> void:
-	var kind := String(role.get("role_kind", ""))
-	how.visible = kind in ["director", "lead_actor"]
-	how.disabled = not bool(quote.get("possible", false))
-	how.tooltip_text = String(quote.get("why_not", ""))
-	how.set_item_disabled(2, int(quote.get("first_day_bp", 0)) <= 0)
-	how.set_item_tooltip(2, "" if int(quote.get("first_day_bp", 0)) > 0 else "Only the greatest stars get that.")
+	how.visible = asked_bp > 0
+	how.set_item_disabled(2, asked_from != "first_day")
+	how.set_item_tooltip(2, "" if asked_from == "first_day" else "They did not ask for that.")
 	share.visible = how.visible and share_from() != ""
 
 
