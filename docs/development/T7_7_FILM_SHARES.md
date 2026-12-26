@@ -32,12 +32,13 @@ Famous directors and leads can work for a lower fee and a share of what a film e
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| FS (film shares), new | 9/9 | not run yet |
-| All other career suites | 316/316 | not run yet |
-| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | all passed: 137, in seed 7 135 (see below) | not run yet |
+| FS (film shares), new | 9/9 | 9/9 |
+| All other career suites | 317/317 | 317/317 |
+| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | all passed: 137, in seed 7 135 (see below) | 137/137 (seed 5) |
 
 - **Goldens** (CR-025) are new: created `e788da290352e2c0`, one year `48bab3dd4a0c00e9`.
-- **Pages** were looked at on pictures at 100% and 130%.
+- **Pixel 7:** 326 career tests and the 187 foundation tests in 26 minutes, five programs at a time; the page checks in 280 seconds. The worlds are the same as on Windows.
+- **Pages** were looked at on pictures at 100% and 130%, on Windows and on the phone.
 - **Seed 7** makes three checks fewer than the others: its studio has no money left for a showcase, and one check makes sure that nothing is booked then.
 
 ### The industry before and after

@@ -27,10 +27,11 @@ The player chooses how many people direct and act in a film: one or two director
 
 | Suite | Windows x86_64 | Pixel 7 (ARM64) |
 |---|---|---|
-| CT (cast size), new | 10/10 | to be tested together with T7.7 |
-| All other career suites | 305/305 | to be tested together with T7.7 |
-| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | 134/134 in four of them (see below) | to be tested together with T7.7 |
+| CT (cast size), new | 10/10 | 10/10 |
+| All other career suites | 306/306 | 306/306 |
+| Godot smoke, seeds 5, 7, 11, 3, 21 and 1 | 134/134 in four of them (see below) | 137/137 (seed 5) |
 
+- **The phone** was tested together with T7.7, so its page checks include three for film shares.
 - **A new world** is the same as before in every table, except for the new rule and the version of the save.
 - **Goldens** (CR-025) are new: created `10f7cbb44a24e4e5`, one year `85240d15cdcea173`. Rivals choose other casts, so everything after the first day goes its own way.
 - **Pages** were looked at on pictures at 100% and 130%.
