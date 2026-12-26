@@ -30,6 +30,8 @@ func set_bars(p_values: PackedInt64Array, p_labels: PackedStringArray, p_title: 
 	title = p_title
 	caption = p_caption
 	highlight_from = p_highlight_from
+	accessibility_name = "Chart: %s" % title
+	accessibility_description = caption
 	_hover = -1
 	queue_redraw()
 

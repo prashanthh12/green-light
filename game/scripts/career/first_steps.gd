@@ -1,0 +1,70 @@
+extends RefCounted
+
+# First steps: the way of the player's first film, from the idea to the result,
+# as a card on Home. It is read from the career itself, so it is always right,
+# also after a film was made without looking at it. Nothing about it is saved
+# in the career; Settings switches it off.
+
+const STEPS := [
+	{"short": "Start a film", "title": "Start your first film", "topic": "film", "page": "Productions", "button": "Productions",
+		"text": "Press New Project and choose a title, a genre and a budget. A small budget is a good start: the money lasts longer, and a mistake costs less. A director's pitch under Director Pitches works as well."},
+	{"short": "Hire", "title": "Find a director, a writer and a lead", "topic": "people", "page": "Productions", "button": "Cast",
+		"text": "Choose your film and press Cast… beside each part marked with *. Offer what somebody asks, or a little less. Answers come within days, so move time on by a day or a week."},
+	{"short": "Script", "title": "Wait for the script", "topic": "quality", "page": "Productions", "button": "Open",
+		"text": "The writer needs some weeks. Move time with Next Event at the bottom. Then read what your readers think of the script; you can ask for changes, or go on."},
+	{"short": "Greenlight", "title": "Greenlight the film", "topic": "film", "page": "Productions", "button": "Greenlight",
+		"text": "Script and team are ready. Greenlight puts the budget aside, and the work begins. Before it you can still add more stars; after it the cast is fixed."},
+	{"short": "Make it", "title": "Make the film, and make people curious", "topic": "audience", "page": "Productions", "button": "Open",
+		"text": "While the film is being made, hire a DOP, a music director and an editor, choose who makes the visual effects, and pick days for the poster, the teaser, the songs and the trailer. Without a trailer no cinema can plan the film."},
+	{"short": "Plan the opening", "title": "Choose the day it opens", "topic": "Box Office", "page": "Productions", "button": "Plan Release",
+		"text": "The film is finished. Choose countries, a distributor for each, and a Friday. Look at the Release Calendar in Box Office first: large films on the same day take screens and people away from you."},
+	{"short": "Tickets", "title": "Watch the tickets sell", "topic": "CineBook", "page": "CineBook", "button": "CineBook",
+		"text": "CineBook opens a week before the film. Watch the figures there, and ask for extra shows when the halls are full. Then move time to the opening day."},
+	{"short": "Result", "title": "In cinemas!", "topic": "money", "page": "Box Office", "button": "Box Office",
+		"text": "Every week your part of the tickets arrives. If people like the film, it loses few viewers from week to week. Start the next film now: it takes many months until it is ready."},
+]
+
+
+## {"at": steps done, "project_id", "run_id", "finished": films that have finished their run}
+static func look(client) -> Dictionary:
+	var best := {"at": 0, "project_id": 0, "run_id": 0, "finished": 0}
+	var runs := {}
+	for r in client.query({"kind": "releases", "role": "mine", "limit": 100}).get("rows", []):
+		if String(r.get("run_kind", "")) == "re_release" or String(r.get("status", "")) == "cancelled":
+			continue
+		runs[int(r.get("project_id", 0))] = r
+	for p in client.query({"kind": "projects", "role": "", "limit": 100}).get("rows", []):
+		var pid := int(p.get("id", 0))
+		var run: Dictionary = runs.get(pid, {})
+		var at := progress(p, run)
+		if at == STEPS.size():
+			best["finished"] += 1
+		if at > int(best["at"]):
+			best["at"] = at
+			best["project_id"] = pid
+			best["run_id"] = int(run.get("id", 0))
+	return best
+
+
+## How many of the steps this film has behind it.
+static func progress(p: Dictionary, run: Dictionary) -> int:
+	match String(run.get("status", "")):
+		"completed": return 8
+		"playing": return 7
+		"planned", "booking": return 6
+	match String(p.get("stage", "")):
+		"cancelled": return 0
+		"development":
+			if int(p.get("required_open", 0)) > 0:
+				return 1
+			return 2 if int(p.get("drafts", 0)) == 0 or int(p.get("draft_due", 0)) == 1 else 3
+		"preproduction", "shooting", "postproduction", "suspended": return 4
+		"release_ready": return 5
+		"released": return 7
+		"catalogue": return 8
+	return 0
+
+
+## Whether Home shows the card: until the first film has finished its run, and once more to say so.
+static func wanted(at: Dictionary) -> bool:
+	return int(at["at"]) < STEPS.size() or int(at["finished"]) == 1

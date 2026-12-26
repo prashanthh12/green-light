@@ -57,6 +57,8 @@ func set_chart(d: Dictionary) -> void:
 	_empty = String(d.get("empty", "No figures yet"))
 	_mark = int(d.get("mark", -1))
 	_mark_text = String(d.get("mark_text", ""))
+	accessibility_name = "Chart: %s" % _title
+	accessibility_description = _caption
 	_hover = -1
 	tooltip_text = ""
 	queue_redraw()

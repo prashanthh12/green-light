@@ -6,6 +6,7 @@ extends Control
 # nothing; Reduce motion starts it already in place.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
+const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const ECLIPSE := preload("res://shaders/eclipse.gdshader")
 
 var center: Vector2 = Vector2(0.68, 0.40)
@@ -49,7 +50,18 @@ func _ready() -> void:
 	set_glow(glow)
 	set_cover(1.0)
 	_seats.visible = audience
+	add_to_group("backdrops")
+	bleed()
 	_fit()
+
+
+## Pages stay clear of a phone's camera hole; the picture behind them does not.
+func bleed() -> void:
+	var out := UiSettings.insets
+	offset_left = -out.x
+	offset_top = -out.y
+	offset_right = out.z
+	offset_bottom = out.w
 
 
 func set_cover(v: float) -> void:

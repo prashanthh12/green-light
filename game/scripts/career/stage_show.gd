@@ -5,7 +5,7 @@ extends Control
 # buttons to go on, skip to the results, mute and close. A show only reads what
 # the engine stored, so skipping, replaying or closing early changes nothing.
 # Reduced motion (Settings) removes movement and particles; sound can be
-# switched off here or in Settings. Tones are generated, no audio assets.
+# switched off here for one show, or in Settings (sounds.gd).
 #
 # A show fills _beats with {type, sec, part} and answers _show_beat(beat),
 # _finish_part(part) and _render_results().
@@ -16,10 +16,9 @@ const EclipseBackdrop = preload("res://components/eclipse_backdrop.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const FilmArt = preload("res://components/film_art.gd")
 const PagedTable = preload("res://components/paged_table.gd")
+const Sounds = preload("res://components/sounds.gd")
 
 signal finished
-
-const MIX_RATE := 22050
 
 var hq = null
 var client = null
@@ -62,8 +61,6 @@ func setup(p_hq) -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	visible = false
 	_build()
-	_chime = _tone([[784.0, 0.0], [1175.0, 0.09], [1568.0, 0.18]], 1.1, 3.2, 0.32)
-	_roll = _drumroll(1.5)
 
 
 func _build() -> void:
@@ -166,6 +163,7 @@ func _build() -> void:
 
 	_player = AudioStreamPlayer.new()
 	_player.volume_db = -6.0
+	_player.bus = Sounds.BUSES["shows"]
 	add_child(_player)
 
 
@@ -184,7 +182,13 @@ func _bar_button(parent: Control, text: String, cb: Callable) -> Button:
 func _begin(p_speed: float) -> void:
 	speed = maxf(0.1, p_speed)
 	reduce_motion = UiSettings.reduce_motion()
-	set_sound(UiSettings.ceremony_sound())
+	_chime = Sounds.sound("chime")
+	_roll = Sounds.sound("roll")
+	# Switched off in Settings, it cannot be switched on here.
+	var allowed := UiSettings.sound_on() and UiSettings.volume("shows") > 0
+	_sound_btn.disabled = not allowed
+	_sound_btn.tooltip_text = "" if allowed else "Sound is off in Settings"
+	set_sound(allowed)
 	_showing_results = false
 	visible = true
 	_playing = true
@@ -332,46 +336,3 @@ func _play(stream: AudioStream) -> void:
 		return
 	_player.stream = stream
 	_player.play()
-
-
-## Struck bell tones: [frequency, start offset in seconds] with exponential decay.
-func _tone(notes: Array, seconds: float, decay: float, gain: float) -> AudioStreamWAV:
-	var count := int(seconds * MIX_RATE)
-	var data := PackedByteArray()
-	data.resize(count * 2)
-	for i in count:
-		var t := float(i) / MIX_RATE
-		var s := 0.0
-		for n in notes:
-			var start := float(n[1])
-			if t >= start:
-				var u := t - start
-				s += sin(TAU * float(n[0]) * u) * exp(-decay * u) + 0.3 * sin(TAU * float(n[0]) * 2.0 * u) * exp(-decay * 1.6 * u)
-		data.encode_s16(i * 2, int(clampf(s * gain / notes.size(), -1.0, 1.0) * 32767.0))
-	return _wav(data)
-
-
-## A soft snare roll: noise bursts at a quickening tremolo, swelling in.
-func _drumroll(seconds: float) -> AudioStreamWAV:
-	var count := int(seconds * MIX_RATE)
-	var data := PackedByteArray()
-	data.resize(count * 2)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 2027
-	for i in count:
-		var t := float(i) / MIX_RATE
-		var rate := 14.0 + 10.0 * t / seconds
-		var hit := pow(1.0 - fmod(t * rate, 1.0), 3.0)
-		var swell := 0.25 + 0.75 * t / seconds
-		var s := (rng.randf() * 2.0 - 1.0) * hit * swell * 0.22
-		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 32767.0))
-	return _wav(data)
-
-
-func _wav(data: PackedByteArray) -> AudioStreamWAV:
-	var w := AudioStreamWAV.new()
-	w.format = AudioStreamWAV.FORMAT_16_BITS
-	w.mix_rate = MIX_RATE
-	w.stereo = false
-	w.data = data
-	return w

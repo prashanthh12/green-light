@@ -23,6 +23,7 @@ const NewsPage = preload("res://scripts/career/news_page.gd")
 const Ceremony = preload("res://scripts/career/ceremony.gd")
 const ShowcaseShow = preload("res://scripts/career/showcase_show.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
+const FirstSteps = preload("res://scripts/career/first_steps.gd")
 const LoadScreen = preload("res://scripts/career/load_screen.gd")
 const Icons = preload("res://components/icons.gd")
 const CrestArt = preload("res://components/crest_art.gd")
@@ -37,6 +38,7 @@ const LOW_ROOM_BYTES := 200 * 1024 * 1024 # Home warns below this
 const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
+const ADVANCES := ["hour", "day", "week", "month", "event"] # Ctrl+1 to Ctrl+5
 const EVENT_LABELS := {
 	"market.monthly_review": "Monthly market review",
 	"world.year_start": "New year - industry outlook",
@@ -108,6 +110,10 @@ var _shown_cash: int = -1
 var _cash_tween: Tween
 var _nav_buttons: Array = []
 var _content: PanelContainer
+var help_btn: Button
+var settings_btn: Button
+var _leave: ConfirmationDialog
+var _unread_before := 0
 var _page_idx: int = 0
 var _tables: Array = []
 var _advance_buttons: Array = []
@@ -161,6 +167,7 @@ func setup(p_app) -> void:
 	_build_layout()
 	_load_reference_data()
 	client.snapshot_changed.connect(_on_snapshot)
+	app.settings_changed.connect(_on_settings)
 	_on_snapshot(client.snapshot)
 	show_page(0)
 
@@ -209,7 +216,12 @@ func _build_layout() -> void:
 func _build_rail() -> Control:
 	var rail := PanelContainer.new()
 	rail.custom_minimum_size = Vector2(192, 0)
-	rail.add_theme_stylebox_override("panel", CareerTheme.make_box(CareerTheme.BG_DEEP, CareerTheme.CLEAR, 0, 0, 10, 12))
+	var dark := CareerTheme.make_box(CareerTheme.BG_DEEP, CareerTheme.CLEAR, 0, 0, 10, 12)
+	# Its colour reaches the edge of the screen, also where a camera hole keeps the menu away from it.
+	dark.expand_margin_left = 400
+	dark.expand_margin_top = 200
+	dark.expand_margin_bottom = 200
+	rail.add_theme_stylebox_override("panel", dark)
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
 	rail.add_child(box)
@@ -313,7 +325,25 @@ func _build_top_bar() -> Control:
 	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	money.add_child(caption)
 	row.add_child(money)
+	var tools := HBoxContainer.new()
+	tools.add_theme_constant_override("separation", 2)
+	row.add_child(tools)
+	help_btn = _tool(tools, "help", "Help for this page", "F1", func() -> void: app.open_help(current_page_name()))
+	settings_btn = _tool(tools, "settings", "Settings", "F10", func() -> void: app.open_settings())
 	return top
+
+
+# A button that is only a picture says its name to screen readers and on hover.
+func _tool(parent: Control, icon: String, name: String, key: String, cb: Callable) -> Button:
+	var b := CareerTheme.style_button(Button.new(), "ghost", icon, 22)
+	b.accessibility_name = name
+	b.tooltip_text = "%s (%s)" % [name, key]
+	b.custom_minimum_size = Vector2(44, 44)
+	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(cb)
+	parent.add_child(b)
+	return b
 
 
 # Time only moves from here.
@@ -331,9 +361,10 @@ func _build_time_bar() -> Control:
 		b.text = spec[0]
 		b.custom_minimum_size = Vector2(76, 42)
 		var kind: String = spec[1]
+		b.tooltip_text = "Ctrl+%d" % (ADVANCES.find(kind) + 1)
 		if kind == "event":
 			CareerTheme.style_button(b, "primary", "next_event", 18)
-			b.tooltip_text = "Move to the next thing on the calendar"
+			b.tooltip_text = "Move to the next thing on the calendar (Ctrl+5)"
 			_next_btn = b
 		b.pressed.connect(func() -> void: _advance(kind))
 		bar.add_child(b)
@@ -348,7 +379,8 @@ func _build_time_bar() -> Control:
 	_pause_mail = CheckBox.new()
 	_pause_mail.text = "Pause on mail"
 	_pause_mail.tooltip_text = "Stop advancing time when new mail arrives"
-	_pause_mail.button_pressed = true
+	_pause_mail.button_pressed = UiSettings.pause_on_mail()
+	_pause_mail.toggled.connect(func(on: bool) -> void: UiSettings.set_flag("pause_on_mail", on))
 	bar.add_child(_pause_mail)
 	_progress_lbl = CareerTheme.one_line(CareerTheme.muted("", 14))
 	_progress_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -517,7 +549,7 @@ func _scrolled(page: VBoxContainer) -> VBoxContainer:
 # interface size (nothing pushed off-screen by minimum widths).
 func layout_fits() -> bool:
 	var need: Vector2 = get_child(0).get_combined_minimum_size()
-	var have: Vector2 = get_viewport_rect().size
+	var have: Vector2 = size
 	return need.x <= have.x + 0.5 and need.y <= have.y + 0.5
 
 
@@ -651,6 +683,7 @@ func _page_home(page: VBoxContainer) -> void:
 		said.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		line.add_child(said)
 		page.add_child(bar)
+	_home_first_steps(page)
 	# The slate and, beside it, how the studio stands.
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 18)
@@ -715,6 +748,85 @@ func _page_home(page: VBoxContainer) -> void:
 	_card(grid, "Your films", "%d released" % int(sm.get("films_released", 0)), "%d in the works" % int(slate.get("total", 0)))
 	_card(grid, "The industry", "%d companies" % int(sm.get("companies", 0)),
 		"%d markets, %d people and %d films" % [int(sm.get("markets", 0)), int(sm.get("people", 0)), int(sm.get("movies", 0))])
+
+
+# The way of the first film, until it has finished its run (first_steps.gd).
+func _home_first_steps(page: VBoxContainer) -> void:
+	if not UiSettings.first_steps():
+		return
+	var at: Dictionary = FirstSteps.look(client)
+	if not FirstSteps.wanted(at):
+		return
+	var n: int = FirstSteps.STEPS.size()
+	var over: bool = int(at["at"]) >= n
+	var step: Dictionary = {} if over else FirstSteps.STEPS[int(at["at"])]
+	var card := CareerTheme.panel(CareerTheme.BG_PANEL)
+	card.name = "FirstSteps"
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page.add_child(card)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	card.add_child(v)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 18)
+	v.add_child(row)
+	var words := VBoxContainer.new()
+	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	words.add_theme_constant_override("separation", 3)
+	row.add_child(words)
+	words.add_child(CareerTheme.muted("First steps, all done" if over else "First steps, %d of %d" % [int(at["at"]) + 1, n], 13))
+	words.add_child(CareerTheme.heading("Your first film has finished its run" if over else String(step["title"]), 19))
+	var text := Label.new()
+	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	text.text = "Its profit or loss is in Finances, under Movie Finances. The film can earn more: license it to a streaming platform, sell its television rights. And start the next one." if over else String(step["text"])
+	words.add_child(text)
+	var buttons := VBoxContainer.new()
+	buttons.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	buttons.add_theme_constant_override("separation", 4)
+	row.add_child(buttons)
+	var go := Button.new()
+	go.text = "Movie Finances" if over else String(step["button"])
+	go.custom_minimum_size = Vector2(150, 40)
+	go.pressed.connect(func() -> void: _follow_first_step(at, step))
+	buttons.add_child(go)
+	var more := CareerTheme.style_button(Button.new(), "ghost")
+	more.text = "Done" if over else "Read More"
+	more.custom_minimum_size = Vector2(150, 36)
+	more.pressed.connect(func() -> void:
+		if over:
+			hide_first_steps()
+		else:
+			app.open_help(String(step["topic"])))
+	buttons.add_child(more)
+	if not over:
+		var away := CareerTheme.style_button(Button.new(), "ghost")
+		away.text = "Hide"
+		away.custom_minimum_size = Vector2(150, 36)
+		away.pressed.connect(hide_first_steps)
+		buttons.add_child(away)
+		var names: PackedStringArray = []
+		for s in FirstSteps.STEPS:
+			names.append(s["short"])
+		v.add_child(StageTrack.steps(names, int(at["at"])))
+
+
+func _follow_first_step(at: Dictionary, step: Dictionary) -> void:
+	if step.is_empty():
+		open_finances("Movie Finances")
+		return
+	var to := {"page": step["page"], "project_id": int(at["project_id"])}
+	if step["page"] == "CineBook":
+		to["cinebook_run"] = int(at["run_id"])
+		to["tab"] = CineBookPage.TABS[0]
+	elif step["page"] == "Box Office":
+		to["run_id"] = int(at["run_id"])
+	_follow_step(to)
+
+
+func hide_first_steps() -> void:
+	UiSettings.set_flag("first_steps", false)
+	app.toast("First Steps are hidden. Settings, Playing brings them back.")
+	_refresh_page()
 
 
 # The studio's films as posters, newest first; pressing one opens it.
@@ -1806,10 +1918,82 @@ func open_bank() -> void:
 
 # ------------------------------------------------------------------ actions
 
+# Settings can be changed from here and from the main menu.
+func _on_settings() -> void:
+	_pause_mail.set_pressed_no_signal(UiSettings.pause_on_mail())
+	if current_page_name() == "Home":
+		_refresh_page()
+
+
+# ------------------------------------------------------------ keys and back
+
+func _input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or event.echo or not event.is_command_or_control_pressed() or event.alt_pressed:
+		return
+	if _ceremony.visible or _showcase_show.visible:
+		return
+	match event.keycode:
+		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5: _advance(ADVANCES[event.keycode - KEY_1])
+		KEY_PAGEDOWN: show_page((_page_idx + 1) % PAGES.size())
+		KEY_PAGEUP: show_page((_page_idx + PAGES.size() - 1) % PAGES.size())
+		KEY_F:
+			var field := search_field()
+			if field == null:
+				return
+			field.grab_focus()
+			field.select_all()
+		_: return
+	get_viewport().set_input_as_handled()
+
+
+## The search field of the page, if it has one.
+func search_field() -> LineEdit:
+	for f in _content.find_children("*", "LineEdit", true, false):
+		if f.is_visible_in_tree() and f.placeholder_text.begins_with("Search"):
+			return f
+	return null
+
+
+## Where the keyboard begins on this page.
+func first_focus() -> Control:
+	var c := _content.find_next_valid_focus()
+	return c if c != null and _content.is_ancestor_of(c) else _nav_buttons[_page_idx]
+
+
+## One step back: out of a show, stop time, home. False on Home.
+func go_back() -> bool:
+	for show in [_ceremony, _showcase_show]:
+		if show.visible:
+			show.close()
+			return true
+	if client.is_busy():
+		client.cancel()
+		return true
+	if _page_idx != 0:
+		show_page(0)
+		return true
+	return false
+
+
+## The back gesture on Home: nothing is lost, but a gesture can be a slip.
+func ask_to_leave() -> void:
+	if _leave == null:
+		_leave = ConfirmationDialog.new()
+		_leave.title = "Leave this career?"
+		_leave.dialog_text = "Everything is saved. You can go on at any time."
+		_leave.ok_button_text = "Main Menu"
+		_leave.get_cancel_button().text = "Stay"
+		_leave.confirmed.connect(_on_menu)
+		add_child(_leave)
+		CareerTheme.settle_dialog(_leave)
+	_leave.popup_centered()
+
+
 func _advance(kind: String) -> void:
 	var sm := _summary()
 	if sm.is_empty() or client.is_busy():
 		return
+	_unread_before = int(sm.get("unread_inbox", 0))
 	var native = client.native
 	var cur := int(sm.get("current_minute", 0))
 	var target := cur
@@ -1828,6 +2012,10 @@ func _advance(kind: String) -> void:
 func _on_advanced(r: Dictionary) -> void:
 	var status := String(r.get("status", ""))
 	var date := String(r.get("current_date", "")).substr(0, 10)
+	if status == "paused_decision":
+		app.sounds.message("decision")
+	elif int(_summary().get("unread_inbox", 0)) > _unread_before:
+		app.sounds.message("mail")
 	match status:
 		"completed":
 			pass

@@ -308,3 +308,9 @@ static func _group(n: int) -> String:
 			out += ","
 		out += s[i]
 	return out
+
+
+## Esc and the back gesture lead to the main menu.
+func go_back() -> bool:
+	app.show_main_menu()
+	return true

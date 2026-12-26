@@ -24,7 +24,7 @@ The player establishes and manages a film production house in a living global ci
 
 ## 2. Career creation
 
-Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Load Career also goes back to earlier versions of a career, which the game keeps by itself, and deletes careers (T7.5, ADR 0030). Database editor is a future option.
+Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Load Career also goes back to earlier versions of a career, which the game keeps by itself, and deletes careers (T7.5, ADR 0030). Settings and Help open from here and from inside a career; a card on Home leads through the first film (T7.8, ADR 0033). Database editor is a future option.
 
 New career flow:
 1. Select production-house country and operating currency. Countries, continents, currencies, exchange rates and numbers of cinema screens are real; people and companies are invented (ADR 0017, 0018, 0023). Any of the nineteen countries can be home.
@@ -218,6 +218,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Only the player founds companies; rivals do not | Confirmed by the owner (2026-12-26), as an exception to equal rules for rivals |
 | One or two directors, one to four leads and up to eight supporting parts, chosen by the player (T7.6) | Implemented with provisional rules (ADR 0031); numbers await approval |
 | Famous directors and leads can ask for a lower fee and a share of what the film earns in cinemas, 5% of a film at most for all together; the player accepts, refuses or answers with new terms; a studio never offers a share by itself (T7.7) | Implemented with provisional rules (ADR 0032); the 5% and who brings up a share are decided, other numbers await approval |
+| Settings, a help text for every page, first steps, sounds the game makes itself, keys and names for screen readers (T7.8) | Implemented (ADR 0033); words, sounds and volumes await approval. Music: open |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |

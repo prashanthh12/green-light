@@ -2,12 +2,12 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-070, GD-T7-001 .. GD-T7-032): drives the real
+# GD-T6-070, GD-T7-001 .. GD-T7-039): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
-# --career-part=countries, casting, shares, crew, publicity, economy, businesses or saves runs only that part, which starts a career of its own.
+# --career-part=countries, casting, shares, crew, publicity, economy, businesses, saves or settings runs only that part, which starts a career of its own.
 # --career-keep leaves the careers of the run where they are; --career-part=finances then looks at the first of them.
 # Exit code = number of failed checks.
 
@@ -143,6 +143,8 @@ func _run_all() -> void:
 		elif _part == "saves":
 			await _run_saves()
 			_remove_tree(ProjectSettings.globalize_path(SAVES_DIR))
+		elif _part == "settings":
+			await _run_settings()
 		elif _part == "finances":
 			await _reopen_for_finances()
 			return
@@ -323,6 +325,7 @@ func _run_all() -> void:
 	await _run_businesses()
 	await _run_saves()
 	_remove_tree(ProjectSettings.globalize_path(SAVES_DIR))
+	await _run_settings()
 
 	if not _keep:
 		_remove_tree(smoke_abs)
@@ -1579,15 +1582,16 @@ func _run_t6(uuid: String) -> void:
 	await _frames(6)
 	var stage_need: Vector2 = cer.get_combined_minimum_size()
 	var view: Vector2 = tree.root.get_visible_rect().size
-	# The show covers the whole window and its content fits inside it.
-	var stage_fits: bool = stage_need.x <= view.x + 0.5 and stage_need.y <= view.y + 0.5 and cer.size.x >= view.x - 1.0 and cer.size.y >= view.y - 1.0
+	# The picture covers the whole window, also beside a camera hole, and the content fits in the room that is left.
+	var picture: Rect2 = cer._sky.get_global_rect()
+	var stage_fits: bool = stage_need.x <= cer.size.x + 0.5 and stage_need.y <= cer.size.y + 0.5 and picture.grow(1.0).encloses(Rect2(Vector2.ZERO, view))
 	await _shot("64_ceremony_large_interface")
 	cer.close()
 	UiSettings.apply_scale(tree, 1.0)
 	await _frames(2)
 	_check("GD-T6-006", "award mail links to the edition without naming winners; Awards and the ceremony fit at 130%",
 		award_mail > 0 and linked == award_mail and not spoiled and fits and stage_fits and hq.EVENT_LABELS.has("awards.ceremony"),
-		"mail=%d linked=%d spoiled=%s fits=%s stage=%s size=%s view=%s" % [award_mail, linked, spoiled, fits, str(stage_need), str(cer.size), str(view)])
+		"mail=%d linked=%d spoiled=%s fits=%s stage=%s size=%s view=%s" % [award_mail, linked, spoiled, fits, str(stage_need), str(picture), str(view)])
 
 	# A festival: lineup of up to eight films, a closing night with the Jury Prize then the Grand Prize.
 	var feid := int(fest_held.get("id", 0))
@@ -5203,3 +5207,386 @@ func _until_idle() -> void:
 	while client.is_busy() and Time.get_ticks_msec() - started < 60_000:
 		await get_tree().process_frame
 	await _frames(3)
+
+
+# ---------------------------------------------------------------- T7.8 settings, help, first steps, sound, keys
+
+func _key(code: Key, ctrl: bool = false) -> void:
+	for down in [true, false]:
+		var e := InputEventKey.new()
+		e.keycode = code
+		e.physical_keycode = code
+		e.ctrl_pressed = ctrl
+		e.pressed = down
+		app.get_viewport().push_input(e)
+	await _frames(2)
+
+
+# What a screen reader would have to read as "button": a control without a name of its own.
+func _nameless(under: Node) -> PackedStringArray:
+	var out: PackedStringArray = []
+	for c in under.find_children("*", "Control", true, false):
+		if not c.is_visible_in_tree() or c.focus_mode == Control.FOCUS_NONE or c is ScrollBar:
+			continue
+		var named: bool = String(c.accessibility_name) != "" or String(c.tooltip_text) != ""
+		if c is OptionButton or c is LineEdit or c is Range or c is Tree or c is ItemList:
+			named = String(c.accessibility_name) != ""
+		elif c is BaseButton:
+			named = named or String(c.text if c is Button else "") != ""
+		elif not c.has_method("point_at"):
+			continue
+		if not named:
+			out.append("%s '%s'" % [c.get_class(), c.get_parent().name if String(c.name).begins_with("@") else c.name])
+	return out
+
+
+# How much lighter one colour is than another (WCAG 2.2); text needs 4.5.
+static func _contrast(a: Color, b: Color) -> float:
+	var la := a.srgb_to_linear()
+	var lb := b.srgb_to_linear()
+	var x := 0.2126 * la.r + 0.7152 * la.g + 0.0722 * la.b
+	var y := 0.2126 * lb.r + 0.7152 * lb.g + 0.0722 * lb.b
+	return (maxf(x, y) + 0.05) / (minf(x, y) + 0.05)
+
+
+func _run_settings() -> void:
+	var before := FileAccess.get_file_as_string(UiSettings.PATH)
+	var tree := get_tree()
+	var faults: PackedStringArray = []
+
+	# ---- Settings, from the main menu
+	app.show_main_menu()
+	await _frames(2)
+	_press(app.current_screen(), "Settings…")
+	await _frames(3)
+	var set = app.settings
+	var fits: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(tree, scale)
+		for tab in set.TABS:
+			set.open(tab)
+			await _frames(3)
+			if not _dialog_fits(set):
+				fits.append("Settings %s at %d%%: %s at %s" % [tab, int(scale * 100.0), set.size, set.position])
+			if scale > 1.0:
+				await _shot("180_settings_%s_130" % tab.to_lower())
+	UiSettings.apply_scale(tree, 1.0)
+	set.open("Sound")
+	await _frames(2)
+	set.sliders["messages"].value = 35
+	set.sliders["buttons"].value = 0
+	set.motion_box.button_pressed = true
+	set.mail_box.button_pressed = false
+	set.steps_box.button_pressed = true
+	set.set_interface_size(2)
+	await _frames(2)
+	if not is_equal_approx(tree.root.content_scale_factor, 1.15):
+		faults.append("size not used")
+	UiSettings.reload() # what the next start of the game reads
+	if UiSettings.volume("messages") != 35 or UiSettings.volume("buttons") != 0 or UiSettings.volume("shows") != 100 or not UiSettings.reduce_motion() \
+			or UiSettings.pause_on_mail() or not is_equal_approx(UiSettings.load_scale(), 1.15):
+		faults.append("not kept: %s" % FileAccess.get_file_as_string(UiSettings.PATH))
+	set.set_interface_size(1)
+	set.motion_box.button_pressed = false
+	faults.append_array(fits)
+	_check("GD-T7-033", "Settings opens from the main menu, fits at 100% and 130%, and every change works at once and is kept", faults.is_empty(), "; ".join(faults))
+
+	# ---- Sound
+	faults = []
+	var bus := AudioServer.get_bus_index(&"Messages")
+	if bus < 0 or AudioServer.get_bus_index(&"Buttons") < 0 or AudioServer.get_bus_index(&"Shows") < 0:
+		faults.append("groups missing")
+	elif not is_equal_approx(AudioServer.get_bus_volume_linear(bus), 0.35 * 0.35) or not AudioServer.is_bus_mute(AudioServer.get_bus_index(&"Buttons")):
+		faults.append("volume not used: %f" % AudioServer.get_bus_volume_linear(bus))
+	set.sliders["buttons"].value = 50
+	if not await _until(func() -> bool: return app.sounds._made.size() == 6):
+		faults.append("only %d sounds are ready" % app.sounds._made.size())
+	for name in ["click", "mail", "decision", "trouble", "chime", "roll"]:
+		var wav: AudioStreamWAV = app.sounds.sound(name)
+		var loudest := 0
+		for i in range(0, wav.data.size(), 2):
+			loudest = maxi(loudest, absi(wav.data.decode_s16(i)))
+		if wav.get_length() < 0.04 or wav.get_length() > 2.0 or loudest < 1500 or loudest > 32000 or absi(wav.data.decode_s16(wav.data.size() - 2)) > 400:
+			faults.append("%s: %.2f s, loudest %d" % [name, wav.get_length(), loudest])
+	app.sounds.last = ""
+	set.hide()
+	var b := Button.new()
+	app.current_screen().add_child(b)
+	b.pressed.emit()
+	if app.sounds.last != "click":
+		faults.append("a new button makes no sound")
+	b.queue_free()
+	app.toast("Something did not work.", CareerTheme.CORAL_ERR, 0.1)
+	if app.sounds.last != "trouble":
+		faults.append("a warning makes no sound")
+	app.toast("Something worked.", CareerTheme.ICE_PASS, 0.1)
+	if app.sounds.last != "trouble":
+		faults.append("good news warns")
+	set.sound_box.button_pressed = false
+	if not AudioServer.is_bus_mute(0) or set.sliders["messages"].editable:
+		faults.append("sound cannot be switched off")
+	set.sound_box.button_pressed = true
+	if AudioServer.is_bus_mute(0):
+		faults.append("sound cannot be switched on again")
+	# Who had silenced award nights before there were volumes keeps the silence.
+	UiSettings.set_flag("ceremony_sound", false)
+	if UiSettings.volume("shows") != 0:
+		faults.append("the old switch is forgotten")
+	UiSettings.set_flag("ceremony_sound", true)
+	_check("GD-T7-034", "buttons, warnings and shows have sounds with a volume each, which can be switched off", faults.is_empty(), "; ".join(faults))
+
+	# ---- Help, without a career first
+	faults = []
+	_press(app.current_screen(), "Help…")
+	await _frames(3)
+	var help = app.help
+	if not help.visible or help.key != "start" or help.go_btn.visible:
+		faults.append("main menu opens '%s', page button %s" % [help.key, help.go_btn.visible])
+	help.hide()
+
+	var r := await _wait(client.create_career({"studio_name": "Paper Moon Works", "founder_name": "Ira Quill", "home_market_code": "FRA",
+		"start_year": 2026, "capital_tier": "major", "world_size": "tiny", "seed": 41}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T7-035", "career created for help and first steps", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	var topics = help.Topics
+	var keys := {}
+	for t in topics.TOPICS:
+		if keys.has(t["key"]) or not t["group"] in topics.GROUPS or (t["page"] != "" and not t["page"] in hq.PAGES) or (t["text"] as Array).is_empty():
+			faults.append("topic %s" % t["key"])
+		keys[t["key"]] = true
+		# Provisional numbers do not belong here; the limit for shares is decided.
+		for line in t["text"]:
+			if String(line).find("%") >= 0 and t["key"] != "people":
+				faults.append("%s has a percentage" % t["key"])
+	for page in hq.PAGES:
+		if not keys.has(page):
+			faults.append("no topic for %s" % page)
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(tree, scale)
+		for i in hq.PAGES.size():
+			hq.show_page(i)
+			await _frames(1)
+			hq.help_btn.pressed.emit()
+			await _frames(2)
+			if help.key != hq.PAGES[i] or not _dialog_fits(help):
+				faults.append("%s opens %s, %s at %s" % [hq.PAGES[i], help.key, help.size, help.position])
+			help.hide()
+		help.open("film")
+		await _frames(3)
+		if scale > 1.0:
+			await _shot("181_help_130")
+			help.open("words")
+			await _frames(3)
+			await _shot("182_help_words_130")
+		for t in topics.TOPICS:
+			help.show_topic(t["key"])
+			await _frames(1)
+			var marked: Array = help._buttons.keys().filter(func(k: String) -> bool: return help._buttons[k].button_pressed)
+			if marked != [t["key"]]:
+				faults.append("%s marks %s" % [t["key"], str(marked)])
+			for l in help._text.find_children("*", "Label", true, false):
+				if l.get_global_rect().end.x > help.size.x + 0.5:
+					faults.append("%s is cut at %d%%" % [t["key"], int(scale * 100.0)])
+					break
+	UiSettings.apply_scale(tree, 1.0)
+	help.look_for("extra shows")
+	if help.key != "CineBook" or help._buttons["World"].visible:
+		faults.append("search finds %s" % help.key)
+	help.look_for("zzz")
+	if not help._none.visible:
+		faults.append("search says nothing when nothing is found")
+	help.look_for("")
+	help.show_topic("Streaming")
+	help.go_btn.pressed.emit()
+	await _frames(2)
+	if hq.current_page_name() != "Streaming" or help.visible:
+		faults.append("the button leads to %s" % hq.current_page_name())
+	_check("GD-T7-035", "Help has a topic for every page, opens the one of the page, finds words, and fits at 100% and 130%", faults.is_empty(), "; ".join(faults))
+
+	# ---- First steps follow the career
+	faults = []
+	var first = hq.FirstSteps
+	var seen: Array = []
+	for row in [[{"stage": "development", "required_open": 2}, {}], [{"stage": "development", "drafts": 1, "draft_due": 1}, {}], [{"stage": "development", "drafts": 1}, {}],
+			[{"stage": "shooting"}, {}], [{"stage": "suspended"}, {}], [{"stage": "release_ready"}, {}], [{"stage": "release_ready"}, {"status": "planned"}],
+			[{"stage": "released"}, {"status": "playing"}], [{"stage": "catalogue"}, {"status": "completed"}], [{"stage": "cancelled"}, {}]]:
+		seen.append(first.progress(row[0], row[1]))
+	if seen != [1, 2, 3, 4, 4, 5, 6, 7, 8, 0]:
+		faults.append("steps %s" % str(seen))
+	for s in first.STEPS:
+		if not keys.has(s["topic"]) or not s["page"] in hq.PAGES:
+			faults.append("%s leads nowhere" % s["short"])
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(tree, scale)
+		hq.show_page_named("Home")
+		await _frames(3)
+		if not hq.layout_fits():
+			faults.append("Home needs %s at %d%%" % [hq.layout_need(), int(scale * 100.0)])
+		await _shot("183_first_steps_%d" % int(scale * 100.0))
+	if not _says(hq, "First steps, 1 of 8"):
+		faults.append("no card in a new career")
+	r = await _wait(client.studio_command("create_project", {"title": "The Lighthouse Bill", "genre": "drama", "budget_tier": "low", "logline": "Somebody has to pay for the light."}, _cb))
+	await _frames(3)
+	var project := int(r.get("entity_id", 0))
+	if not _says(hq, "First steps, 2 of 8"):
+		faults.append("the card stays behind")
+	var card: Node = hq.find_child("FirstSteps", true, false)
+	if card == null or not _press(card, "Cast"):
+		faults.append("no button to cast")
+	await _frames(3)
+	if hq.current_page_name() != "Productions" or hq.selected_project_id != project:
+		faults.append("Cast leads to %s, film %d" % [hq.current_page_name(), hq.selected_project_id])
+	hq.show_page_named("Home")
+	await _frames(2)
+	_press(hq.find_child("FirstSteps", true, false), "Hide")
+	await _frames(3)
+	if _says(hq, "First steps,") or UiSettings.first_steps():
+		faults.append("Hide does not hide it")
+	set.open("Playing")
+	set.steps_box.button_pressed = true
+	set.hide()
+	await _frames(3)
+	if not _says(hq, "First steps, 2 of 8"):
+		faults.append("Settings does not bring it back")
+	_check("GD-T7-036", "First Steps follow the first film from the idea to the result, lead to the right page, and can be hidden", faults.is_empty(), "; ".join(faults))
+
+	# ---- Keys and the back gesture
+	faults = []
+	var day := String(client.summary().get("current", {}).get("date", ""))
+	await _key(KEY_2)
+	await _until_idle()
+	if String(client.summary().get("current", {}).get("date", "")) != day:
+		faults.append("2 alone moves time")
+	await _key(KEY_2, true)
+	await _until_idle()
+	if String(client.summary().get("current", {}).get("date", "")) != "2026-01-02":
+		faults.append("Ctrl+2 leads to %s" % client.summary().get("current", {}).get("date", ""))
+	hq.show_page_named("Home")
+	await _key(KEY_PAGEDOWN, true)
+	if hq.current_page_name() != "Inbox":
+		faults.append("Ctrl+Page Down opens %s" % hq.current_page_name())
+	await _key(KEY_PAGEUP, true)
+	await _key(KEY_PAGEUP, true)
+	if hq.current_page_name() != "Finances":
+		faults.append("Ctrl+Page Up opens %s" % hq.current_page_name())
+	hq.show_page_named("Talent")
+	await _frames(2)
+	await _key(KEY_F, true)
+	if not app.get_viewport().gui_get_focus_owner() is LineEdit:
+		faults.append("Ctrl+F finds no field")
+	await _key(KEY_F1)
+	if not help.visible or help.key != "Talent":
+		faults.append("F1 opens %s" % help.key)
+	app.go_back()
+	await _frames(1)
+	if help.visible or hq.current_page_name() != "Talent":
+		faults.append("back does not close the window first")
+	await _key(KEY_F10)
+	if not set.visible:
+		faults.append("F10 opens nothing")
+	set.hide()
+	app.get_viewport().gui_release_focus()
+	await _key(KEY_TAB)
+	var owner: Control = app.get_viewport().gui_get_focus_owner()
+	if owner == null or not hq._content.is_ancestor_of(owner):
+		faults.append("Tab begins at %s" % owner)
+	app.go_back()
+	await _frames(2)
+	if hq.current_page_name() != "Home" or app.go_back():
+		faults.append("back from Talent leads to %s" % hq.current_page_name())
+	app.notification(NOTIFICATION_WM_GO_BACK_REQUEST)
+	await _frames(2)
+	if hq._leave == null or not hq._leave.visible or not _dialog_fits(hq._leave):
+		faults.append("the back gesture on Home does not ask")
+	app.go_back()
+	await _frames(1)
+	if hq._leave.visible or not client.is_open():
+		faults.append("back does not stay")
+	_check("GD-T7-037", "time, pages, search, help and settings have keys, and back closes a window, leads home, and asks before it leaves", faults.is_empty(), "; ".join(faults))
+
+	# ---- For everybody: names for screen readers, and text that can be read
+	faults = []
+	var nameless := {}
+	for i in hq.PAGES.size():
+		hq.show_page(i)
+		await _frames(2)
+		for n in _nameless(hq):
+			nameless["%s: %s" % [hq.PAGES[i], n]] = true
+	for w in [set, help]:
+		w.open("Sound" if w == set else "start")
+		await _frames(2)
+		var named: PackedStringArray = _nameless(w)
+		w.hide()
+		for n in named:
+			nameless["%s: %s" % [w.title, n]] = true
+	for n in nameless.keys().slice(0, 12):
+		faults.append(n)
+	if nameless.size() > 12:
+		faults.append("%d in all" % nameless.size())
+	var th: Theme = CareerTheme.build_theme()
+	for pair in [["text", CareerTheme.TEXT_PRIMARY], ["quiet text", CareerTheme.TEXT_MUTED], ["blue", CareerTheme.ICE_PASS], ["amber", CareerTheme.AMBER_WARN], ["red", CareerTheme.CORAL_ERR]]:
+		for ground in [["page", CareerTheme.BG_BASE], ["card", CareerTheme.SURFACE], ["field", CareerTheme.BG_DEEP], ["window", CareerTheme.BG_PANEL]]:
+			var c := _contrast(pair[1], ground[1])
+			if c < 4.45:
+				faults.append("%s on a %s: %.2f" % [pair[0], ground[0], c])
+	for type in ["Button", "PrimaryButton", "DangerButton", "NavButton"]:
+		for state in [["normal", "font_color"], ["hover", "font_hover_color"], ["pressed", "font_pressed_color"]]:
+			var ground: Color = (th.get_stylebox(state[0], type) as StyleBoxFlat).bg_color
+			ground = CareerTheme.SURFACE.blend(ground)
+			var c := _contrast(th.get_color(state[1], type), ground)
+			if c < 4.5:
+				faults.append("%s %s: %.2f" % [type, state[0], c])
+	_check("GD-T7-038", "every control on every page has a name for screen readers, and text stands out from its ground", faults.is_empty(), "; ".join(faults))
+
+	# ---- A phone's camera hole
+	faults = []
+	var had: Vector4 = UiSettings.insets
+	var phone := OS.has_feature("mobile")
+	if not phone:
+		tree.root.content_scale_size = Vector2i(1600, 720) # as wide as phones with a camera hole are
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(tree, scale)
+		await _frames(2)
+		# The hole of a Pixel 7 takes 136 of 2400 dots; a phone tells its own.
+		var wide: float = app.size.x
+		for hole in [UiSettings.insets] if phone else [Vector4(wide * 0.057, 0, 0, 0), Vector4(0, 0, wide * 0.057, 0)]:
+			await _frames(2)
+			app.set_insets(hole)
+			for i in hq.PAGES.size():
+				hq.show_page(i)
+				await _frames(2)
+				if not hq.layout_fits():
+					faults.append("%s needs %s of %s at %d%%" % [hq.PAGES[i], hq.layout_need(), hq.size, int(scale * 100.0)])
+			if hole.x + hole.z <= 0.0:
+				faults.append("the phone names no hole")
+			if hq._nav_buttons[0].get_global_rect().position.x < hole.x or hq.settings_btn.get_global_rect().end.x > wide - hole.z:
+				faults.append("the page reaches the hole at %d%%" % int(scale * 100.0))
+			if scale > 1.0 and hole.x > 0.0:
+				hq.show_page_named("Home")
+				await _frames(3)
+				await _shot("184_beside_the_camera_130")
+	app.set_insets(had)
+	if not phone:
+		tree.root.content_scale_size = Vector2i(1280, 720)
+	UiSettings.apply_scale(tree, 1.0)
+	await _frames(2)
+	_check("GD-T7-039", "every page keeps clear of a camera hole on either side, at 100% and 130%", faults.is_empty(), "; ".join(faults))
+
+	app.show_main_menu()
+	await _frames(2)
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)
+	# The device's own settings are as they were before.
+	if before == "":
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(UiSettings.PATH))
+	else:
+		var f := FileAccess.open(UiSettings.PATH, FileAccess.WRITE)
+		f.store_string(before)
+		f.close()
+	UiSettings.reload()
+	app.sounds.apply()

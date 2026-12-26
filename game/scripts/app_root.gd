@@ -16,6 +16,12 @@ const LoadScreen = preload("res://scripts/career/load_screen.gd")
 const HqScreen = preload("res://scripts/career/hq_screen.gd")
 const CareerSmoke = preload("res://scripts/career/career_smoke.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
+const SettingsDialog = preload("res://scripts/career/settings_dialog.gd")
+const HelpDialog = preload("res://scripts/career/help_dialog.gd")
+const Sounds = preload("res://components/sounds.gd")
+const SpokenNames = preload("res://components/spoken_names.gd")
+
+signal settings_changed
 
 const TOAST_WIDTH := 760.0 # at most; longer notices get more lines
 const BENCHMARK_SCENE := "res://scenes/dashboard_benchmark.tscn"
@@ -33,6 +39,9 @@ const TROUBLES := {
 }
 
 var client = null
+var sounds = null
+var settings = null                # the windows are built when they are first opened
+var help = null
 var _screen: Control = null
 var _layer: Control
 var _toast: Label
@@ -60,6 +69,12 @@ func _ready() -> void:
 	theme = CareerTheme.build_theme()
 	if not ("--career-smoke" in args):
 		UiSettings.apply_scale(get_tree(), UiSettings.load_scale())
+		UiSettings.show_full_screen(UiSettings.get_flag("full_screen", false))
+	# The back gesture of a phone goes back one step instead of ending the game.
+	get_tree().quit_on_go_back = false
+	sounds = Sounds.new()
+	add_child(sounds)
+	add_child(SpokenNames.new())
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var bg := ColorRect.new()
 	bg.color = CareerTheme.BG_BASE
@@ -70,6 +85,15 @@ func _ready() -> void:
 	_layer = Control.new()
 	_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_layer)
+	resized.connect(_keep_clear)
+	_keep_clear()
+	if OS.has_feature("mobile"):
+		# Turning a phone round moves its camera hole to the other side; nothing tells the game.
+		var look := Timer.new()
+		look.wait_time = 1.0
+		look.autostart = true
+		look.timeout.connect(_keep_clear)
+		add_child(look)
 
 	_toast = Label.new()
 	_toast.visible = false
@@ -108,6 +132,97 @@ func _ready() -> void:
 		smoke.run.call_deferred(self)
 		return
 	show_main_menu()
+
+
+# Reads how much of each edge the camera hole of a phone takes.
+func _keep_clear() -> void:
+	if not OS.has_feature("mobile"):
+		return
+	var window := Vector2(DisplayServer.window_get_size())
+	var safe := Rect2(DisplayServer.get_display_safe_area())
+	if window.x < 1.0 or safe.size.x < 1.0:
+		return
+	var unit := size.x / window.x
+	set_insets(Vector4(maxf(0.0, safe.position.x), maxf(0.0, safe.position.y), maxf(0.0, window.x - safe.end.x), maxf(0.0, window.y - safe.end.y)) * unit)
+
+
+## Moves every screen in from the edges: left, top, right, bottom. Pictures behind them still fill the screen.
+func set_insets(v: Vector4) -> void:
+	if v.is_equal_approx(UiSettings.insets):
+		return
+	UiSettings.insets = v
+	_layer.offset_left = v.x
+	_layer.offset_top = v.y
+	_layer.offset_right = -v.z
+	_layer.offset_bottom = -v.w
+	get_tree().call_group("backdrops", "bleed")
+
+
+func open_settings(tab: String = "") -> void:
+	if settings == null:
+		settings = SettingsDialog.new()
+		add_child(settings)
+		settings.setup(self)
+	if help != null:
+		help.hide()
+	settings.open(tab)
+
+
+## A topic of help_topics.gd, or the name of a page.
+func open_help(key: String = "") -> void:
+	if help == null:
+		help = HelpDialog.new()
+		add_child(help)
+		help.setup(self)
+	if settings != null:
+		settings.hide()
+	help.open(key)
+
+
+## Esc and the back gesture: closes the window on top, or lets the screen go
+## back a step. False when there is nowhere to go back to.
+func go_back() -> bool:
+	var open := get_viewport().get_embedded_subwindows()
+	if not open.is_empty():
+		var top: Window = open.back()
+		if top is AcceptDialog:
+			top.get_ok_button().release_focus()
+			top.canceled.emit()
+		top.hide()
+		return true
+	return _screen != null and _screen.has_method("go_back") and _screen.go_back()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST and not go_back():
+		if _screen is MainMenu:
+			quit_app()
+		elif _screen is HqScreen:
+			_screen.ask_to_leave()
+
+
+# While nothing has the focus, Tab and the arrows begin with the first control of the page.
+func _input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or not event.keycode in [KEY_TAB, KEY_DOWN, KEY_UP, KEY_LEFT, KEY_RIGHT]:
+		return
+	if _screen == null or get_viewport().gui_get_focus_owner() != null:
+		return
+	var first: Control = _screen.first_focus() if _screen.has_method("first_focus") else _screen.find_next_valid_focus()
+	if first != null:
+		first.grab_focus()
+		get_viewport().set_input_as_handled()
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event.pressed or event.echo:
+		return
+	match event.keycode:
+		KEY_ESCAPE: go_back()
+		KEY_F1: open_help(_screen.current_page_name() if _screen is HqScreen else "")
+		KEY_F10: open_settings()
+		KEY_F11: UiSettings.set_full_screen(not UiSettings.is_full_screen())
+		_: return
+	get_viewport().set_input_as_handled()
 
 
 func _toast_box() -> StyleBoxFlat:
@@ -189,6 +304,7 @@ func show_trouble(code: String, uuid: String) -> void:
 	_trouble.get_cancel_button().text = "Play On" if code == "damaged_while_playing" else "Not Now"
 	_trouble.get_cancel_button().visible = damaged and kept > 0
 	_toast.visible = false # it says the same, in fewer words
+	sounds.message("trouble")
 	if not _trouble.visible:
 		_trouble.popup_centered()
 
@@ -223,6 +339,8 @@ func toast(message: String, color: Color = CareerTheme.TEXT_PRIMARY, seconds: fl
 	_toast.add_theme_color_override("font_color", color)
 	_toast.visible = true
 	_toast_timer.start(seconds)
+	if color == CareerTheme.CORAL_ERR:
+		sounds.message("trouble")
 	print("[career] ", message)
 
 

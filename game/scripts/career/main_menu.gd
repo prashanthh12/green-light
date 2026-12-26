@@ -1,8 +1,9 @@
 extends Control
 
 const CareerTheme = preload("res://themes/career_theme.gd")
+# These work without the engine.
+const ALWAYS := ["Settings…", "Help…", "Exit", "Engine Benchmarks (T1)"]
 const EXPORTS_DIR := "user://exports"
-const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const EclipseBackdrop = preload("res://components/eclipse_backdrop.gd")
 const CrestArt = preload("res://components/crest_art.gd")
 
@@ -19,10 +20,6 @@ var _status: Label
 var _import_dialog: FileDialog
 var _replace_dialog: ConfirmationDialog
 var _pending_import: String = ""
-var _settings_dialog: AcceptDialog
-var size_option: OptionButton
-var reduce_motion_box: CheckBox
-var sound_box: CheckBox
 
 
 func setup(p_app) -> void:
@@ -78,10 +75,10 @@ func setup(p_app) -> void:
 	var small := HBoxContainer.new()
 	small.add_theme_constant_override("separation", 2)
 	box.add_child(small)
-	for b in [_button(small, "Import Save…", _on_import, "import"), _button(small, "Settings…", _open_settings, "settings"),
-			_button(small, "Exit", func() -> void: app.quit_app(), "exit")]:
-		if b.text == "Settings…":
-			b.disabled = false
+	_button(small, "Import Save…", _on_import, "import")
+	_button(small, "Settings…", func() -> void: app.open_settings(), "settings")
+	_button(small, "Help…", func() -> void: app.open_help(), "help")
+	_button(small, "Exit", func() -> void: app.quit_app(), "exit")
 	_status = CareerTheme.muted("", 14)
 	_status.custom_minimum_size = Vector2(0, 22)
 	box.add_child(_status)
@@ -97,54 +94,7 @@ func setup(p_app) -> void:
 	bench.add_theme_font_size_override("font_size", 13)
 
 	_build_import_dialogs()
-	_build_settings_dialog()
 	_refresh_continue()
-
-
-func _build_settings_dialog() -> void:
-	_settings_dialog = AcceptDialog.new()
-	_settings_dialog.title = "Settings"
-	_settings_dialog.ok_button_text = "Done"
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 10)
-	v.custom_minimum_size = Vector2(420, 0)
-	_settings_dialog.add_child(v)
-	v.add_child(CareerTheme.heading("Interface size", 18))
-	size_option = OptionButton.new()
-	size_option.custom_minimum_size = Vector2(0, 44)
-	for i in UiSettings.SIZES.size():
-		size_option.add_item(String(UiSettings.SIZES[i][0]), i)
-	size_option.select(UiSettings.size_index(get_tree().root.content_scale_factor if is_inside_tree() else UiSettings.load_scale()))
-	size_option.item_selected.connect(set_interface_size)
-	v.add_child(size_option)
-	v.add_child(CareerTheme.muted("Scales text and buttons on every screen. Larger sizes suit phones and tablets; long pages scroll. Saved on this device only.", 13))
-	v.add_child(CareerTheme.heading("Ceremonies and animation", 18))
-	reduce_motion_box = CheckBox.new()
-	reduce_motion_box.text = "Reduce motion"
-	reduce_motion_box.tooltip_text = "Reveal award ceremonies without movement or particle effects"
-	reduce_motion_box.button_pressed = UiSettings.reduce_motion()
-	reduce_motion_box.toggled.connect(func(on: bool) -> void: UiSettings.set_flag("reduce_motion", on))
-	v.add_child(reduce_motion_box)
-	sound_box = CheckBox.new()
-	sound_box.text = "Ceremony sound"
-	sound_box.button_pressed = UiSettings.ceremony_sound()
-	sound_box.toggled.connect(func(on: bool) -> void: UiSettings.set_flag("ceremony_sound", on))
-	v.add_child(sound_box)
-	_settings_dialog.min_size = Vector2i(460, 0)
-	add_child(_settings_dialog)
-	CareerTheme.settle_dialog(_settings_dialog)
-
-
-func _open_settings() -> void:
-	size_option.select(UiSettings.size_index(get_tree().root.content_scale_factor))
-	_settings_dialog.popup_centered()
-
-
-func set_interface_size(index: int) -> void:
-	var value := float(UiSettings.SIZES[clampi(index, 0, UiSettings.SIZES.size() - 1)][1])
-	UiSettings.apply_scale(get_tree(), value)
-	if not UiSettings.save_scale(value):
-		app.toast("Could not save the setting.", CareerTheme.AMBER_WARN)
 
 
 func _gap(height: int) -> Control:
@@ -165,7 +115,7 @@ func _button(parent: Control, text: String, cb: Callable, icon: String = "") -> 
 		CareerTheme.style_button(b, "ghost", icon, 18)
 		b.custom_minimum_size = Vector2(0, 42)
 	b.pressed.connect(cb)
-	b.disabled = not app.client.available and text != "Exit" and not text.begins_with("Engine")
+	b.disabled = not app.client.available and not text in ALWAYS
 	parent.add_child(b)
 	_buttons.append(b)
 	return b
@@ -199,7 +149,7 @@ func _refresh_continue() -> void:
 func _set_busy(busy: bool, message: String = "") -> void:
 	for b in _buttons:
 		if b.text != "Exit":
-			b.disabled = busy or not app.client.available
+			b.disabled = busy or (not app.client.available and not b.text in ALWAYS)
 	_status.text = message
 	_status.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED)
 	if not busy:
