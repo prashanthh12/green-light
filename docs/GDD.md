@@ -217,7 +217,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Founding a visual effects company, a music label, a cinema chain and a streaming platform; for every film the player chooses between the own company and others | Asked for by the owner; implemented with provisional numbers (T7.4, ADR 0029). Distributors, television channels, libraries and whole studios: open |
 | Only the player founds companies; rivals do not | Confirmed by the owner (2026-12-26), as an exception to equal rules for rivals |
 | One or two directors, one to four leads and up to eight supporting parts, chosen by the player (T7.6) | Implemented with provisional rules (ADR 0031); numbers await approval |
-| Famous directors and leads can work for a lower fee and a share of what the film earns in cinemas, 5% of a film at most for all together; they can name other terms, and the player accepts, refuses or answers (T7.7) | Implemented with provisional rules (ADR 0032); the 5% are decided, other numbers await approval |
+| Famous directors and leads can ask for a lower fee and a share of what the film earns in cinemas, 5% of a film at most for all together; the player accepts, refuses or answers with new terms; a studio never offers a share by itself (T7.7) | Implemented with provisional rules (ADR 0032); the 5% and who brings up a share are decided, other numbers await approval |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |

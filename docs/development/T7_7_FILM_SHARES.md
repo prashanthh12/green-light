@@ -2,17 +2,18 @@
 
 ## Overview
 
-Famous directors and leads can work for a lower fee and a share of what a film earns in cinemas. They can also answer an offer with terms of their own, and the player accepts, refuses or offers something else. All shares of one film together are at most 5%. The rules and their reasons are in ADR 0032. **All other numbers are provisional.**
+Famous directors and leads can ask for a lower fee and a share of what a film earns in cinemas. The player accepts, refuses or offers something else. A studio never offers a share by itself. All shares of one film together are at most 5%. The rules and their reasons are in ADR 0032. **All other numbers are provisional.**
 
 ## 1. What was built
 
 | Part | What it does |
 |---|---|
-| **Casting window** | "A fee only" or "A lower fee and a share". It shows the fee that goes with a share, what the share is worth today, and how much of the 5% is left. |
+| **Casting window** | Offers a fee. It says when somebody is famous enough to ask for a share, and how much is usual. |
+| **New Terms** | When somebody asked for a share: the same share or less, the fee that goes with it, and what the share is worth today. |
 | **Other terms** | "Ana would do it for $8M and 2% after costs." Accept, Refuse or New Terms… on the page of the film. A letter and the Home page say that somebody waits for an answer. |
 | **Paying** | Every week after the cinemas have paid. A letter comes with the first payment of a film. |
 | **Finances** | "Shares you promised" under Commitments, the shares of a film on the page of that film, a line of their own among the costs, and a part of the forecast. |
-| **Rival studios** | Hire by the same rules, with the same limit. |
+| **Rival studios** | Hire by the same rules, with the same limit. They offer a fee as well, and say yes or no when somebody asks for a share. |
 | **Save format** | Schema 24. Older careers open as before. Whoever signed for a fee only keeps it. |
 
 ## 2. Decided on the way
@@ -78,16 +79,42 @@ In the same three worlds rivals gave 1,958 shares in 4,555 films. One film in th
 - **A typical share pays about a third of what it was said to be worth, the best tenth more than four times as much.** On average a studio pays 1.4 times what it saved on fees. So a share protects a studio from a failure, and a hit costs it more.
 - **Shares from the first day are rare:** 12 in 4,555 films, always 1%. A lower limit for them, such as the suggested 2%, would change nothing for rivals. It would only limit what the player can offer.
 
+### Only people ask for a share (changed afterwards)
+
+At first a studio could put a share into its first offer, the player and rivals alike. The owner decided against it: "production house never offers share cast have to ask". Since then:
+
+- **The first offer is a fee.** The game refuses a share in it, whichever way the order comes.
+- **New terms hold as much of the film as that person asked for, or less.** A share after costs cannot become one from the first day.
+- **Rivals offer a fee as well.** Before, 10 to 40 of 100 offered a share to somebody famous.
+
+The tables above are from before this change. The same three worlds were played again for six years. Films with a greenlight before 2031 count:
+
+| | Studios could offer | Only people ask |
+|---|---|---|
+| Films with a greenlight | 1,756 | 1,677 |
+| Films with a share | 32% | 21% |
+| Famous directors and leads with a share | 44% | 28% |
+| Disasters | 28.4% | 29.3% |
+| Hits | 20.3% | 19.7% |
+| Films over $1 billion (prices of 2026) | 1.7% | 2.0% |
+| Studios that closed | 4 | 4 |
+
+Shares are rarer, but one film in five still has one. Six of the 434 shares count from the first day. The number of films is 4% to 5% lower in each of the three worlds. It is close to the 1,707 films these worlds made before there were shares at all.
+
+**Tested on Windows:** 326/326 career tests and 137/137 page checks in each of the six worlds. In seed 7 the studio of the checks did not have enough money for its sequel, so it now keeps some for it. The goldens of CR-025 are new: created `bdbf8e2e21af2efb`, one year `de32cb17254a7869`.
+
+**Tested on the Pixel 7 (2026-12-26):** 326/326 career tests with the same goldens, 187/187 foundation tests and 137/137 page checks in seed 5. The connection to the phone broke while the last two programs (career and studio) ran, so these two ran again from the start, side by side; all their tests passed, the timing test ST-016 too.
+
 ### New tests
 
 | Test | Checks |
 |---|---|
 | FS-001 | What a share is worth, the fee that goes with it, and which terms somebody names, for all sizes of films. |
-| FS-002 | Who can have a share, the steps, and the 5% with signed and waiting offers. The save refuses more as well. |
+| FS-002 | A first offer never holds a share. New terms never hold more than was asked for. Who may ask, the steps, and the 5% with what was signed and asked for. The save refuses more as well. |
 | FS-003 | Other terms: accepted, refused, answered with new ones, forgotten, and taken back by the studio. |
 | FS-004 | A film pays its shares week by week, one after its costs and one from the first day, to the last cent. |
 | FS-005 | Nothing is paid twice or taken back. A studio without money owes the rest and pays it later. |
-| FS-006 | Rivals over some years: only famous people, never above 5%, films judged without the shares. |
+| FS-006 | Rivals over some years: no share in any first offer, only famous people, never above 5%, films judged without the shares. |
 | FS-007 | A save of schema 23 opens, keeps its contracts and can use shares. |
 | FS-008 | The same orders give the same world. An answer that arrives twice counts once. |
 | FS-009 | The pages: offers, other terms, contracts, shares, and nothing hidden. |
