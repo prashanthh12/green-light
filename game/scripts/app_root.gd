@@ -17,6 +17,7 @@ const HqScreen = preload("res://scripts/career/hq_screen.gd")
 const CareerSmoke = preload("res://scripts/career/career_smoke.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 
+const TOAST_WIDTH := 760.0 # at most; longer notices get more lines
 const BENCHMARK_SCENE := "res://scenes/dashboard_benchmark.tscn"
 const BENCHMARK_FLAGS := ["--auto-bench", "--auto-tests", "--auto-quit", "--t0", "--low-power", "--benchmarks"]
 const BENCHMARK_PREFIXES := ["--stability-mins=", "--idle-probe-ms=", "--idle-sleep-usec=", "--max-fps=",
@@ -62,6 +63,7 @@ func _ready() -> void:
 	_toast = Label.new()
 	_toast.visible = false
 	_toast.add_theme_font_size_override("font_size", 15)
+	_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_toast.add_theme_stylebox_override("normal", _toast_box())
 	_toast.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
 	_toast.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -136,6 +138,12 @@ func toast(message: String, color: Color = CareerTheme.TEXT_PRIMARY, seconds: fl
 	if _toast == null:
 		print(message)
 		return
+	# A short notice is as wide as its text; a long one gets several lines and stays on the screen.
+	var box := _toast.get_theme_stylebox("normal")
+	var wide := _toast.get_theme_font("font").get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, _toast.get_theme_font_size("font_size")).x
+	var most := minf(TOAST_WIDTH, get_viewport_rect().size.x - 48.0) - box.get_minimum_size().x
+	_toast.autowrap_mode = TextServer.AUTOWRAP_OFF if wide <= most else TextServer.AUTOWRAP_WORD_SMART
+	_toast.custom_minimum_size.x = 0.0 if wide <= most else most + box.get_minimum_size().x
 	_toast.text = message
 	_toast.add_theme_color_override("font_color", color)
 	_toast.visible = true

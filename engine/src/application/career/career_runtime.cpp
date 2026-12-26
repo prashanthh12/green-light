@@ -8,6 +8,7 @@
 namespace greenlight::application::career
 {
     namespace pc = persistence::career;
+    using persistence::sqlite::SqliteConnection;
 
     const char* career_job_kind_name(CareerJobKind kind) noexcept
     {
@@ -103,6 +104,7 @@ namespace greenlight::application::career
         {
             reader_.close();
             reader_uuid_.clear();
+            books_.reset(); // another career, or the same one put back from a copy
             const std::filesystem::path db = root_ / uuid / "career.sqlite3";
             if (!reader_.open(core::platform::utf8_from_path(db), false) || !reader_.execute("PRAGMA query_only=1;") ||
                 !reader_.execute("PRAGMA busy_timeout=2000;"))
@@ -125,6 +127,16 @@ namespace greenlight::application::career
             pc::QueryPage failed;
             failed.error = error;
             return failed;
+        }
+        if (FinanceBooks::handles(request.kind))
+        {
+            pc::QueryPage page;
+            if (!with_books_locked([&](SqliteConnection& conn, std::int64_t now, std::string* e) { return books_.page(conn, now, request, page, e); }, error))
+            {
+                page.ok = false;
+                page.error = error;
+            }
+            return page;
         }
         return pc::query_page(reader_, request);
     }
@@ -433,6 +445,113 @@ namespace greenlight::application::career
         const bool ok = player > 0 && publicity_options(reader_, player, project_id, now, out, &error);
         reader_.execute("COMMIT;");
         return ok;
+    }
+
+    bool CareerRuntime::studio_money_for_player(std::int64_t amount_minor, StudioMoney& out, std::string& error)
+    {
+        std::int64_t player = 0;
+        std::int64_t now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = player > 0 && studio_money(reader_, player, now, amount_minor, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
+    bool CareerRuntime::with_books_locked(const std::function<bool(SqliteConnection&, std::int64_t, std::string*)>& read, std::string& error)
+    {
+        std::int64_t player = 0;
+        std::int64_t now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        if (!ensure_reader_locked(error)) return false;
+        if (player <= 0)
+        {
+            error = "No player studio.";
+            return false;
+        }
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = books_.update(reader_, player, &error) && read(reader_, now, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
+    bool CareerRuntime::read_for_player_locked(const std::function<bool(SqliteConnection&, std::int64_t, std::int64_t, std::string*)>& read, std::string& error)
+    {
+        std::int64_t player = 0;
+        std::int64_t now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        if (!ensure_reader_locked(error)) return false;
+        if (player <= 0)
+        {
+            error = "No player studio.";
+            return false;
+        }
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = read(reader_, player, now, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
+    bool CareerRuntime::businesses_for_player(BusinessesView& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& conn, std::int64_t player, std::int64_t now, std::string* e) { return businesses_view(conn, player, now, out, e); }, error);
+    }
+
+    bool CareerRuntime::founding_for_player(BusinessKind kind, std::int64_t market_id, std::int64_t size, FoundingQuote& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& conn, std::int64_t player, std::int64_t now, std::string* e) { return founding_quote(conn, player, now, kind, market_id, size, out, e); }, error);
+    }
+
+    bool CareerRuntime::finance_report_for_player(const std::string& period, FinanceReport& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return with_books_locked([&](SqliteConnection& conn, std::int64_t now, std::string* e) { return books_.report(conn, now, period, out, e); }, error);
+    }
+
+    bool CareerRuntime::film_finance_for_player(std::int64_t project_id, FilmFinanceDetail& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return with_books_locked([&](SqliteConnection& conn, std::int64_t now, std::string* e) { return books_.film(conn, project_id, now, out, e); }, error);
+    }
+
+    bool CareerRuntime::finance_months_for_player(std::vector<FinanceMonth>& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return with_books_locked([&](SqliteConnection&, std::int64_t now, std::string*) { books_.months(now, out); return true; }, error);
+    }
+
+    bool CareerRuntime::finance_forecast_for_player(FinanceForecast& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return with_books_locked([&](SqliteConnection& conn, std::int64_t now, std::string* e) { return books_.forecast(conn, now, out, e); }, error);
     }
 
     bool CareerRuntime::distribution_quote_for_player(std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,

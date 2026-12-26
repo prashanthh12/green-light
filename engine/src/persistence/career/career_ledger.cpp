@@ -47,7 +47,6 @@ namespace greenlight::persistence::career
             {kAccountPlatformOperations, "Platform operations", "expense"},
             {kAccountTelevisionRights, "TV rights", "revenue"},
             {kAccountMusicRights, "Music rights", "revenue"},
-            {kAccountRemakeRights, "Remake rights", "revenue"},
             {kAccountMerchandiseRights, "Merchandise rights", "revenue"},
             {kAccountCrossovers, "Characters lent to other studios", "revenue"},
             {kAccountEffects, "Visual effects", "expense"},
@@ -55,6 +54,17 @@ namespace greenlight::persistence::career
             {kAccountCompanySales, "Company sales", "revenue"},
             {kAccountRightsPurchases, "Film rights bought", "expense"},
             {kAccountCompanyOperations, "Company operations", "expense"},
+            {kAccountBankLoans, "Bank loans", "liability"},
+            {kAccountUnpaidBills, "Unpaid bills", "liability"},
+            {kAccountOwners, "Profit to the owners", "equity"},
+            {kAccountInterest, "Interest on loans", "expense"},
+            {kAccountRunningCosts, "Offices and staff", "expense"},
+            {kAccountOwnedCompanies, "Owned companies", "asset"},
+            {kAccountSnacks, "Snacks and drinks", "revenue"},
+            {kAccountCompanyProfit, "Profit of owned companies", "revenue"},
+            {kAccountCompanyGainOnSale, "Gain on a company sold", "revenue"},
+            {kAccountCompanyLosses, "Losses of owned companies", "expense"},
+            {kAccountCompanyLossOnSale, "Loss on a company sold", "expense"},
         };
 
         const ChartEntry* chart_entry(const std::string& code)

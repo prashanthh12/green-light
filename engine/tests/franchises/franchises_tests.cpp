@@ -704,7 +704,7 @@ namespace
 
     bool fr001_history(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 20, "migration 020 is the latest");
+        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
         const fs::path root = fresh_dir("fr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -866,7 +866,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 20, "upgraded to schema 20");
+        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
         CHECK(text_scalar(c, digest) == before, "every title, entry, plan and snapshot is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE origin='generated_history';") >= 5, "series are found among the old films");
         REQUIRE(check_all(c, why));
@@ -895,11 +895,6 @@ namespace
         CHECK(code(found(*svc, "Other", theirs)) == "not_owner" && code(found(*svc, "Other", 999'999)) == "not_found", "one's own films");
         CHECK(code(found(*svc, "Second Cycle", s->big_movie)) == "invalid_command", "a film belongs to one franchise");
         CHECK(fingerprint_of(*svc) == print, "refusals change nothing");
-        // A remake licence covers one film.
-        CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("INSERT INTO remake_project(project_id,grant_id,source_movie_id,created_at) VALUES(" + n(s->small) + ",1," + n(theirs) + ",0);").c_str()), c.last_error());
-        const ac::CommandResult remake = found(*svc, "Foxes", s->small_movie);
-        CHECK(code(remake) == "invalid_command" && remake.error.find("remake") != std::string::npos, "no franchise on a remake: " + remake.error);
-        CHECK(c.execute(("DELETE FROM remake_project WHERE project_id=" + n(s->small) + ";").c_str()) && c.execute("PRAGMA foreign_keys=ON;"), c.last_error());
         // An unreleased film can start one; it has no standing yet.
         const ac::CommandResult foxes = found(*svc, "Foxes", s->small_movie, "Old Mara");
         CHECK(foxes.ok && standing_of(c, foxes.entity_id) == -1, foxes.error);
@@ -1557,7 +1552,7 @@ namespace
         {"FR-001", "series from before the career, named after their first film; reopening adds nothing", fr001_history},
         {"FR-002", "fatigue, standing, goods, teaser and crossover price rules", fr002_rules},
         {"FR-003", "a schema 10 save upgrades with every title kept and finds its old series", fr003_upgrade},
-        {"FR-004", "founding a franchise, characters and phases; a remake starts none", fr004_founding},
+        {"FR-004", "founding a franchise, characters and phases", fr004_founding},
         {"FR-005", "plans cost nothing, keep the order of the story and can be dropped", fr005_plans},
         {"FR-006", "a plan becomes a project with its characters, and back", fr006_starting},
         {"FR-007", "audiences know the world, miss a recast lead and wait for a promised film", fr007_audience},

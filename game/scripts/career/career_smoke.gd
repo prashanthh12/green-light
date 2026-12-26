@@ -2,12 +2,13 @@ extends Node
 
 # Headless career integration smoke (GD-T2-001 .. GD-T2-013, GD-T3-001 ..
 # GD-T3-008, GD-T4-001 .. GD-T4-007, GD-T5-001 .. GD-T5-008, GD-T6-001 ..
-# GD-T6-070): drives the real
+# GD-T6-070, GD-T7-001 .. GD-T7-019): drives the real
 # native runtime and the real career screens across Godot frames.
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
-# --career-part=countries, crew or publicity runs only that part, which starts a career of its own.
+# --career-part=countries, crew, publicity, economy or businesses runs only that part, which starts a career of its own.
+# --career-keep leaves the careers of the run where they are; --career-part=finances then looks at the first of them.
 # Exit code = number of failed checks.
 
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
@@ -29,8 +30,10 @@ var _result: Dictionary = {}
 var _done: bool = false
 var _shots_dir: String = ""
 var _part: String = ""
+var _keep := false
 # A world in which a rival owns a series from the start and the first film sells out in advance.
-const USUAL_SEED := 2036
+const USUAL_SEED := 5
+const FREE_FOR_FRANCHISES := 3_000_000_000 # $30 million: a sequel, another studio's characters, longer versions and a showcase
 var _seed: int = USUAL_SEED
 
 
@@ -45,6 +48,8 @@ func run(p_app) -> void:
 			_seed = int(a.split("=", true, 1)[1])
 		elif a.begins_with("--career-part="):
 			_part = a.split("=", true, 1)[1]
+		elif a == "--career-keep":
+			_keep = true
 	var started := Time.get_ticks_msec()
 	await _run_all()
 	print("\n%d/%d career smoke checks passed (%d ms)" % [_passed, _passed + _failed, Time.get_ticks_msec() - started])
@@ -113,7 +118,8 @@ static func _remove_tree(path: String) -> void:
 
 func _run_all() -> void:
 	var smoke_abs := ProjectSettings.globalize_path(SMOKE_DIR)
-	_remove_tree(smoke_abs)
+	if _part != "finances":
+		_remove_tree(smoke_abs)
 	_remove_tree(ProjectSettings.globalize_path(EXPORT_PATH.get_base_dir()))
 
 	_check("GD-T2-001", "native GreenlightCareer runtime available",
@@ -125,6 +131,13 @@ func _run_all() -> void:
 			await _run_crew()
 		elif _part == "publicity":
 			await _run_publicity()
+		elif _part == "economy":
+			await _run_economy()
+		elif _part == "businesses":
+			await _run_businesses()
+		elif _part == "finances":
+			await _reopen_for_finances()
+			return
 		else:
 			await _run_countries()
 		_remove_tree(smoke_abs)
@@ -296,8 +309,11 @@ func _run_all() -> void:
 	await _run_countries()
 	await _run_crew()
 	await _run_publicity()
+	await _run_economy()
+	await _run_businesses()
 
-	_remove_tree(smoke_abs)
+	if not _keep:
+		_remove_tree(smoke_abs)
 	_remove_tree(ProjectSettings.globalize_path(EXPORT_PATH.get_base_dir()))
 
 
@@ -673,6 +689,8 @@ func _run_cinebook(hq, run_id: int) -> void:
 	await _frames(3)
 	var short := int(client.query({"kind": "releases", "role": "mine_active", "text": "", "limit": 20}).get("rows", []).filter(func(r: Dictionary) -> bool:
 		return int(r.get("id", 0)) == run_id).reduce(func(_a, r: Dictionary) -> int: return int(r.get("seats_short", 0)), 0)) == 1
+	if not short:
+		print("[INFO] no cinema ran short of seats")
 	var warned := _says(hq, "Seats are running out for Smoke Reel") == short and (short or _seed != USUAL_SEED)
 	await _shot("158b_home_seats_short")
 	var followed := _press(hq, "See the Shows") if short else true
@@ -1857,8 +1875,8 @@ func _run_streaming(uuid: String) -> void:
 	await _wait(client.close_career(_cb))
 
 
-# T6.2, the other four rights: the player sells the music and television rights of the
-# released film and buys the right to remake a foreign one, all from the page itself.
+# T6.2, the other three rights: the player sells the music and television rights of the
+# released film from the page itself. Remakes were part of it until T7.2.
 const RIGHTS_PRIVATE := ["fee_minor", "royalty_bp", "cost_minor", "paid_minor", "receipts_minor", "royalty_minor", "recouped_bp"]
 
 
@@ -1882,7 +1900,7 @@ func _run_rights(uuid: String) -> void:
 		var kind := String(b.get("kind", ""))
 		buyers[kind] = int(buyers.get(kind, 0)) + 1
 	var leaks: PackedStringArray = []
-	for kind in ["rights_buyers", "rights_deals", "rights_airings", "remake_market"]:
+	for kind in ["rights_buyers", "rights_deals", "rights_airings"]:
 		var got: Dictionary = client.query({"kind": kind, "limit": 200})
 		if _leaks(got) != "":
 			leaks.append("%s: %s" % [kind, _leaks(got)])
@@ -1904,10 +1922,10 @@ func _run_rights(uuid: String) -> void:
 	await _shot("82_rights_holders")
 	_check("GD-T6-023", "Other Rights lists the buyers, films on television and who holds what; what rivals paid stays private",
 		int(buyers.get("satellite", 0)) == markets * 2 and int(buyers.get("music", 0)) == 3 and int(buyers.get("merchandise", 0)) == 3 and aired > 0 and page._holders_table.total() > 0
-		and page._buyers_table.total() == markets * 2 + 6 and page.tables().size() == 5 and leaks.is_empty(),
+		and page._buyers_table.total() == markets * 2 + 6 and page.tables().size() == 4 and page.TABS.size() == 4 and leaks.is_empty(),
 		"buyers=%s aired=%d held=%d tables=%d leaks=%s" % [str(buyers), aired, page._holders_table.total(), page.tables().size(), ", ".join(leaks)])
 
-	# One dialog for the four rights: it fits at both sizes, quotes a range and says what is wrong.
+	# One dialog for the three rights: it fits at both sizes, quotes a range and says what is wrong.
 	var movie := 0
 	for f in client.query({"kind": "rights_films", "limit": 50}).get("rows", []):
 		if String(f.get("title", "")) == "Smoke Reel":
@@ -1920,8 +1938,8 @@ func _run_rights(uuid: String) -> void:
 		hq.open_rights(movie)
 		await _frames(3)
 		page = hq.rights()
-		if page._offer_btns.size() != 4 or not page._offer_btns["remake"].is_visible_in_tree():
-			trouble.append("the film does not show its four rights")
+		if page._offer_btns.size() != 3 or not page._offer_btns["merchandise"].is_visible_in_tree():
+			trouble.append("the film does not show its three rights")
 		await _shot("83_rights_film_%d" % int(scale * 100.0))
 		for kind in page.KINDS:
 			page.open_offer(kind, movie)
@@ -1947,7 +1965,7 @@ func _run_rights(uuid: String) -> void:
 	await _frames(1)
 	var refused: bool = page._dialog.get_ok_button().disabled and page._d_problem.visible and page._d_problem.text != ""
 	page._dialog.hide()
-	_check("GD-T6-024", "the offer dialog fits for all four rights at 100% and 130% and quotes a range; a higher royalty lowers the advance; no market, no offer",
+	_check("GD-T6-024", "the offer dialog fits for all three rights at 100% and 130% and quotes a range; a higher royalty lowers the advance; no market, no offer",
 		movie > 0 and trouble.is_empty() and refused and modest > 0 and greedy < modest,
 		"movie=%d modest=%d greedy=%d refused=%s trouble=%s" % [movie, modest, greedy, refused, ", ".join(trouble)])
 
@@ -2034,49 +2052,19 @@ func _run_rights(uuid: String) -> void:
 		and albums == int(now_music.get("units", 0)) and on_profile >= 2 and dated == 3,
 		"talk=%s tv=%s shown=%d viewers=%d music=%s months=%d albums=%d profile=%d dated=%d" % [str(tv_talk), str(now_tv), shown, viewers, str(now_music), statements.size(), albums, on_profile, dated])
 
-	# A remake: bid for the cheapest foreign success, sign, and start the new film from the page.
-	var source := {}
-	var bought := {}
-	var candidates: Array = client.query({"kind": "remake_market", "sort": "admissions", "ascending": true, "limit": 12}).get("rows", [])
-	for c in candidates:
-		source = c
-		hq.open_rights(int(c.get("id", 0)))
-		await _frames(2)
-		if c.get("holder") != null or hq.rights()._bid_btn == null:
-			continue
-		var bid := await _haggle(hq, "remake", int(c.get("id", 0)), 1.0)
-		if String(bid.get("state", "")) == "mine":
-			await _wait(client.studio_command("accept_rights", {"negotiation_id": int(bid.get("id", 0))}, _cb))
-		bought = await _deal_for(int(c.get("id", 0)), "remake", "remakes")
-		if not bought.is_empty():
-			break
-	hq.open_rights(int(source.get("id", 0)))
+	# Nobody can ask for a remake any more: no right, no action, no mention on the page.
+	var no_right: Dictionary = native.get_rights_quote({"rights_kind": "remake", "movie_id": movie, "months": 36})
+	var no_offer := await _wait(client.studio_command("offer_rights", {"rights_kind": "remake", "movie_id": movie, "buyer_id": 1, "months": 36, "amount_minor": 100000}, _cb))
+	var no_start := await _wait(client.studio_command("start_remake", {"title": "Second Telling", "budget_tier": "mid"}, _cb))
+	hq.open_rights(movie)
 	await _frames(3)
-	page = hq.rights()
-	await _shot("89_rights_remake_bought")
-	var project := {}
-	var start_fits := false
-	if not bought.is_empty():
-		page.open_remake(int(bought.get("id", 0)), bought)
-		await _frames(3)
-		start_fits = _dialog_fits(page._remake_dialog)
-		await _shot("90_rights_start_remake")
-		page._remake_dialog.hide()
-		page._r_title.text = "Second Telling"
-		page._start_remake()
-		for _i in 600:
-			await tree.process_frame
-			for p in client.query({"kind": "projects", "limit": 100}).get("rows", []):
-				if String(p.get("title", "")) == "Second Telling":
-					project = p
-			if not project.is_empty():
-				break
-		await _frames(4)
-		await _shot("91_remake_project")
-	_check("GD-T6-027", "the player buys the right to remake a foreign film and starts the remake: a project of the same genre that names its original",
-		not bought.is_empty() and int(bought.get("cost_minor", 0)) > 0 and start_fits and String(project.get("remake_of", "")) == String(source.get("title", "-"))
-		and String(project.get("origin_kind", "")) == "remake" and hq.current_page_name() == "Productions",
-		"source=%s bought=%s fits=%s project=%s page=%s" % [str(source), str(bought), start_fits, str(project), hq.current_page_name()])
+	var mentioned := 0
+	for l in hq.rights().find_children("*", "Label", true, false) + hq.rights().find_children("*", "Button", true, false):
+		if String(l.text).to_lower().find("remake") >= 0:
+			mentioned += 1
+	_check("GD-T7-002", "the right to remake a film is gone: it cannot be priced, sold or started, and Other Rights does not mention it",
+		not bool(no_right.get("ok", true)) and not bool(no_offer.get("ok", true)) and not bool(no_start.get("ok", true)) and mentioned == 0,
+		"quote=%s offer=%s start=%s mentioned=%d" % [no_right.get("error", ""), no_offer.get("error", ""), no_start.get("error", ""), mentioned])
 
 	# Mail and the calendar lead here; everything fits at 130% with no figure cut.
 	var letters := 0
@@ -2249,6 +2237,22 @@ func _press(under: Node, text: String) -> bool:
 	return false
 
 
+# The first chart on the page drawn by this file of game/components.
+func _chart_of(page: Node, file: String) -> Node:
+	for c in page.find_children("*", "Control", true, false):
+		if c.is_visible_in_tree() and not c.is_queued_for_deletion() and c.get_script() != null and String(c.get_script().resource_path).get_file() == file + ".gd":
+			return c
+	return null
+
+
+# A button whose text has this part, such as the name of a company that opens its profile.
+func _has_button(under: Node, part: String) -> bool:
+	for b in under.find_children("*", "Button", true, false):
+		if b.text.find(part) >= 0 and not b.is_queued_for_deletion() and b.is_visible_in_tree():
+			return true
+	return false
+
+
 func _says(under: Node, part: String) -> bool:
 	for l in under.find_children("*", "Label", true, false):
 		if l.text.find(part) >= 0 and not l.is_queued_for_deletion() and l.is_visible_in_tree():
@@ -2329,6 +2333,7 @@ func _run_franchises(uuid: String) -> void:
 	if not bool(r.get("ok", false)):
 		_check("GD-T6-029", "career reopened for franchises", false, str(r))
 		return
+	await _borrow_for(FREE_FOR_FRANCHISES)
 	app.show_hq()
 	await _frames(2)
 	var hq = app.current_screen()
@@ -2468,6 +2473,9 @@ func _run_franchises(uuid: String) -> void:
 	await _frames(3)
 	await _shot("109_crossover_offer")
 	var answered := String(talk.get("state", ""))
+	if answered == "mine":
+		if String(talk.get("currency_code", "")) == String(client.summary().get("currency_code", "")):
+			await _borrow_for(int(talk.get("fee_minor", 0)))
 	cash = int(client.summary().get("cash_minor", 0))
 	if answered == "mine":
 		page.ask_to_sign(talk)
@@ -2480,7 +2488,7 @@ func _run_franchises(uuid: String) -> void:
 	var paid := cash - int(client.summary().get("cash_minor", 0))
 	_check("GD-T6-033", "a crossover needs the other studio's permission: a low offer is answered with a price, and signing pays exactly that",
 		ask_fits and answered == "mine" and str(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0)),
-		"fits=%s answered=%s talk=%s paid=%d" % [ask_fits, answered, str(talk), paid])
+		"fits=%s answered=%s talk=%s paid=%d free=%s" % [ask_fits, answered, str(talk), paid, str(client.summary().get("available_text", ""))])
 
 	await _franchise_sequel(hq, id, project, int(lead.get("performer_id", 0)) if lead.get("performer_id") != null else 0)
 
@@ -2549,6 +2557,7 @@ func _run_franchises(uuid: String) -> void:
 	await _run_catalogue(hq)
 	await _run_news(hq)
 	await _run_long_term(hq)
+	await _run_finances(hq)
 	app.show_main_menu()
 	await _frames(2)
 	await _wait(client.close_career(_cb))
@@ -3149,6 +3158,7 @@ func _run_long_term(hq) -> void:
 	await _shot("153_comings_and_goings")
 	var named := true
 	var opened := 0
+	var closed_to := ""
 	var kinds := {}
 	for row in page._change_table._rows:
 		var kind := String(row.get("kind", ""))
@@ -3163,9 +3173,12 @@ func _run_long_term(hq) -> void:
 		var right: bool = prof.visible and int(prof.current.get("id", 0)) == id and prof.current.get("kind", "") == ("person" if person else "company")
 		if right and person:
 			var life: String = prof.life_text(client.query({"kind": "person_profile", "entity_id": id, "limit": 1}).get("rows", [{}])[0])
-			right = (life != "" or kind == "new_profession") and _says(prof, life if life != "" else "Director")
+			# Somebody who opens a studio may go on working.
+			right = (life != "" or kind in ["new_profession", "studio_founded"]) and _says(prof, life if life != "" else ("Director" if kind == "new_profession" else String(row.get("name", ""))))
 		if right:
 			opened += 1
+		else:
+			closed_to += " %s: %s shows %s" % [kind, str(row), str(prof.current) if prof.visible else "nothing"]
 		await _shot("154_profile_%s" % kind)
 		prof.hide()
 	var working: Dictionary = client.query({"kind": "people", "state": "working", "limit": 500})
@@ -3187,7 +3200,7 @@ func _run_long_term(hq) -> void:
 	await _shot("155_outlook_letter")
 	_check("GD-T6-052", "who came and who went is listed and leads to profiles that say so; the retired are not among the working; rivals' plans stay private; the New Year letter leads to the ranking",
 		named and not kinds.is_empty() and opened == kinds.size() and not mixed and int(working.get("total", 0)) > 0 and int(private.get("total", 0)) == 0 and led,
-		"after %d months: %s opened=%d retired=%d mixed=%s private=%d letter=%s" % [months, ", ".join(kinds.keys()), opened, retired.size(), mixed, int(private.get("total", 0)), led])
+		"after %d months: %s opened=%d retired=%d mixed=%s private=%d letter=%s%s" % [months, ", ".join(kinds.keys()), opened, retired.size(), mixed, int(private.get("total", 0)), led, closed_to])
 
 	# Everything fits.
 	var crowded: PackedStringArray = []
@@ -3244,12 +3257,24 @@ func _willing(project: int, market_id: int) -> int:
 	return n
 
 
+# A studio short of money borrows what is missing, as a player would on the Finances page.
+func _borrow_for(minor: int) -> void:
+	var m: Dictionary = client.native.get_studio_money(0)
+	var short := minor - int(m.get("available_minor", 0))
+	if short <= 0 or String(m.get("bank_problem", "")) != "":
+		return
+	var amount := mini(maxi(short / 10 * 11, int(m.get("least_minor", 0))), int(m.get("free_minor", 0)))
+	var r := await _wait(client.studio_command("take_loan", {"amount_minor": amount, "months": 60}, _cb))
+	print("[INFO] a loan of %d for a shortage of %d: %s" % [amount, short, String(r.get("error", "taken")) if not bool(r.get("ok", false)) else "taken"])
+
+
 func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
 	var asked := {}
 	await _offer_team(project, asked, star)
 	var stage := ""
 	var greenlit := false
 	var notes := ""
+	var refused: PackedStringArray = []
 	var tease := {}
 	for _i in 60:
 		var r := await _advance_days(10)
@@ -3261,12 +3286,13 @@ func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
 		if stage == "development" and int(p.get("required_open", 0)) > 0:
 			await _offer_team(project, asked, star)
 		if stage == "development" and not greenlit and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
+			await _borrow_for(int(p.get("budget_minor", 0)))
 			var g := await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
 			greenlit = bool(g.get("ok", false))
 			if greenlit:
 				await _wait(client.studio_command("announce", {"project_id": project}, _cb))
 			else:
-				notes = str(g)
+				refused.append("%s: %s" % [String(client.summary().get("current", {}).get("date", "")), String(g.get("error", ""))])
 		elif stage in ["preproduction", "shooting"] and tease.is_empty():
 			tease = await _teaser_from_dialog(hq, project)
 		if stage == "release_ready" or stage == "cancelled":
@@ -3275,7 +3301,7 @@ func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
 	_check("GD-T6-034", "the sequel gets a scene after its credits from the dialog, at the price shown, and people are told what to expect",
 		stage == "release_ready" and bool(tease.get("fits", false)) and int(tease.get("cost", 0)) > 0 and int(tease.get("cost", 0)) == int(tease.get("paid", -1))
 		and String(made.get("teases_title", "")) == "Smoke and Neighbours" and _mail_count("franchise.hopes") == 1,
-		"asked=%s stage=%s greenlit=%s tease=%s made=%s %s" % [str(asked), stage, greenlit, str(tease), str(made), notes])
+		"asked=%s stage=%s greenlit=%s tease=%s made=%s %s refused %d times: %s" % [str(asked), stage, greenlit, str(tease), str(made), notes, refused.size(), " | ".join(refused.slice(0, 6))])
 	if stage != "release_ready":
 		return
 
@@ -3624,6 +3650,9 @@ func _run_crew() -> void:
 		dialogs and now_bid.get("reply") != null and price > 0 and price <= first_price and held == price and String(_project_row(project).get("effects_status", "")) == "signed" and _says(hq._productions._effects, "It begins with the first day of shooting"),
 		"dialogs=%s reply=%s price=%d of %d held=%d" % [dialogs, str(now_bid.get("reply")), price, first_price, held])
 
+	await _finances_in_work("GD-T7-012", "a film with a signed effects contract: Commitments lists every payment, and all that is set aside", project, "212", ["effects", "fee"])
+	hq = app.current_screen()
+
 	# The film is made; its page, the company and the lists show who did what.
 	var made := await _finish_film(project, asked)
 	hq.open_project(project)
@@ -3920,6 +3949,12 @@ func _run_publicity() -> void:
 		and before and fits and String(_shown_item(project, "final_trailer").get("status", "")) == "planned",
 		"early=%s step=%s stage=%s needs=%s last=%s before=%s fits=%s" % [str(early), step, stage, str(needs), str(last), before, fits])
 
+	await _finances_in_work("GD-T7-013", "a finished film counts in the forecast from its day in cinemas, as an average one while no other has been shown", project, "213", [], true)
+	hq = app.current_screen()
+	hq.open_project(project)
+	await _frames(3)
+	prod = hq._productions
+
 	for _i in 12:
 		await _advance_days(7)
 		if String(_project_row(project).get("stage", "")) == "released":
@@ -3963,3 +3998,667 @@ func _run_publicity() -> void:
 		"stage=%s sizes=%s out=%s listed=%s stories=%d letters=%d %s" % [row.get("stage", ""), sizes_ok, all_out, listed, stories, letters.size(), ", ".join(crowded)])
 	await _wait(client.close_career(_cb))
 	UiSettings.forget_career(uuid)
+
+
+# T7.2: offices and staff every month, a loan from the first day to the last, bills that wait, and the owners' profit.
+func _run_economy() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Tin Roof Films", "founder_name": "Ada Finch", "home_market_code": "USA",
+		"start_year": 2026, "capital_tier": "established", "world_size": "tiny", "seed": 2036}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T7-003", "career created for the studio's money", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	var native = client.native
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	hq.show_page_named("Finances")
+	await _frames(3)
+	hq.finances().show_section("Bank")
+	await _frames(3)
+	var page = hq.finances().bank
+	var month := int(page.money.get("month_minor", 0))
+	var cash := int(client.summary().get("cash_minor", 0))
+	var says_month := _says(page, hq._home_money(month))
+	await _shot("200_finances_first_day")
+	await _advance_days(31)
+	await _frames(2)
+	var paid := cash - int(client.summary().get("cash_minor", 0))
+	_check("GD-T7-003", "Finances says what offices and staff cost, and that much leaves the studio on the first of the month",
+		month > 0 and says_month and absi(paid - month) * 50 < month and int(page.money.get("month_minor", 0)) > 0, "month=%d paid=%d says=%s" % [month, paid, says_month])
+
+	# A loan of the amount and length chosen in the dialog, on the terms it names.
+	page._borrow_btn.pressed.emit()
+	await _frames(4)
+	var fits := _dialog_fits(page._loan_dialog)
+	var least := int(page._l_amount.min_value)
+	var most := int(page._l_amount.max_value)
+	page._l_amount.value = most / 2
+	page._l_months.select(0)
+	page._l_months.item_selected.emit(0)
+	await _frames(2)
+	var quote: Dictionary = page.loan_quotes[0]
+	var named: bool = page._l_text.text.find(hq._home_money(int(quote.get("part_minor", 0)))) >= 0 and page._l_text.text.find(hq._home_money(int(quote.get("interest_total_minor", 0)))) >= 0
+	await _shot("201_loan_dialog")
+	cash = int(client.summary().get("cash_minor", 0))
+	page._loan_dialog.confirmed.emit()
+	page._loan_dialog.hide()
+	await _settled()
+	var loans: Array = page.open_loans()
+	var loan: Dictionary = loans[0] if loans.size() == 1 else {}
+	var amount := int(loan.get("amount_minor", 0))
+	_check("GD-T7-004", "a loan is taken in the dialog: the bank names the rate, the payments and the whole price, and the money arrives",
+		fits and least > 0 and most > least and named and amount == hq.finances()._to_minor(most / 2) and int(client.summary().get("cash_minor", 0)) == cash + amount
+		and int(loan.get("rate_bp", 0)) == int(quote.get("rate_bp", -1)) and int(loan.get("ends_at", 0)) == int(quote.get("ends_at", -1)) and page._owners_btn.disabled,
+		"fits=%s range=%d-%d named=%s loan=%s quote=%s" % [fits, least, most, named, str(loan), str(quote)])
+
+	# Paid back early: a part, then everything.
+	page._repay_btns[int(loan.get("id", 0))].pressed.emit()
+	await _frames(4)
+	var repay_fits := _dialog_fits(page._repay_dialog)
+	await _shot("202_repay_dialog")
+	page._p_amount.value = most / 4
+	await _frames(2)
+	page._repay_dialog.confirmed.emit()
+	page._repay_dialog.hide()
+	await _settled()
+	var left := int(page.open_loans()[0].get("balance_minor", 0)) if page.open_loans().size() == 1 else -1
+	await _advance_days(40)
+	await _frames(2)
+	await _shot("203_finances_with_loan")
+	var crowded: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Finances")
+		crowded.append_array(await _crowded_finances(hq, scale, "204_new_studio"))
+	hq.finances().show_section("Bank")
+	await _frames(3)
+	page = hq.finances().bank
+	page._repay_btns[int(loan.get("id", 0))].pressed.emit()
+	await _frames(4)
+	page._repay_dialog.confirmed.emit()
+	page._repay_dialog.hide()
+	await _settled()
+	_check("GD-T7-005", "a loan is paid back in part and then as a whole; the page with its books fits at 100% and 130%",
+		repay_fits and left > 0 and left < amount and page.open_loans().is_empty() and _says(page, "One loan is paid back") and crowded.is_empty(),
+		"fits=%s left=%d of %d open=%d %s" % [repay_fits, left, amount, page.open_loans().size(), ", ".join(crowded)])
+
+	# The owners take everything; the bills wait, a letter says so, and Home leads here.
+	page._owners_btn.pressed.emit()
+	await _frames(4)
+	var owners_fit := _dialog_fits(page._owners_dialog)
+	page._o_amount.value = page._o_amount.max_value
+	await _frames(2)
+	await _shot("205_owners_dialog")
+	page._owners_dialog.confirmed.emit()
+	page._owners_dialog.hide()
+	await _settled()
+	var taken := int(page.money.get("owners_minor", 0))
+	await _advance_days(35)
+	hq.show_page_named("Finances")
+	await _frames(3)
+	var overview_warns := _says(hq.finances(), "has been unpaid since")
+	hq.open_bank()
+	await _frames(3)
+	page = hq.finances().bank
+	var unpaid := int(page.money.get("unpaid_minor", 0))
+	var warned: bool = overview_warns and _says(page, "has been unpaid since") and not page._borrow_btn.disabled # a loan can help
+	await _shot("206_finances_open_bills")
+	var letters: Array = client.query({"kind": "inbox", "limit": 50}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")).begins_with("money."))
+	var steps: Array = hq.next_steps().filter(func(st: Dictionary) -> bool: return String(st.get("page", "")) == "Finances")
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	var kinds := {}
+	var linked := 0
+	for m in letters:
+		kinds[String(m.get("kind", ""))] = true
+		if await _mail_offers(hq, m, "Open Finances"):
+			linked += 1
+	hq.show_page_named("Home")
+	await _frames(3)
+	await _shot("207_home_open_bills")
+	_check("GD-T7-006", "after the owners took everything the month stays unpaid: the page warns, a letter tells, and Home leads to Finances",
+		owners_fit and taken > 0 and unpaid > 0 and warned and kinds.has("money.bills_open") and linked == letters.size() and steps.size() == 1,
+		"fits=%s taken=%d unpaid=%d warned=%s mail=%s linked=%d steps=%d" % [owners_fit, taken, unpaid, warned, str(kinds.keys()), linked, steps.size()])
+
+	# The longest answers of the engine are read in a notice at the bottom.
+	var outside: PackedStringArray = []
+	for scale in [1.0, 1.3]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Home")
+		await _frames(4)
+		if not hq.layout_fits():
+			outside.append("Home without a film needs %s at %s" % [str(hq.layout_need()), scale])
+		app.toast("Greenlight: The film needs $123,456,789 and the studio has $98,765,432 free to spend. The bank on the Finances page may lend the rest.", CareerTheme.CORAL_ERR, 6.0)
+		await _frames(3)
+		var notice: Rect2 = app._toast.get_global_rect()
+		if not app.get_viewport_rect().encloses(notice) or app._toast.get_line_count() != 2 or app._toast.get_visible_line_count() != 2:
+			outside.append("%s at %s, %d lines" % [str(notice), scale, app._toast.get_line_count()])
+		await _shot("208_long_notice_%d" % int(scale * 100.0))
+		app.toast("Paid to the bank.")
+		await _frames(3)
+		if app._toast.size.x > 260.0 or app._toast.get_line_count() != 1:
+			outside.append("a short notice is %s at %s" % [str(app._toast.size), scale])
+	UiSettings.apply_scale(get_tree(), 1.0)
+	_check("GD-T7-007", "a long notice wraps and stays on the screen at 100% and 130%, a short one is only as wide as its text, and Home fits before the first film", outside.is_empty(), ", ".join(outside))
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)
+
+
+# Companies of the studio's own (T7.4): founded, looked after, sold.
+func _run_businesses() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Copper Lane Pictures", "founder_name": "Noor Vance", "home_market_code": "USA",
+		"start_year": 2026, "capital_tier": "major", "world_size": "tiny", "seed": 2037}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T7-014", "career created for companies of its own", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	await _advance_days(40)
+	var crowded: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Finances")
+		hq.finances().show_section("Subsidiaries")
+		await _frames(4)
+		if not hq.layout_fits() or not _cut_values(hq.finances()).is_empty():
+			crowded.append("no figures yet at %d%%: %s" % [int(scale * 100.0), ", ".join(_cut_values(hq.finances()))])
+		hq.show_page_named("Owned Businesses")
+		await _frames(4)
+		if not hq.layout_fits() or not _cut_values(hq.companies()).is_empty():
+			crowded.append("no company at %d%%: %s" % [int(scale * 100.0), ", ".join(_cut_values(hq.companies()))])
+		await _shot("220_no_company_%d" % int(scale * 100.0))
+	var page = hq.companies()
+	var kinds := ["effects", "music", "exhibitor", "ott"]
+	var offered := kinds.all(func(k: String) -> bool: return page.founders().has(k) and not page.founders()[k].disabled)
+	_check("GD-T7-014", "a menu page of its own offers an effects company, a label, cinemas and a streaming platform to found, and nothing to buy",
+		"Owned Businesses" in hq.PAGES and offered and page.founders().size() == 4 and page.owned().is_empty() and _says(page, "Found a company of your own") and _says(page, "or to another one as usual") and _buttons_with(page, "Buy").is_empty(),
+		"offered=%s of %d, buy=%s" % [offered, page.founders().size(), ", ".join(_buttons_with(page, "Buy"))])
+
+	# As much money as four companies need: the page has to say when there is less.
+	var fits := true
+	var exact := true
+	var refused := 0
+	var founded: Array = []
+	for k in kinds:
+		page.founders()[k].pressed.emit()
+		await _frames(4)
+		fits = fits and _dialog_fits(page._dialog)
+		await _shot("221_found_%s" % k)
+		var small := int(page.quote["cost_minor"])
+		if float(page._d_size.max_value) > float(page._d_size.min_value):
+			page._d_size.value = page._d_size.min_value + page._d_size.step
+			await _frames(2)
+			exact = exact and int(page.quote["cost_minor"]) > small and int(page.quote["size"]) == int(page._d_size.value)
+			page._d_size.value = page._d_size.min_value
+			await _frames(2)
+		var name: String = page._d_name.text
+		page._d_name.text = ""
+		page._d_name.text_changed.emit("")
+		refused += 1 if page._dialog.get_ok_button().disabled and page._d_problem.text.find("needs a name") >= 0 else 0
+		page._d_name.text = name
+		page._d_name.text_changed.emit(name)
+		if String(page.quote["problem"]) != "":
+			# In the cheapest country, then; the rest of the page has to work all the same.
+			var best := -1
+			var least := 0
+			for i in page._d_country.item_count:
+				var q: Dictionary = client.native.get_founding_quote(k, int(page._d_country.get_item_metadata(i)), 0)
+				if String(q["problem"]) == "" and (best < 0 or int(q["cost_minor"]) < least):
+					best = i
+					least = int(q["cost_minor"])
+			exact = exact and page._dialog.get_ok_button().disabled and page._d_problem.visible
+			if best < 0:
+				page._dialog.hide()
+				continue
+			page._d_country.select(best)
+			page._d_country.item_selected.emit(best)
+			await _frames(2)
+			fits = fits and _dialog_fits(page._dialog)
+		if page._dialog.get_ok_button().disabled:
+			page._dialog.hide()
+			continue
+		var cost := int(page.quote["cost_minor"])
+		name = page._d_name.text
+		var before := int(client.summary().get("cash_minor", 0))
+		page._dialog.confirmed.emit()
+		page._dialog.hide()
+		await _settled()
+		var there: Array = page.owned().filter(func(c: Dictionary) -> bool: return String(c["name"]) == name and String(c["role"]) == k)
+		exact = exact and int(client.summary().get("cash_minor", 0)) == before - cost and there.size() == 1
+		founded.append_array(there)
+	await _frames(2)
+	var named := true
+	for x in founded:
+		var c: Dictionary = client.query({"kind": "company_profile", "entity_id": int(x["id"]), "limit": 1}).get("rows", [{}])[0]
+		named = named and String(c.get("owner_name", "")) == "Copper Lane Pictures" and _has_button(page, String(x["name"]))
+	if not founded.is_empty():
+		hq.show_company(int(founded[0]["id"]))
+		await _frames(4)
+		named = named and _has_button(hq.profile(), "Belongs to Copper Lane Pictures")
+		await _shot("222_company_profile")
+		hq.profile().hide()
+	_check("GD-T7-015", "a company is founded in a dialog with name, country and size that says what it costs; exactly that leaves the studio, and page and profile say whose it is",
+		founded.size() >= 3 and page.owned().size() == founded.size() and fits and exact and named and refused == 4, "founded=%s owned=%d fits=%s exact=%s named=%s refused=%d" % [str(founded.map(func(c: Dictionary) -> String: return String(c["role"]))), page.owned().size(), fits, exact, named, refused])
+	if founded.is_empty():
+		await _wait(client.close_career(_cb))
+		UiSettings.forget_career(uuid)
+		return
+
+	# Two statements later: what came and what went is the same on every page, and Finances only shows it.
+	await _advance_days(62)
+	hq.show_page_named("Owned Businesses")
+	await _frames(4)
+	page = hq.companies()
+	var first: Dictionary = page.owned()[0]
+	page.buttons(int(first["id"]))["months"].pressed.emit()
+	await _frames(6)
+	var money = hq.finances()
+	var months = null
+	for t in money.tables():
+		if String(t.base_request.get("kind", "")) == "business_months":
+			months = t
+	var rows: Array = months.rows() if months != null else []
+	var sent := 0
+	var covered := 0
+	for x in rows:
+		sent += int(x.get("sent_home_minor", 0))
+		covered += int(x.get("covered_home_minor", 0))
+	var received := 0
+	var paid := 0
+	for c in client.native.get_businesses()["owned"]:
+		received += int(c["received_minor"])
+		paid += int(c["covered_minor"])
+	var by := {}
+	for l in client.native.get_finance_report("all")["lines"]:
+		by[String(l["code"])] = int(l["result_minor"])
+	var booked: bool = int(by.get("companies_profit", 0)) == received and absi(int(by.get("companies_losses", 0))) == paid
+	var acts := PackedStringArray()
+	for word in ["Sell", "Found", "Buy", "Add a Team", "Build Screens", "Sign an Artist", "Train", "Advertise", "Open in Another"]:
+		acts.append_array(_buttons_with(money, word))
+	var only_figures: bool = money.section == "Subsidiaries" and acts.is_empty() and _has_button(money, "Open Owned Businesses")
+	var forecast: Dictionary = client.native.get_finance_forecast()
+	var letters: Array = client.query({"kind": "inbox", "limit": 50}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")).begins_with("business."))
+	hq.show_page_named("Inbox")
+	await _frames(2)
+	var linked := 0
+	for m in letters:
+		if await _mail_offers(hq, m, "Open Your Companies"):
+			linked += 1
+	_check("GD-T7-016", "after two months every company has its statements, they agree with Income, Expenses and the forecast, and Finances shows figures and nothing to do",
+		rows.size() >= 2 and rows.all(func(x: Dictionary) -> bool: return String(x.get("until_at_date", "")) != "") and sent == int(first["received_minor"]) and covered == int(first["covered_minor"]) and booked and only_figures and forecast["months"][1].has("businesses_minor") and linked == letters.size(),
+		"rows=%d sent=%d of %d covered=%d of %d booked=%s figures=%s acts=%s letters=%d linked=%d" % [rows.size(), sent, int(first["received_minor"]), covered, int(first["covered_minor"]), booked, only_figures, ", ".join(acts), letters.size(), linked])
+
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Finances")
+		money = hq.finances()
+		money.period = "all"
+		crowded.append_array(await _crowded_finances(hq, scale, "223"))
+		for c in client.native.get_businesses()["owned"]:
+			hq.open_subsidiary(int(c["ownership_id"]))
+			money = hq.finances()
+			await _frames(6)
+			for t in money.tables():
+				if _scrolls_sideways(t) > 0:
+					crowded.append("statements at %d%% scroll: %s" % [int(scale * 100.0), _about_table(t)])
+			crowded.append_array(_cut_values(money))
+			await _shot("224_statements_%s_%d" % [c["role"], int(scale * 100.0)])
+		hq.show_page_named("Owned Businesses")
+		await _frames(4)
+		page = hq.companies()
+		if not hq.layout_fits():
+			crowded.append("the companies at %d%% are too wide" % int(scale * 100.0))
+		crowded.append_array(_cut_values(page))
+		await _shot("225_companies_%d" % int(scale * 100.0))
+		page._scroll.scroll_vertical = 700
+		await _frames(2)
+		await _shot("226_companies_below_%d" % int(scale * 100.0))
+	UiSettings.apply_scale(get_tree(), 1.0)
+	_check("GD-T7-017", "both pages fit at 100% and 130%, with and without companies, and so does every other section of Finances", crowded.is_empty(), ", ".join(crowded))
+
+	# The choice between its own companies and others, for a film that is finished.
+	r = await _wait(client.studio_command("create_project", {"title": "Copper Lane", "genre": "drama", "budget_tier": "low",
+		"logline": "A street that sells everything looks for one thing it has lost."}, _cb))
+	var made := await _finish_film(int(r.get("entity_id", 0)), {})
+	var both: PackedStringArray = []
+	hq.show_page_named("Streaming")
+	await _frames(3)
+	var films: Array = client.query({"kind": "license_films", "limit": 5}).get("rows", [])
+	var platform_mine := page_owns(founded, "ott")
+	if not films.is_empty() and platform_mine > 0:
+		var streaming = hq.streaming()
+		streaming.open_offer(int(films[0]["id"]))
+		await _frames(4)
+		if streaming._d_platform.item_count >= 2 and int(streaming._d_platform.get_item_metadata(0)) == platform_mine and streaming._d_platform.get_item_text(0).ends_with("(yours)") and streaming._d_info.text.find("is yours: it signs at once") >= 0:
+			both.append("platforms")
+		fits = fits and _dialog_fits(streaming._dialog)
+		await _shot("227_own_platform")
+		streaming._dialog.hide()
+	hq.show_page_named("Other Rights")
+	await _frames(3)
+	films = client.query({"kind": "rights_films", "role": "music", "limit": 5}).get("rows", [])
+	var label_mine := page_owns(founded, "music")
+	if not films.is_empty() and label_mine > 0:
+		var rights = hq.rights()
+		rights.open_offer("music", int(films[0]["id"]))
+		await _frames(4)
+		if rights._d_buyer.item_count >= 2 and int(rights._d_buyer.get_item_metadata(0)) == label_mine and rights._d_buyer.get_item_text(0).ends_with("(yours)") and rights._d_info.text.find("is yours: it signs at once") >= 0:
+			both.append("labels")
+		fits = fits and _dialog_fits(rights._dialog)
+		await _shot("228_own_label")
+		rights._dialog.hide()
+	_check("GD-T7-020", "for each film the studio chooses between its own label or platform, marked as such, and all the others", fits and both.size() == int(label_mine > 0) + int(platform_mine > 0) and both.size() >= 1, "both=%s fits=%s film=%s" % [", ".join(both), fits, str(made)])
+
+	# Larger, better, and sold again.
+	hq.show_page_named("Owned Businesses")
+	await _frames(4)
+	page = hq.companies()
+	var id := int(first["id"])
+	var steps: PackedStringArray = []
+	for what in ["grow", "train"]:
+		var b: Button = page.buttons(id).get(what)
+		if b == null or b.disabled:
+			continue
+		b.pressed.emit()
+		await _frames(4)
+		fits = fits and _dialog_fits(page._confirm)
+		await _shot("229_%s_dialog" % what)
+		if page._confirm.get_ok_button().disabled:
+			steps.append(what + " is too dear")
+			page._confirm.hide()
+			continue
+		var was: Dictionary = page.owned()[0]
+		page._confirm.confirmed.emit()
+		page._confirm.hide()
+		await _settled()
+		var now: Dictionary = page.owned()[0]
+		if int(now["invested_minor"]) == int(was["invested_minor"]) + int(was[what + "_minor"]) and page.buttons(id)[what].disabled:
+			steps.append(what)
+	var cash := int(client.summary().get("cash_minor", 0))
+	var last: Dictionary = page.owned()[0]
+	page.buttons(id)["sell"].pressed.emit()
+	await _frames(4)
+	fits = fits and _dialog_fits(page._confirm)
+	await _shot("230_sell_dialog")
+	page._confirm.confirmed.emit()
+	page._confirm.hide()
+	await _settled()
+	var past: Array = page.view["past"]
+	var got: bool = past.size() == 1 and int(past[0]["sold_minor"]) == int(last["sale_minor"]) and int(client.summary().get("cash_minor", 0)) == cash + int(last["sale_minor"]) + int(past[0]["received_minor"]) - int(last["received_minor"]) - int(past[0]["covered_minor"]) + int(last["covered_minor"])
+	page._scroll.scroll_vertical = 10000
+	await _frames(2)
+	await _shot("231_after_the_sale")
+	_check("GD-T7-018", "a company gets a new team and training once in a while, and is sold for the price the dialog names",
+		fits and steps.size() == 2 and got and page.owned().size() == founded.size() - 1 and _says(page, "Companies you had before"), "fits=%s steps=%s got=%s past=%s" % [fits, ", ".join(steps), got, str(past)])
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)
+
+
+func page_owns(companies: Array, role: String) -> int:
+	for c in companies:
+		if String(c["role"]) == role:
+			return int(c["id"])
+	return 0
+
+
+# Texts of the buttons on a page that begin with this word.
+func _buttons_with(page: Control, word: String) -> PackedStringArray:
+	var out := PackedStringArray()
+	for b in page.find_children("*", "Button", true, false):
+		if b.is_visible_in_tree() and String(b.text).begins_with(word):
+			out.append(b.text)
+	return out
+
+
+# What does not fit in any section of the Finances page at this size of text.
+func _crowded_finances(hq, scale: float, picture: String, film: int = 0) -> PackedStringArray:
+	var crowded: PackedStringArray = []
+	await _frames(3)
+	var page = hq.finances()
+	var views: Array = page.SECTIONS.duplicate()
+	if film > 0:
+		views.append(film)
+	for view in views:
+		if view is int:
+			page.show_film(view)
+		else:
+			page.show_section(view)
+		await _frames(4)
+		var at := "%s at %d%%" % ["one movie" if view is int else view, int(scale * 100.0)]
+		if not hq.layout_fits():
+			crowded.append("%s needs %s" % [at, str(hq.layout_need())])
+		for v in _cut_values(page):
+			crowded.append("%s cuts %s" % [at, v])
+		for t in page.tables():
+			if _scrolls_sideways(t) > 0:
+				crowded.append("%s scrolls: %s" % [at, _about_table(t)])
+		for l in page.find_children("*", "Label", true, false):
+			# Amounts are never shortened; names may be.
+			if l.is_visible_in_tree() and l.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT and l.autowrap_mode == TextServer.AUTOWRAP_OFF:
+				var needs: float = l.get_theme_font("font").get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, l.get_theme_font_size("font_size")).x
+				if needs > l.size.x + 1.0:
+					crowded.append("%s has %d of %d for '%s'" % [at, int(l.size.x), int(needs), l.text])
+		var name := "%s_%s_%d" % [picture, "one_movie" if view is int else String(view).to_lower().replace(" ", "_"), int(scale * 100.0)]
+		await _shot(name)
+		if not page._scroll.is_inside_tree():
+			continue
+		var bar: VScrollBar = page._scroll.get_v_scroll_bar()
+		if bar.max_value > bar.page + 4.0:
+			page._scroll.scroll_vertical = int(bar.page * 0.92)
+			await _shot(name + "_more")
+	return crowded
+
+
+# What is agreed and what may come, while a film is made or about to open.
+func _finances_in_work(id: String, title: String, project: int, picture: String, kinds: Array, dated: bool = false) -> void:
+	var hq = app.current_screen()
+	hq.show_page_named("Finances")
+	var page = hq.finances()
+	page.show_section("Commitments")
+	await _frames(3)
+	var sm: Dictionary = client.summary()
+	var aside := 0
+	var seen := {}
+	for d in page._dues("out"):
+		aside += int(d["amount_minor"]) if int(d["set_aside"]) == 1 else 0
+		seen[String(d["kind"])] = true
+	var listed: bool = kinds.all(func(k: String) -> bool: return seen.has(k)) and page.tables()[0].total() >= kinds.size() and _says(page, page._short(aside))
+	page.show_section("Forecast")
+	await _frames(3)
+	var undated := int(page.report.get("undated_films", 0))
+	var films: Array = page.report.get("films", []).filter(func(f: Dictionary) -> bool: return int(f["project_id"]) == project)
+	var counted: bool = films.size() == 1 and int(films[0]["expected_minor"]) > 0 if dated else films.is_empty() and undated == 0 and _says(page, "Films that have no green light")
+	var crowded: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Finances")
+		crowded.append_array(await _crowded_finances(hq, scale, picture, project))
+	UiSettings.apply_scale(get_tree(), 1.0)
+	_check(id, title, listed and (aside > 0 or kinds.is_empty()) and aside == int(sm.get("cash_minor", 0)) - int(sm.get("available_minor", 0)) and counted and crowded.is_empty(),
+		"kinds=%s aside=%d of %d forecast=%s undated=%d %s" % [str(seen.keys()), aside, int(sm.get("cash_minor", 0)) - int(sm.get("available_minor", 0)), str(films), undated, ", ".join(crowded)])
+
+
+func _reopen_for_finances() -> void:
+	var careers: Array = client.list_careers()
+	careers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a.get("current_minute", 0)) > int(b.get("current_minute", 0)))
+	if careers.is_empty():
+		_check("GD-T7-008", "a career of an earlier run with --career-keep", false)
+		return
+	await _wait(client.open_career(String(careers[0].get("uuid", "")), _cb))
+	app.show_hq()
+	await _frames(3)
+	await _run_finances(app.current_screen())
+	await _wait(client.close_career(_cb))
+
+
+# T7.3: the money of a studio with several films, in every section of the Finances page.
+func _run_finances(hq) -> void:
+	hq.show_page_named("Finances")
+	await _frames(3)
+	var page = hq.finances()
+	var sm: Dictionary = client.summary()
+	var cash := int(sm.get("cash_minor", 0))
+
+	# Income minus expenses plus what the owners and the bank moved is what the balance did, in every period.
+	var wrong: PackedStringArray = []
+	for p in page.PERIODS:
+		var r: Dictionary = client.native.get_finance_report(p[0])
+		var income := 0
+		var expense := 0
+		var end := int(r.get("cash_start_minor", 0))
+		for b in r.get("buckets", []):
+			income += int(b["income_minor"])
+			expense += int(b["expense_minor"])
+			end += int(b["cash_in_minor"]) - int(b["cash_out_minor"])
+		var lines := 0
+		for l in r.get("lines", []):
+			lines += int(l["cash_in_minor"]) - int(l["cash_out_minor"])
+		if not bool(r.get("ok", false)) or income != int(r["income_minor"]) or expense != int(r["expense_minor"]) or end != int(r["cash_end_minor"]) or lines != end - int(r["cash_start_minor"]) or (p[0] != "last_year" and end != cash):
+			wrong.append("%s: %d of %d, %d of %d, ends with %d" % [p[0], income, r.get("income_minor", 0), expense, r.get("expense_minor", 0), end])
+	page.period = "all"
+	page.show_section("Overview")
+	await _frames(3)
+	var all: Dictionary = page.report
+	var told: bool = _says(page, page._short(int(all["income_minor"]))) and _says(page, page._short(int(all["expense_minor"]))) and _says(page, page._short(cash))
+	page.show_section("Income")
+	await _frames(2)
+	var parts := {}
+	for kind in ["income", "expense"]:
+		var sum := 0
+		for x in page._sections(kind):
+			sum += int(x["value"])
+		parts[kind] = sum == int(all["%s_minor" % kind])
+	var picked: Array = page.find_children("*", "Button", true, false).filter(func(b: Button) -> bool: return b.tooltip_text == "Show Cinemas in the chart")
+	if not picked.is_empty():
+		picked[0].pressed.emit()
+	await _frames(2)
+	var charts: Array = page.find_children("*", "Control", true, false).filter(func(c: Control) -> bool: return c.has_method("figures_at") and c.is_visible_in_tree())
+	var points: PackedStringArray = charts[0].figures_at(0) if not charts.is_empty() else PackedStringArray()
+	if not charts.is_empty():
+		charts[0].point_at(charts[0]._count() / 2)
+	await _shot("210_income_cinemas_pointed")
+	_check("GD-T7-008", "Finances adds up in every period: income, expenses, profit and the balance; a part of the income is shown in the chart when it is clicked",
+		wrong.is_empty() and told and parts["income"] and parts["expense"] and int(all["income_minor"]) > 0 and points.size() == 2 and points[0].begins_with("Cinemas: "),
+		"%s told=%s parts=%s chart=%s" % [", ".join(wrong), told, str(parts), ", ".join(points)])
+
+	# Movie by movie; what each earned and cost adds up to the reports.
+	page.show_section("Movie Finances")
+	await _frames(3)
+	var films: Array = client.query({"kind": "finance_films", "limit": 500, "sort": "profit"}).get("rows", [])
+	var sums := [0, 0]
+	for f in films:
+		sums[0] += int(f["income_minor"])
+		sums[1] += int(f["cost_minor"])
+	for f in all["films"]:
+		if int(f["id"]) == 0:
+			sums[0] += int(f["income_minor"])
+			sums[1] += int(f["expense_minor"])
+	var shown: Array = films.filter(func(f: Dictionary) -> bool: return f.get("released_at") != null)
+	var star: Dictionary = shown[-1] if not shown.is_empty() else {}
+	var opened := false
+	var own_payments := false
+	if not star.is_empty():
+		var table = page.tables()[0]
+		table.row_selected.emit(star)
+		await _frames(3)
+		opened = page.film == int(star["project_id"]) and _says(page, String(star["title"])) and _says(page, page._short(absi(int(star["profit_minor"])))) and _press(page, "See Every Payment")
+		await _frames(3)
+		var rows: Array = page._entries.rows()
+		own_payments = page.section == "Transactions" and not rows.is_empty() and rows.all(func(x: Dictionary) -> bool: return int(x.get("project_id", 0)) == int(star["project_id"]))
+	_check("GD-T7-009", "every movie has its own finances: income, costs, profit and each of its payments; together they are the studio's",
+		films.size() >= 2 and sums[0] == int(all["income_minor"]) and sums[1] == int(all["expense_minor"]) and opened and own_payments,
+		"films=%d income=%d of %d costs=%d of %d opened=%s payments=%s" % [films.size(), sums[0], all["income_minor"], sums[1], all["expense_minor"], opened, own_payments])
+
+	# The charts say what the reports say.
+	page.period = "all"
+	page.show_section("Income")
+	await _frames(3)
+	var donut = _chart_of(page, "donut_chart")
+	var falls = _chart_of(page, "waterfall_chart")
+	var charted := {"donut": donut != null and donut.total == int(all["income_minor"]) and donut.count() >= 2 and donut.count() <= 6 and donut.mark_at(donut._centre + Vector2(donut._outer * 0.8, -donut._outer * 0.2)) == 0,
+		"tickets": falls != null and falls.count() >= 4 and int(falls.steps[0]["value"]) == int(all["tickets"]["gross_minor"]) and int(falls.steps[-1]["value"]) == int(all["tickets"]["studio_minor"]) and int(all["tickets"]["studio_minor"]) > 0}
+	if donut != null:
+		donut.point_at(1)
+	await _shot("228_income_shares")
+	page.show_section("Overview")
+	await _frames(3)
+	var map = _chart_of(page, "heat_map")
+	var months_sum := 0
+	var pointed := -1
+	if map != null:
+		for i in map.count():
+			if map.value(i) != null:
+				months_sum += int(map.value(i))
+				if pointed < 0 or absi(int(map.value(i))) > absi(int(map.value(pointed))):
+					pointed = i
+		page._scroll.ensure_control_visible(map)
+		map.point_at(pointed)
+	await _shot("229_months")
+	charted["months"] = map != null and map.years.size() <= 12 and months_sum == int(all["income_minor"]) - int(all["expense_minor"]) and pointed >= 0
+	page.show_film(int(star.get("project_id", 0)))
+	await _frames(3)
+	var bars = _chart_of(page, "compare_bars")
+	falls = _chart_of(page, "waterfall_chart")
+	var sum_of := [0, 0]
+	if bars != null:
+		for x in bars.rows.slice(0, -1):
+			sum_of[0] += int(x["planned"])
+			sum_of[1] += int(x["paid"])
+		page._scroll.ensure_control_visible(bars)
+	await _shot("230_planned_and_paid")
+	charted["plan"] = bars != null and bars.rows.size() >= 5 and sum_of == [int(bars.rows[-1]["planned"]), int(bars.rows[-1]["paid"])] and sum_of[1] > 0 and sum_of[1] <= int(star.get("cost_minor", 0))
+	charted["film"] = falls != null and int(falls.steps[0]["value"]) == int(star.get("gross_minor", -1)) and int(falls.steps[-1]["value"]) == int(star.get("cinemas_minor", -1))
+	page.show_section("Movie Finances")
+	await _frames(3)
+	bars = _chart_of(page, "compare_bars")
+	charted["films"] = bars != null and bars.rows.any(func(x: Dictionary) -> bool: return String(x["name"]) == String(star.get("title", "")) and int(x["paid"]) == sum_of[1])
+	page.show_section("Forecast")
+	await _frames(3)
+	var ahead: Array = page.find_children("*", "Control", true, false).filter(func(c: Control) -> bool: return c.has_method("figures_at") and c.is_visible_in_tree())
+	charted["forecast"] = ahead.size() == 2 and ahead[1]._count() == 12 and ahead[1].figures_at(1)[1].begins_with("Upcoming payments: ")
+	await _shot("231_forecast_bars")
+	_check("GD-T7-019", "the charts show the figures of the reports: shares of the income, tickets down to the studio's part, every month's profit, planned and paid, and what comes and goes in the next twelve months",
+		charted.values().all(func(ok: bool) -> bool: return ok), str(charted))
+
+	# Every booking: the newest leaves today's balance; a search finds a movie; the parts can be chosen.
+	page._only_film = 0
+	page.show_section("Transactions")
+	await _frames(3)
+	var newest: Dictionary = page._entries.rows()[0] if not page._entries.rows().is_empty() else {}
+	var number: int = page._entries.total()
+	page._filter("role", "cinemas")
+	var cinemas: int = page._entries.total()
+	page._filter("role", "")
+	page._filter("text", String(star.get("title", "")).left(8))
+	var found: int = page._entries.total()
+	page._filter("text", "")
+	# What is set aside on the Commitments page is what the studio cannot spend.
+	page.show_section("Commitments")
+	await _frames(3)
+	var aside := 0
+	for d in page._dues("out"):
+		aside += int(d["amount_minor"]) if int(d["set_aside"]) == 1 else 0
+	var forecast: Dictionary = client.native.get_finance_forecast()
+	page.show_section("Forecast")
+	await _frames(3)
+	var foretold: bool = (forecast.get("months", []) as Array).size() == 12 and _says(page, page._short(int(forecast["months"][-1]["balance_expected_minor"]))) and _says(page, "What is not counted")
+	page.show_section("Subsidiaries")
+	await _frames(2)
+	var honest := _says(page, "Your studio owns no company")
+	_check("GD-T7-010", "every booking is listed with the balance after it, what is set aside is what the studio cannot spend, and the forecast covers twelve months",
+		int(newest.get("balance_minor", -1)) == cash and cinemas > 0 and cinemas < number and found > 0 and found < number and aside == cash - int(sm.get("available_minor", 0)) and foretold and honest,
+		"balance=%s of %d rows=%d cinemas=%d found=%d aside=%d of %d forecast=%s honest=%s" % [str(newest.get("balance_minor", "none")), cash, number, cinemas, found, aside, cash - int(sm.get("available_minor", 0)), foretold, honest])
+
+	var crowded: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Finances")
+		hq.finances().period = "all"
+		crowded.append_array(await _crowded_finances(hq, scale, "211", int(star.get("project_id", 0))))
+	UiSettings.apply_scale(get_tree(), 1.0)
+	hq.show_page_named("Home")
+	await _frames(2)
+	_check("GD-T7-011", "every section of Finances and a movie's own page fit at 100% and 130% with no figure cut", crowded.is_empty(), ", ".join(crowded))

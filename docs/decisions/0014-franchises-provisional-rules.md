@@ -14,7 +14,7 @@ GDD §15 asks for universes with a title, theme, characters, continuity and phas
 
 ### A franchise and its films
 
-- A franchise belongs to one studio. It can begin empty or with one of the studio's finished films. The star of that film then plays its hero. A remake cannot begin a franchise, because its story belongs to another studio.
+- A franchise belongs to one studio. It can begin empty or with one of the studio's finished films. The star of that film then plays its hero. A remake from before T7.2 cannot begin a franchise, because its story belongs to another studio.
 - It holds up to 8 phases, 40 characters and 12 planned films.
 - **A plan costs nothing.** It reserves no money, books nobody and can be dropped. Starting a planned film creates an ordinary project, which needs a script, a cast, a budget and a greenlight like any other.
 - Films are listed in the order of the story or in the order of release. A prequel comes before the film it leads up to. A reboot starts a new continuity from the first film.

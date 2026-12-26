@@ -25,13 +25,13 @@ namespace greenlight::persistence::career
                    "k.id=e.subject_id AND k.status='open' AND k.producer_id=" + player + " AND e.payload_json='{\"revision\":'||(SELECT max(o.revision) FROM license_offer o "
                    "WHERE o.negotiation_id=k.id)||'}') WHEN e.kind='license.payment' THEN EXISTS(SELECT 1 FROM license_payment lp JOIN rights_grant g ON g.id=lp.grant_id "
                    "WHERE lp.id=e.subject_id AND g.grantor_id=" + player + ") ELSE EXISTS(SELECT 1 FROM rights_grant g WHERE g.id=e.subject_id AND g.grantor_id=" + player + ") END)"
-                   // The same for television, music, remake and merchandise rights, where the player may also be the buyer.
+                   // The same for television, music and merchandise rights.
                    " AND (e.kind NOT LIKE 'ancillary.%' OR CASE WHEN e.kind IN('ancillary.turn','ancillary.lapse') THEN EXISTS(SELECT 1 FROM ancillary_talk k WHERE "
                    "k.id=e.subject_id AND k.status='open' AND " + player + " IN(k.seller_id,k.buyer_id) AND e.payload_json='{\"revision\":'||(SELECT max(o.revision) "
                    "FROM ancillary_offer o WHERE o.talk_id=k.id)||'}') WHEN e.kind='ancillary.payment' THEN EXISTS(SELECT 1 FROM ancillary_payment ap JOIN ancillary_grant g "
                    "ON g.id=ap.grant_id WHERE ap.id=e.subject_id AND " + player + " IN(g.grantor_id,g.grantee_id)) WHEN e.kind='ancillary.monthly' THEN EXISTS(SELECT 1 FROM "
                    "ancillary_grant g WHERE g.grantor_id=" + player + " AND g.kind IN('music','merchandise') AND g.state='active') ELSE EXISTS(SELECT 1 FROM ancillary_grant g "
-                   "WHERE g.id=e.subject_id AND " + player + " IN(g.grantor_id,g.grantee_id) AND (g.state IN('signed','active') OR e.kind='ancillary.remake')) END)"
+                   "WHERE g.id=e.subject_id AND " + player + " IN(g.grantor_id,g.grantee_id) AND g.state IN('signed','active')) END)"
                    // Crossovers: only the player's own talks and permissions.
                    " AND (e.kind NOT LIKE 'franchise.%' OR CASE WHEN e.kind='franchise.permit_end' THEN EXISTS(SELECT 1 FROM crossover_permit k WHERE k.id=e.subject_id AND "
                    "k.state='active' AND k.holder_id=" + player + ") ELSE EXISTS(SELECT 1 FROM crossover_talk k WHERE k.id=e.subject_id AND k.status='open' AND " + player +
@@ -476,7 +476,7 @@ namespace greenlight::persistence::career
                 q.select =
                     "pr.id,pr.working_title AS title,pr.genre_code AS genre,g.name AS genre_name,pr.stage,pl.budget_tier,"
                     "pl.production_budget_minor AS budget_minor,pr.currency_code,pr.created_at,pl.greenlit_at,pl.completed_at,"
-                    "pl.cancelled_at,pl.origin_kind,(SELECT om.title FROM remake_project rr JOIN movie om ON om.id=rr.source_movie_id WHERE rr.project_id=pr.id) AS remake_of,"
+                    "pl.cancelled_at,pl.origin_kind,"
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
                     "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
@@ -578,7 +578,7 @@ namespace greenlight::persistence::career
             {
                 if (r.entity_id <= 0) return fail(error_message, "effects_bids requires entity_id (project).");
                 q.select =
-                    "b.id,x.project_id,x.level,x.asked_at,b.made_at,b.house_id,c.name AS house_name,mk.code AS market_code,mk.name AS market_name,c.reputation,b.price_minor,b.first_price_minor,b.currency_code,"
+                    "b.id,x.project_id,x.level,x.asked_at,b.made_at,b.house_id,c.name AS house_name,EXISTS(SELECT 1 FROM ownership o WHERE o.company_id=b.house_id AND o.ended_at IS NULL AND o.owner_id=" + player + ") AS house_mine,mk.code AS market_code,mk.name AS market_name,c.reputation,b.price_minor,b.first_price_minor,b.currency_code,"
                     "b.work_days,b.valid_until,b.asked_minor,b.reply,b.status,(b.status='open' AND b.valid_until>now.current_minute) AS stands,"
                     "(SELECT count(*) FROM effects_contract k WHERE k.house_id=b.house_id AND k.status='delivered') AS films,"
                     "(SELECT count(*) FROM effects_contract k WHERE k.house_id=b.house_id AND k.status='delivered' AND k.late_days>0) AS late_films";
@@ -589,6 +589,22 @@ namespace greenlight::persistence::career
                 q.sorts = {{"price", "b.price_minor"}, {"reputation", "c.reputation"}, {"days", "b.work_days"}};
                 q.default_sort = "price";
                 q.tiebreak = "b.id";
+                return true;
+            }
+            if (r.kind == "business_months")
+            {
+                // The statements of a company, only for the studio that owns or owned it.
+                if (r.entity_id <= 0) return fail(error_message, "business_months requires entity_id (ownership).");
+                q.select =
+                    "m.until_minute AS until_at,c.operating_currency AS local_currency,o.currency_code,m.size,m.work_minor,m.own_minor,m.extra_minor,m.fixed_minor,m.running_minor,m.work_minor+m.extra_minor-m.fixed_minor-m.running_minor AS profit_minor,"
+                    "m.sent_minor,m.covered_minor,m.profit_home_minor,m.sent_home_minor,m.covered_home_minor";
+                q.from = "business_month m JOIN ownership o ON o.id=m.ownership_id JOIN company c ON c.id=o.company_id";
+                q.where.push_back("o.owner_id=" + player);
+                add_int_filter(q, "m.ownership_id=?", r.entity_id);
+                q.sorts = {{"month", "m.until_minute"}, {"profit", "profit_minor"}};
+                q.default_sort = "month";
+                q.default_ascending = false;
+                q.tiebreak = "m.until_minute";
                 return true;
             }
             if (r.kind == "effects_contracts")
@@ -1696,7 +1712,7 @@ namespace greenlight::persistence::career
                     "(SELECT count(*) FROM platform_market pm WHERE pm.platform_id=f.company_id) AS markets,"
                     "(SELECT count(*) FROM rights_grant g WHERE g.grantee_id=f.company_id AND g.state='streaming') AS titles,"
                     "(SELECT count(*) FROM rights_grant g WHERE g.grantee_id=f.company_id AND g.state IN('signed','streaming') AND g.grantor_id=" + player +
-                    ") AS my_titles";
+                    ") AS my_titles,EXISTS(SELECT 1 FROM ownership o WHERE o.company_id=f.company_id AND o.owner_id=" + player + " AND o.ended_at IS NULL) AS is_mine";
                 q.from = "platform_profile f JOIN company co ON co.id=f.company_id JOIN market mk ON mk.id=co.home_market_id JOIN genre g1 ON g1.code=f.genre1 "
                          "JOIN genre g2 ON g2.code=f.genre2";
                 q.where.push_back("co.status='active'");
@@ -1882,7 +1898,7 @@ namespace greenlight::persistence::career
                 q.tiebreak = "lp.id";
                 return true;
             }
-            // ---------------------------------------------------------------- T6.2 television, music, remake and merchandise rights
+            // ---------------------------------------------------------------- T6.2 television, music and merchandise rights
             // Public: the buyers, who holds which right until when, television audiences. Private to the two parties: fees, royalties,
             // offers and sales. A buyer's mood and limit are never shown.
             const std::string right_order = "CASE k.kind WHEN 'satellite' THEN 1 WHEN 'music' THEN 2 WHEN 'merchandise' THEN 3 ELSE 4 END";
@@ -1891,6 +1907,7 @@ namespace greenlight::persistence::career
                 q.select =
                     "b.company_id AS id,b.kind,co.name,b.executive,b.market_id,CASE WHEN b.kind='satellite' THEN mk.name ELSE 'Worldwide' END AS market_name,"
                     "g1.name AS genre1_name,g2.name AS genre2_name,b.strength_bp,"
+                    "EXISTS(SELECT 1 FROM ownership o WHERE o.company_id=co.id AND o.ended_at IS NULL AND o.owner_id=" + player + ") AS is_mine,"
                     "CASE WHEN b.kind='satellite' THEN (SELECT s.population FROM market_snapshot s WHERE s.market_id=b.market_id ORDER BY s.at_minute DESC LIMIT 1)*b.strength_bp/10000 END AS reach,"
                     "(SELECT count(*) FROM ancillary_grant g WHERE g.grantee_id=b.company_id AND g.state='active') AS titles,"
                     "(SELECT count(*) FROM ancillary_grant g WHERE g.grantee_id=b.company_id AND g.state IN('signed','active') AND g.grantor_id=" + player + ") AS my_titles";
@@ -1921,8 +1938,6 @@ namespace greenlight::persistence::career
                     " ORDER BY x.starts_at LIMIT 1) AS music_holder,"
                     "(SELECT group_concat(co.name, ', ') FROM ancillary_grant x JOIN company co ON co.id=x.grantee_id WHERE x.movie_id=mv.id AND x.kind='merchandise' "
                     " AND x.state IN('signed','active')) AS goods_holders,"
-                    "(SELECT group_concat(nl.name, ', ' ORDER BY nl.name) FROM ancillary_grant x JOIN language nl ON nl.code=x.language_code WHERE x.movie_id=mv.id AND x.kind='remake' "
-                    " AND x.state IN('active','used')) AS remake_languages,"
                     "(SELECT count(*) FROM ancillary_talk t WHERE t.movie_id=mv.id AND t.status='open' AND EXISTS(SELECT 1 FROM ancillary_offer o WHERE o.talk_id=t.id)) AS talks,"
                     "(SELECT count(*) FROM ancillary_talk t WHERE t.movie_id=mv.id AND t.status='open' AND t.awaiting='seller' AND EXISTS(SELECT 1 FROM ancillary_offer o WHERE o.talk_id=t.id)) AS offers,"
                     "(SELECT COALESCE(sum(ap.amount_minor),0) FROM ancillary_payment ap JOIN ancillary_grant x ON x.id=ap.grant_id WHERE x.movie_id=mv.id AND x.grantor_id=" + player +
@@ -1940,26 +1955,6 @@ namespace greenlight::persistence::career
                 q.tiebreak = "mv.id DESC";
                 return true;
             }
-            if (r.kind == "remake_studios")
-            {
-                // Studios that make films in another language than this one, and whether that remake is already spoken for.
-                if (r.entity_id <= 0) return fail(error_message, "remake_studios requires entity_id (film).");
-                const std::string film = std::to_string(r.entity_id);
-                q.select =
-                    "co.id,co.name,mk.name AS market_name,mk.language_code,l.name AS language_name,co.reputation,"
-                    "(SELECT hc.name FROM ancillary_grant x JOIN company hc ON hc.id=x.grantee_id WHERE x.movie_id=" + film + " AND x.kind='remake' AND x.language_code=mk.language_code "
-                    " AND x.state IN('active','used') LIMIT 1) AS holder";
-                q.from = "company co JOIN market mk ON mk.id=co.home_market_id JOIN language l ON l.code=mk.language_code";
-                q.where.push_back("co.status='active' AND co.is_player=0");
-                q.where.push_back("EXISTS(SELECT 1 FROM company_role cr WHERE cr.company_id=co.id AND cr.role='studio')");
-                q.where.push_back("mk.language_code<>(SELECT language_code FROM movie WHERE id=" + film + ")");
-                add_text_filter(q, "co.name", r.text);
-                q.sorts = {{"reputation", "co.reputation"}, {"name", "co.name COLLATE NOCASE"}, {"language", "l.name"}};
-                q.default_sort = "reputation";
-                q.default_ascending = false;
-                q.tiebreak = "co.id";
-                return true;
-            }
             if (r.kind == "rights_talks")
             {
                 q.select =
@@ -1975,7 +1970,7 @@ namespace greenlight::persistence::career
                 q.from = "ancillary_talk k JOIN ancillary_offer o ON o.talk_id=k.id AND o.revision=(SELECT max(x.revision) FROM ancillary_offer x WHERE x.talk_id=k.id) "
                          "JOIN movie mv ON mv.id=k.movie_id JOIN company se ON se.id=k.seller_id JOIN company bu ON bu.id=k.buyer_id LEFT JOIN ancillary_buyer b ON b.company_id=k.buyer_id "
                          "LEFT JOIN language nl ON nl.code=o.language_code";
-                q.where.push_back(player + " IN(k.seller_id,k.buyer_id)");
+                q.where.push_back(player + " IN(k.seller_id,k.buyer_id) AND k.kind<>'remake'");
                 if (r.role == "open") q.where.push_back("k.status='open'");
                 else if (r.role == "waiting") q.where.push_back("k.status='open' AND (k.awaiting='seller')=(k.seller_id=" + player + ")");
                 else if (r.role == "closed") q.where.push_back("k.status<>'open'");
@@ -2018,14 +2013,10 @@ namespace greenlight::persistence::career
                     "CASE WHEN k.kind='satellite' AND k.state='active' THEN (SELECT min(e.due_minute) FROM scheduled_event e WHERE e.kind='ancillary.airing' AND e.subject_id=k.id "
                     " AND e.state='pending') END AS next_airing_at,"
                     "nl.name AS language_name,k.language_code,"
-                    "CASE WHEN k.kind='remake' AND (" + party + " OR k.state='used') THEN (SELECT rp.working_title FROM remake_project rr JOIN project rp ON rp.id=rr.project_id "
-                    " WHERE rr.grant_id=k.id AND rp.stage<>'cancelled' ORDER BY rr.project_id DESC LIMIT 1) END AS remake_title,"
-                    "CASE WHEN k.grantee_id=" + player + " THEN (SELECT rr.project_id FROM remake_project rr JOIN project rp ON rp.id=rr.project_id "
-                    " WHERE rr.grant_id=k.id AND rp.stage<>'cancelled' ORDER BY rr.project_id DESC LIMIT 1) END AS remake_project_id,"
                     "CASE WHEN k.kind='music' THEN 'Worldwide' ELSE " + names_of("ancillary_market", "grant_id", "k.id") + " END AS markets";
                 q.from = "ancillary_grant k JOIN movie mv ON mv.id=k.movie_id JOIN company st ON st.id=k.grantor_id JOIN company co ON co.id=k.grantee_id "
                          "LEFT JOIN ancillary_performance pf ON pf.grant_id=k.id LEFT JOIN language nl ON nl.code=k.language_code";
-                q.where.push_back("k.state<>'draft'");
+                q.where.push_back("k.state<>'draft' AND k.kind<>'remake'"); // remakes: only in careers from before T7.2
                 if (r.kind == "movie_rights")
                 {
                     if (r.entity_id <= 0) return fail(error_message, "movie_rights requires entity_id (film).");
@@ -2034,7 +2025,6 @@ namespace greenlight::persistence::career
                 else if (r.entity_id > 0) add_int_filter(q, "k.id=?", r.entity_id);
                 if (r.role == "mine") q.where.push_back(party);
                 else if (r.role == "live") q.where.push_back("k.state IN('signed','active')");
-                else if (r.role == "remakes") q.where.push_back("k.kind='remake' AND k.grantee_id=" + player);
                 else if (!r.role.empty()) add_text_param_filter(q, "k.kind=?", r.role);
                 if (r.market_id > 0) add_int_filter(q, "EXISTS(SELECT 1 FROM ancillary_market x WHERE x.grant_id=k.id AND x.market_id=?)", r.market_id);
                 add_text_filter(q, "mv.title", r.text);
@@ -2082,31 +2072,6 @@ namespace greenlight::persistence::career
                 q.sorts = {{"due", "ap.due_at"}, {"amount", "ap.amount_minor"}};
                 q.default_sort = "due";
                 q.tiebreak = "ap.id";
-                return true;
-            }
-            if (r.kind == "remake_market")
-            {
-                // Foreign films other studios released in the past five years, which the player could remake in its own language.
-                const std::string own_language = "(SELECT hm.language_code FROM company hc JOIN market hm ON hm.id=hc.home_market_id WHERE hc.id=" + player + ")";
-                q.select =
-                    "mv.id,mv.id AS movie_id,mv.title,mv.genre_code AS genre,g.name AS genre_name,l.name AS language_name,st.id AS studio_id,st.name AS studio_name,"
-                    "pub.released_at,pub.audience_score,pub.admissions,"
-                    "(SELECT co.name FROM ancillary_grant x JOIN company co ON co.id=x.grantee_id WHERE x.movie_id=mv.id AND x.kind='remake' AND x.language_code=" + own_language +
-                    " AND x.state IN('active','used') LIMIT 1) AS holder,"
-                    "(SELECT t.id FROM ancillary_talk t WHERE t.movie_id=mv.id AND t.kind='remake' AND t.buyer_id=" + player + " AND t.status='open') AS talk_id";
-                q.from = "public_release pub JOIN movie mv ON mv.id=pub.movie_id JOIN project p ON p.id=mv.project_id JOIN company st ON st.id=p.lead_company_id "
-                         "JOIN genre g ON g.code=mv.genre_code JOIN language l ON l.code=mv.language_code";
-                q.where.push_back("p.lead_company_id<>" + player);
-                q.where.push_back("st.status='active'");
-                q.where.push_back("mv.language_code<>" + own_language);
-                q.where.push_back("pub.released_at>(SELECT current_minute FROM career WHERE id=1)-2628000");
-                if (r.entity_id > 0) add_int_filter(q, "mv.id=?", r.entity_id);
-                if (!r.role.empty()) add_text_param_filter(q, "mv.genre_code=?", r.role);
-                add_text_filter(q, "mv.title", r.text);
-                q.sorts = {{"admissions", "pub.admissions"}, {"score", "pub.audience_score"}, {"released", "pub.released_at"}, {"title", "mv.title COLLATE NOCASE"}};
-                q.default_sort = "admissions";
-                q.default_ascending = false;
-                q.tiebreak = "mv.id";
                 return true;
             }
             // ---------------------------------------------------------------- T5 career standing
@@ -2251,7 +2216,7 @@ namespace greenlight::persistence::career
                            "WHERE mc.movie_id=mv.id AND mc.role_kind='lead_actor' AND mc.billing_order=1) AS lead_actor";
                 q.from = "movie mv JOIN project pr ON pr.id=mv.project_id JOIN genre g ON g.code=mv.genre_code LEFT JOIN public_release hr ON hr.movie_id=mv.id";
                 q.where.push_back(own_project);
-                q.where.push_back("NOT EXISTS(SELECT 1 FROM franchise_film x WHERE x.project_id=pr.id) AND NOT EXISTS(SELECT 1 FROM remake_project x WHERE x.project_id=pr.id)");
+                q.where.push_back("NOT EXISTS(SELECT 1 FROM franchise_film x WHERE x.project_id=pr.id)");
                 q.sorts = {{"made", "mv.created_at"}, {"score", "hr.audience_score"}};
                 q.default_sort = "made";
                 q.default_ascending = false;
@@ -2317,6 +2282,10 @@ namespace greenlight::persistence::career
                     "(SELECT min(y.place) FROM studio_year y WHERE y.company_id=co.id) AS best_place,"
                     "(SELECT i.person_id FROM industry_change i WHERE i.company_id=co.id AND i.kind='studio_founded') AS founder_id,"
                     "(SELECT p.name FROM industry_change i JOIN person p ON p.id=i.person_id WHERE i.company_id=co.id AND i.kind='studio_founded') AS founder_name,"
+                    "(SELECT o.owner_id FROM ownership o WHERE o.company_id=co.id AND o.ended_at IS NULL) AS owner_id,"
+                    "(SELECT w.name FROM ownership o JOIN company w ON w.id=o.owner_id WHERE o.company_id=co.id AND o.ended_at IS NULL) AS owner_name,"
+                    "(SELECT o.founded_at FROM ownership o WHERE o.company_id=co.id AND o.ended_at IS NULL) AS owned_since,"
+                    "(SELECT group_concat(w.name, ', ' ORDER BY o.id) FROM ownership o JOIN company w ON w.id=o.company_id WHERE o.owner_id=co.id AND o.ended_at IS NULL) AS owns,"
                     "(SELECT h.teams FROM effects_house h WHERE h.company_id=co.id) AS effects_teams,"
                     "(SELECT COALESCE(sum(CASE k.level WHEN 1 THEN 1 WHEN 2 THEN 2 ELSE 4 END),0) FROM effects_contract k WHERE k.house_id=co.id AND k.status IN('signed','working')) AS effects_busy,"
                     "(SELECT count(*) FROM effects_contract k WHERE k.house_id=co.id AND k.status='delivered') AS effects_films,"

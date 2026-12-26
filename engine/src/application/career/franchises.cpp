@@ -768,19 +768,18 @@ namespace greenlight::application::career
         if (movie_id != 0)
         {
             Sql q(conn,
-                "SELECT p.id,p.lead_company_id,mv.title,mv.genre_code,EXISTS(SELECT 1 FROM remake_project x WHERE x.project_id=p.id),"
+                "SELECT p.id,p.lead_company_id,mv.title,mv.genre_code,"
                 "COALESCE((SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=p.id),''),"
                 "COALESCE((SELECT mc.person_id FROM movie_credit mc WHERE mc.movie_id=mv.id AND mc.role_kind='lead_actor' AND mc.billing_order=1),0) "
                 "FROM movie mv JOIN project p ON p.id=mv.project_id WHERE mv.id=?;");
             q.i(movie_id);
             if (!q.next()) return q.ok() ? OpResult::error("not_found", "Film not found.") : from_error(q.error());
             if (q.col_i(1) != actor) return OpResult::error("not_owner", "This film belongs to another studio.");
-            if (q.col_i(4) != 0) return OpResult::error("invalid_command", "\"" + q.col_t(2) + "\" is a remake. The right to remake a film covers no films that continue it.");
-            if (!q.col_t(5).empty()) return OpResult::error("invalid_command", "\"" + q.col_t(2) + "\" already belongs to " + q.col_t(5) + ".");
+            if (!q.col_t(4).empty()) return OpResult::error("invalid_command", "\"" + q.col_t(2) + "\" already belongs to " + q.col_t(4) + ".");
             project = q.col_i(0);
             title = q.col_t(2);
             genre = q.col_t(3);
-            lead = q.col_i(6);
+            lead = q.col_i(5);
         }
         Sql ins(conn, "INSERT INTO franchise(name,theme,owner_id,origin,created_at,standing,rule_version_id) VALUES(?,?,?,'career',?,NULL,?);");
         ins.t(name).t(theme).i(actor).i(ctx.now()).i(kRuleFranchise);
@@ -1767,7 +1766,7 @@ namespace greenlight::application::career
             Sql q(conn,
                 "SELECT mv.id,mv.title FROM project p JOIN movie mv ON mv.project_id=p.id JOIN public_release h ON h.movie_id=mv.id WHERE p.lead_company_id=? AND p.stage='catalogue' "
                 "AND h.audience_score>=? AND h.admissions>=? AND h.released_at BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM franchise_film x WHERE x.project_id=p.id) "
-                "AND NOT EXISTS(SELECT 1 FROM remake_project x WHERE x.project_id=p.id) ORDER BY h.audience_score DESC,h.admissions DESC,mv.id LIMIT 3;");
+                "ORDER BY h.audience_score DESC,h.admissions DESC,mv.id LIMIT 3;");
             q.i(company_id).i(kNpcHitScore).i(kNpcHitAdmissions).i(now - 5 * kYear).i(now - kNpcRestDays * kDay);
             while (q.next()) hits.emplace_back(q.col_i(0), q.col_t(1));
             if (!q.ok()) return q.fail_into(e);

@@ -7,6 +7,7 @@
 #include "../../persistence/career/sql_query.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -146,39 +147,48 @@ namespace greenlight::application::career
 
         // ------------------------------------------------------------ streaming
 
-        bool condense_licence(SqliteConnection& conn, std::int64_t grant, std::int64_t until, std::string* e)
+        /** "[1,2,3]": many rows in one statement. Inside a minute's savepoint every statement keeps its own copy of the pages it changes. */
+        std::string json_list(const std::vector<std::int64_t>& ids)
         {
+            std::string out = "[";
+            for (std::int64_t id : ids) out += (out.size() > 1U ? "," : "") + std::to_string(id);
+            return out + "]";
+        }
+
+        /** The weekly reports of these licences until then become one for each country. */
+        bool condense_licences(SqliteConnection& conn, const std::vector<std::int64_t>& grants, std::int64_t until, std::string* e)
+        {
+            if (grants.empty()) return true;
+            const std::string ids = json_list(grants);
             {
-                Sql ins(conn, "INSERT INTO archived_licence(grant_id,until_minute) VALUES(?,?) ON CONFLICT(grant_id) DO UPDATE SET until_minute=excluded.until_minute;");
-                ins.i(grant).i(until);
+                Sql ins(conn, "INSERT INTO archived_licence(grant_id,until_minute) SELECT value,?2 FROM json_each(?1) WHERE true ON CONFLICT(grant_id) DO UPDATE SET until_minute=excluded.until_minute;");
+                ins.t(ids).i(until);
                 if (!ins.exec(e)) return false;
             }
-            struct Total
-            {
-                std::int64_t v[6];
-            };
+            using Total = std::array<std::int64_t, 7>; // licence, country, from, to, views, minutes, completions
             std::vector<Total> totals;
             {
                 Sql q(conn,
-                    "SELECT market_id,min(period_start),max(period_end),sum(views),sum(viewing_minutes),sum(completions) FROM streaming_report WHERE grant_id=? AND period_end<=? GROUP BY market_id HAVING count(*)>1 "
-                    "ORDER BY market_id;");
-                q.i(grant).i(until);
+                    "SELECT grant_id,market_id,min(period_start),max(period_end),sum(views),sum(viewing_minutes),sum(completions) FROM streaming_report "
+                    "WHERE grant_id IN(SELECT value FROM json_each(?)) AND period_end<=? GROUP BY grant_id,market_id ORDER BY grant_id,market_id;");
+                q.t(ids).i(until);
                 while (q.next())
                 {
                     Total t{};
-                    for (int k = 0; k < 6; ++k) t.v[k] = q.col_i(k);
+                    for (std::size_t k = 0; k < t.size(); ++k) t[k] = q.col_i(static_cast<int>(k));
                     totals.push_back(t);
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
+            {
+                Sql d(conn, "DELETE FROM streaming_report WHERE grant_id IN(SELECT value FROM json_each(?)) AND period_end<=?;");
+                d.t(ids).i(until);
+                if (!d.exec(e)) return false;
+            }
             for (const Total& t : totals)
             {
-                Sql d(conn, "DELETE FROM streaming_report WHERE grant_id=? AND market_id=? AND period_end<=?;");
-                d.i(grant).i(t.v[0]).i(until);
-                if (!d.exec(e)) return false;
                 Sql ins(conn, "INSERT INTO streaming_report(grant_id,market_id,period_start,period_end,views,viewing_minutes,completions) VALUES(?,?,?,?,?,?,?);");
-                ins.i(grant);
-                for (std::int64_t v : t.v) ins.i(v);
+                for (std::int64_t v : t) ins.i(v);
                 if (!ins.exec(e)) return false;
             }
             return true;
@@ -279,10 +289,7 @@ namespace greenlight::application::career
                 if (!q.ok()) return q.fail_into(e);
             }
             if (entries.size() < 2U) return true;
-            // One statement for all of them: inside a minute's savepoint every statement keeps its own copy of the pages it changes.
-            std::string ids = "[";
-            for (std::int64_t id : entries) ids += (ids.size() > 1U ? "," : "") + std::to_string(id);
-            ids += "]";
+            const std::string ids = json_list(entries);
             std::map<std::int64_t, std::int64_t> left, moved; // account, debits minus credits
             std::int64_t result = 0;                          // costs minus income, and what went through the exchange of currencies
             {
@@ -410,10 +417,7 @@ namespace greenlight::application::career
             q.i(cut).i(share).i(kWeek);
             if (!ids_of(q, licences, e)) return false;
         }
-        for (std::int64_t licence : licences)
-        {
-            if (!condense_licence(conn, licence, cut, e)) return false;
-        }
+        if (!condense_licences(conn, licences, cut, e)) return false;
 
         std::vector<std::pair<std::int64_t, std::string>> books;
         {

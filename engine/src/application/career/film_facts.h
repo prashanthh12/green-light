@@ -13,7 +13,7 @@
 /**
  * What everybody may know about a finished film: when and where the public
  * could see it, how many people did, what they thought and how well known it
- * is. Every buyer of rights (streaming in ADR 0012, television, music, remakes
+ * is. Every buyer of rights (streaming in ADR 0012, television, music
  * and merchandise in ADR 0013) values films from these facts alone.
  */
 namespace greenlight::application::career::rights_detail

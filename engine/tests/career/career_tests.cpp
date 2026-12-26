@@ -53,8 +53,8 @@ namespace
 
     // Golden world-state fingerprints for MVP / IND / seed 2026 / start 2026.
     // Android ARM64 must print the same values (T2 exit gate).
-    constexpr std::uint64_t kGoldenMvpCreated = 0xbaaa792fdbb470ebULL; // the archive's rule and calmer inflation (ADR 0026): the text of a rule, and prices from 1 January 2027 on
-    constexpr std::uint64_t kGoldenMvpOneYear = 0x081b2109580f6ae5ULL;
+    constexpr std::uint64_t kGoldenMvpCreated = 0x0761636e4cc870feULL; // companies the player founds (ADR 0029): new tables and their rule
+    constexpr std::uint64_t kGoldenMvpOneYear = 0x35636aa41b6d65a3ULL; // and what companies took in their first year
 
     constexpr std::int64_t kDay = cal::kCalMinutesPerDay;
 
@@ -217,7 +217,7 @@ namespace
     bool cr001_migrations_apply(std::string& why)
     {
         const auto& migrations = pc::career_migrations();
-        CHECK(migrations.size() == 20U, "twenty reviewed migrations embedded");
+        CHECK(migrations.size() == 22U, "twenty-two reviewed migrations embedded");
         for (std::size_t i = 0; i < migrations.size(); ++i)
         {
             CHECK(migrations[i].version == static_cast<int>(i) + 1, "contiguous versions");
@@ -229,11 +229,11 @@ namespace
         pc::MigrationReport report;
         std::string e;
         CHECK(pc::migrate_career_database(c, migrations, std::string(), &report, &e), "migrate: " + e);
-        CHECK(report.from_version == 0 && report.to_version == 20, "report versions");
-        CHECK((report.applied == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}), "all applied");
+        CHECK(report.from_version == 0 && report.to_version == 22, "report versions");
+        CHECK((report.applied == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}), "all applied");
         int v = 0;
         CHECK(pc::read_user_version(c, v, &e) && v == pc::latest_career_schema_version(), "user_version is latest");
-        CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 20, "history rows");
+        CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 22, "history rows");
         for (const auto& m : migrations)
         {
             const std::string got = text_scalar(c, "SELECT checksum FROM migration_history WHERE version=" + std::to_string(m.version) + ";");
@@ -261,7 +261,7 @@ namespace
             pc::MigrationReport report;
             CHECK(pc::migrate_career_database(c, pc::career_migrations(), u8(dir / "b.sqlite3"), &report, &e), "reopen migrate: " + e);
             CHECK(report.applied.empty(), "nothing re-applied");
-            CHECK(report.from_version == 20 && report.to_version == 20, "version stable");
+            CHECK(report.from_version == 22 && report.to_version == 22, "version stable");
             CHECK(!fs::exists(dir / "b.sqlite3"), "no backup when nothing to apply");
             CHECK(c.execute("UPDATE migration_history SET checksum='0000000000000000' WHERE version=2;"), "tamper");
         }
@@ -282,13 +282,13 @@ namespace
         CHECK(c.open(":memory:"), "open");
         std::string e;
         CHECK(pc::migrate_career_database(c, pc::career_migrations(), std::string(), nullptr, &e), "migrate: " + e);
-        CHECK(c.execute("INSERT INTO migration_history(version,name,checksum,applied_at_utc) VALUES(21,'future','ffffffffffffffff','2099-01-01T00:00:00Z');"),
+        CHECK(c.execute("INSERT INTO migration_history(version,name,checksum,applied_at_utc) VALUES(23,'future','ffffffffffffffff','2099-01-01T00:00:00Z');"),
               "insert future history");
-        CHECK(c.execute("PRAGMA user_version=21;"), "bump version");
+        CHECK(c.execute("PRAGMA user_version=23;"), "bump version");
         CHECK(!pc::migrate_career_database(c, pc::career_migrations(), std::string(), nullptr, &e), "newer schema rejected");
         CHECK(e.find("newer") != std::string::npos, "error says newer: " + e);
         int v = 0;
-        CHECK(pc::read_user_version(c, v, &e) && v == 21, "file untouched");
+        CHECK(pc::read_user_version(c, v, &e) && v == 23, "file untouched");
 
         SqliteConnection d;
         CHECK(d.open(":memory:"), "open unversioned");
@@ -311,7 +311,7 @@ namespace
             CHECK(c.execute("INSERT INTO currency(code,name,symbol,minor_scale) VALUES('QZZ','Test Mark','T',2);"), "seed row");
         }
         pc::Migration broken;
-        broken.version = 21;
+        broken.version = 23;
         broken.name = "broken_test";
         broken.sql = "CREATE TABLE half_done(id INTEGER PRIMARY KEY);\nINSERT INTO no_such_table VALUES(1);\n";
         broken.checksum = core::hash::to_hex64(core::hash::fnv1a64(broken.sql));
@@ -323,9 +323,9 @@ namespace
             CHECK(!pc::migrate_career_database(c, migrations, backup, &report, &e), "broken migration fails");
             CHECK(e.find("no_such_table") != std::string::npos, "and the reason is named: " + e);
             int v = 0;
-            CHECK(pc::read_user_version(c, v, &e) && v == 20, "user_version rolled back to 20");
+            CHECK(pc::read_user_version(c, v, &e) && v == 22, "user_version rolled back to 22");
             CHECK(scalar(c, "SELECT count(*) FROM sqlite_master WHERE name='half_done';") == 0, "partial DDL rolled back");
-            CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 20, "history unchanged");
+            CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 22, "history unchanged");
             CHECK(scalar(c, "SELECT count(*) FROM currency WHERE code='QZZ';") == 1, "existing data intact");
             CHECK(text_scalar(c, "PRAGMA integrity_check;") == "ok", "database intact");
         }
@@ -1322,7 +1322,7 @@ namespace
         std::string e;
         CHECK(svc.export_career(u8(out), &e), "export: " + e);
         const pc::CareerFileCheck check = pc::validate_career_file(u8(out));
-        CHECK(check.ok && check.career_uuid == uuid && check.schema_version == 20, "export validates: " + check.error);
+        CHECK(check.ok && check.career_uuid == uuid && check.schema_version == 22, "export validates: " + check.error);
         CHECK(!fs::exists(plat::with_suffix(out, "-wal")), "export is a single self-contained file");
 
         {
@@ -1419,7 +1419,7 @@ namespace
             {"unrelated schema", foreign},
             {"missing file", work / "does_not_exist.sqlite3"},
             {"foreign key violation", variant("fk.sqlite3", "UPDATE person SET home_market_id=999 WHERE id=1;")},
-            {"newer schema version", variant("newer.sqlite3", "PRAGMA user_version=21;")},
+            {"newer schema version", variant("newer.sqlite3", "PRAGMA user_version=23;")},
             {"tampered schema", variant("schema.sqlite3", "CREATE TABLE smuggled(x INTEGER);")},
             {"tampered checksum", variant("checksum.sqlite3", "UPDATE migration_history SET checksum='0' WHERE version=1;")},
             {"unsafe identity", variant("uuid.sqlite3", "UPDATE career SET uuid='../../outside' WHERE id=1;")},

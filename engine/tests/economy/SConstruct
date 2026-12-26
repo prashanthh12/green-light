@@ -1,0 +1,81 @@
+#!/usr/bin/env python
+
+import os
+
+env = Environment(
+    ENV=os.environ.copy(),
+    TARGET_ARCH="amd64"
+)
+
+env.Append(
+    CPPPATH=["../../third_party/sqlite"],
+    CXXFLAGS=[
+        "/std:c++20",
+        "/O2",
+        "/EHsc",
+        "/W3"
+    ],
+    CFLAGS=["/O2"],
+    CPPDEFINES=["NDEBUG"]
+)
+
+sqlite_obj = env.Object(
+    target="../../../builds/tests/obj/economy_sqlite3",
+    source="../../third_party/sqlite/sqlite3.c"
+)
+
+cpp_sources = [
+    "economy_tests.cpp",
+    "../../src/core/random/random_engine.cpp",
+    "../../src/application/career/world_data_pack.cpp",
+    "../../src/application/career/career_world_builder.cpp",
+    "../../src/application/career/career_calendar.cpp",
+    "../../src/application/career/career_service.cpp",
+    "../../src/application/career/studio_operations.cpp",
+    "../../src/application/career/studio_ai.cpp",
+    "../../src/application/career/release_operations.cpp",
+    "../../src/application/career/career_outcomes.cpp",
+    "../../src/application/career/awards.cpp",
+    "../../src/application/career/premium_formats.cpp",
+    "../../src/application/career/film_facts.cpp",
+    "../../src/application/career/exchange_rates.cpp",
+    "../../src/application/career/streaming_rights.cpp",
+    "../../src/application/career/ancillary_rights.cpp",
+    "../../src/application/career/franchises.cpp",
+    "../../src/application/career/rereleases.cpp",
+    "../../src/application/career/media.cpp",
+    "../../src/application/career/long_term.cpp",
+    "../../src/application/career/cinebook.cpp",
+    "../../src/application/career/crew.cpp",
+    "../../src/application/career/publicity.cpp",
+    "../../src/application/career/studio_economy.cpp",
+    "../../src/application/career/businesses.cpp",
+    "../../src/application/career/finance_reports.cpp",
+    "../../src/application/career/archive.cpp",
+    "../../src/application/career/career_runtime.cpp",
+    "../../src/persistence/career/career_schema.cpp",
+    "../../src/persistence/career/career_repository.cpp",
+    "../../src/persistence/career/career_queries.cpp",
+    "../../src/persistence/career/career_ledger.cpp",
+    "../../src/persistence/sqlite/sqlite_connection.cpp",
+    "../../src/persistence/sqlite/sqlite_statement.cpp",
+    "../../src/persistence/sqlite/sqlite_transaction.cpp",
+    "../../src/persistence/sqlite/sqlite_configuration.cpp",
+    "../../src/persistence/sqlite/wal_checkpointer.cpp",
+]
+
+objects = [sqlite_obj] + [
+    env.Object(
+        target="../../../builds/tests/obj/economy_" + os.path.splitext(os.path.basename(src))[0],
+        source=src
+    )
+    for src in cpp_sources
+    if os.path.exists(src)
+]
+
+program = env.Program(
+    target="../../../builds/tests/greenlight_economy_tests",
+    source=objects
+)
+
+Default(program)

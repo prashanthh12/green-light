@@ -11,6 +11,7 @@
 #include "streaming_rights.h"
 #include "release_operations.h"
 #include "rereleases.h"
+#include "studio_economy.h"
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../persistence/career/career_ledger.h"
@@ -585,14 +586,89 @@ namespace greenlight::application::career
             return q.one(signed_effects, e) && (signed_effects != 0 || npc_ask_effects(ctx, c.id, p, e));
         }
 
-        /** Whether a studio with this much to spend makes films of this size. A home audience has to be able to carry them. */
+        /** Whether the audience at home can carry films of this size. */
+        bool carries(const TalentMarket& market, const CompanyInfo& c, BudgetTier tier)
+        {
+            const auto home = market.yearly.find(c.home_market_id);
+            return home_carries(market.scale, home == market.yearly.end() ? kGiantHomeTickets : home->second, tier);
+        }
+
+        /** What a studio pays in all for a film of this size, with the people who make it. */
+        std::int64_t whole_price(const TalentMarket& market, BudgetTier tier, std::int64_t price) { return all_in_estimate(tier_tickets(tier) * market.scale * price); }
+
+        /** Whether a studio with this much to spend makes films of this size. */
         bool fits(const TalentMarket& market, const CompanyInfo& c, BudgetTier tier, std::int64_t price, std::int64_t spendable)
         {
-            const std::int64_t tickets = tier_tickets(tier) * market.scale;
-            if (all_in_estimate(tickets * price) > spendable) return false;
-            if (!realistic(market.scale)) return tier != BudgetTier::Mega;
-            const auto home = market.yearly.find(c.home_market_id);
-            return home == market.yearly.end() || tier == BudgetTier::Micro || home->second >= kGiantHomeTickets || tickets <= home->second / 10'000 * kNpcBudgetMarketBp;
+            return whole_price(market, tier, price) <= spendable && carries(market, c, tier);
+        }
+
+        /** T7.2: how many films of the two largest sizes a studio has in the works. */
+        struct LargeFilms
+        {
+            std::int64_t megas = 0, both = 0;
+            bool full_for(BudgetTier t) const { return (t == BudgetTier::Mega && megas >= kMegasInWorks) || (tier_index(t) >= tier_index(BudgetTier::Tentpole) && both >= kLargeInWorks); }
+        };
+
+        bool load_large_films(SqliteConnection& conn, std::int64_t company_id, LargeFilms& out, std::string* e)
+        {
+            out = {};
+            Sql q(conn,
+                "SELECT COALESCE(sum(l.budget_tier='mega'),0),count(*) FROM project p JOIN project_plan l ON l.project_id=p.id WHERE p.lead_company_id=? AND p.origin='career' "
+                "AND p.stage NOT IN('released','catalogue','cancelled') AND l.budget_tier IN('tentpole','mega');");
+            q.i(company_id);
+            if (q.next())
+            {
+                out.megas = q.col_i(0);
+                out.both = q.col_i(1);
+            }
+            return q.ok() ? true : q.fail_into(e);
+        }
+
+        /** T7.2: not every film of a rich studio is as large as it could be. */
+        BudgetTier size_of_next(StudioContext& ctx, BudgetTier largest)
+        {
+            std::int64_t index = tier_index(largest), roll = uniform_i64(ctx.rng(), 0, 99);
+            for (const std::int64_t pct : kSizeMixPct[static_cast<std::size_t>(index)])
+            {
+                if (roll < pct || index == 0) break;
+                roll -= pct;
+                --index;
+            }
+            return kAllTiers[index];
+        }
+
+        /**
+         * T7.2: the size a studio would borrow for. Nobody borrows only to be larger: it is the size of its last films when there is no longer enough
+         * money for one, and for a bold studio one size more after a success.
+         */
+        bool size_worth_a_loan(StudioContext& ctx, const TalentMarket& market, const CompanyInfo& c, const Profile& prof, const std::optional<BudgetTier>& largest, std::optional<BudgetTier>& out, std::string* e)
+        {
+            out.reset();
+            std::int64_t sum = 0, films = 0;
+            {
+                Sql q(ctx.conn(), "SELECT l.budget_tier FROM project_plan l JOIN project p ON p.id=l.project_id WHERE p.lead_company_id=? AND p.origin='career' AND l.greenlit_at IS NOT NULL ORDER BY l.greenlit_at DESC,p.id DESC LIMIT 3;");
+                q.i(c.id);
+                while (q.next())
+                {
+                    BudgetTier t = BudgetTier::Micro;
+                    parse_budget_tier(q.col_t(0), t);
+                    sum += tier_index(t);
+                    ++films;
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            std::int64_t wanted = films == 0 ? 0 : (sum + films / 2) / films;
+            if (prof.risk >= kAmbitionRisk)
+            {
+                Sql q(ctx.conn(), "SELECT verdict IN('hit','blockbuster') FROM release_run WHERE producer_id=? AND kind='original' AND status='completed' ORDER BY ended_at DESC,id DESC LIMIT 1;");
+                q.i(c.id);
+                if (q.next()) wanted += q.col_i(0);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            wanted = std::min(wanted, tier_index(BudgetTier::Mega));
+            while (wanted > 0 && !carries(market, c, kAllTiers[wanted])) --wanted;
+            if (!largest.has_value() || tier_index(*largest) < wanted) out = kAllTiers[wanted];
+            return true;
         }
 
         bool market_project(StudioContext& ctx, const TalentMarket& market, const CompanyInfo& c, const Profile& prof, const ProjectInfo& p, std::string* e)
@@ -635,32 +711,32 @@ namespace greenlight::application::career
             }
             std::int64_t available = 0;
             if (!pc::available_cash(ctx.conn(), c.id, c.currency, available, e)) return false;
-            const std::int64_t spendable = std::max<std::int64_t>(0, available) / 10000 * prof.risk;
+            const std::int64_t spendable = std::max<std::int64_t>(0, available) / 10000 * std::max(prof.risk, kLeastShareBp);
+            LargeFilms works;
+            if (!load_large_films(ctx.conn(), c.id, works, e)) return false;
             std::optional<BudgetTier> tier;
             for (auto it = std::rbegin(kAllTiers); it != std::rend(kAllTiers); ++it)
             {
-                if (fits(market, c, *it, price, spendable))
+                if (!works.full_for(*it) && fits(market, c, *it, price, spendable))
                 {
                     tier = *it;
                     break;
                 }
             }
-            if (!tier.has_value()) return true;
-            // Remake rights that were paid for come before a new idea.
-            std::int64_t remake = 0;
-            if (!idle_remake_grant(ctx.conn(), c.id, ctx.now(), remake, e)) return false;
-            if (remake > 0)
+            std::optional<BudgetTier> hoped;
+            if (!size_worth_a_loan(ctx, market, c, prof, tier, hoped, e)) return false;
+            bool borrowed = false;
+            if (hoped.has_value() && !works.full_for(*hoped))
             {
-                StudioArgs again;
-                again.grant_id = remake;
-                again.title = make_movie_title(ctx.rng());
-                again.budget_tier = budget_tier_name(*tier);
-                (void)apply_studio_action(ctx, c.id, StudioAction::StartRemake, again);
-                return true;
+                const std::int64_t needed = whole_price(market, *hoped, price) / std::max(prof.risk, kAmbitionRisk) * 10'000;
+                if (!npc_borrow(ctx, c.id, needed - std::max<std::int64_t>(0, available), borrowed, e)) return false;
+                if (borrowed) tier = hoped;
             }
-            // Then the studio's own series, when their audience has rested.
+            if (!tier.has_value()) return true;
+            // The studio's own series first, when their audience has rested; those films are rather large.
+            const BudgetTier size = borrowed ? *tier : size_of_next(ctx, *tier), of_series = borrowed ? *tier : std::max(size, size_of_next(ctx, *tier));
             bool started = false;
-            if (!npc_franchise_film(ctx, c.id, budget_tier_name(*tier), started, e)) return false;
+            if (!npc_franchise_film(ctx, c.id, budget_tier_name(of_series), started, e)) return false;
             if (started) return true;
             const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
             std::string genre = roll < 50 ? prof.genre1 : prof.genre2;
@@ -672,7 +748,7 @@ namespace greenlight::application::career
             StudioArgs args;
             args.title = make_movie_title(ctx.rng());
             args.genre = genre;
-            args.budget_tier = budget_tier_name(*tier);
+            args.budget_tier = budget_tier_name(size);
             (void)apply_studio_action(ctx, c.id, StudioAction::CreateProject, args);
             return true;
         }
@@ -701,6 +777,9 @@ namespace greenlight::application::career
         std::optional<Profile> prof;
         if (!load_profile(conn, company_id, prof, e)) return false;
         if (!prof.has_value()) return true;
+        bool closing = false; // it begins nothing new
+        if (!studio_is_closing(conn, company_id, closing, e)) return false;
+        if (closing) prof->slate = 0;
         std::int64_t price = 0;
         if (!tickets_worth(conn, company_id, 1, price, e)) return false;
 
@@ -721,7 +800,9 @@ namespace greenlight::application::career
             std::int64_t active = 0, available = 0;
             if (!count_active_projects(conn, company_id, active, e)) return false;
             if (!pc::available_cash(conn, company_id, c.currency, available, e)) return false;
-            const bool affordable = fits(market, c, tier, price, std::max<std::int64_t>(0, available) / 10000 * prof->risk);
+            LargeFilms works;
+            if (!load_large_films(conn, company_id, works, e)) return false;
+            const bool affordable = !works.full_for(tier) && fits(market, c, tier, price, std::max<std::int64_t>(0, available) / 10000 * std::max(prof->risk, kLeastShareBp));
             const bool liked = genre == prof->genre1 || genre == prof->genre2;
             const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
             StudioArgs args;
@@ -751,7 +832,11 @@ namespace greenlight::application::career
             if (p.id == 0) continue;
             StudioArgs args;
             args.project_id = id;
-            if (p.stage == "development")
+            if (p.stage == "development" && closing)
+            {
+                (void)apply_studio_action(ctx, company_id, StudioAction::CancelProject, args);
+            }
+            else if (p.stage == "development")
             {
                 if (!develop_project(ctx, market, c, *prof, p, price, e)) return false;
             }
@@ -781,7 +866,7 @@ namespace greenlight::application::career
         // 4. A finished film nobody streams yet is offered to the platform that should value it most.
         if (!npc_license_films(ctx, company_id, e)) return false;
 
-        // 5. Television, music and merchandise rights are offered too, and now and then a studio wants to remake a foreign film.
+        // 5. Television, music and merchandise rights are offered too.
         if (!npc_trade_rights(ctx, company_id, e)) return false;
 
         // 6. Old films come back when there is a reason, and the best prints are looked after.

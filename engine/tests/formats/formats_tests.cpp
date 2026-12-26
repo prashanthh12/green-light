@@ -647,7 +647,8 @@ namespace
                     s->market = home_market(svc);
                     // Fix the running time: these cases are about formats, not script length.
                     return c.execute(("UPDATE movie_version SET runtime_minutes=118 WHERE movie_id IN(SELECT id FROM movie WHERE project_id IN(" + n(s->big) + "," +
-                                      n(s->small) + "));").c_str());
+                                      n(s->small) + "));").c_str()) &&
+                           c.execute(("UPDATE movie SET runtime_minutes=118 WHERE project_id IN(" + n(s->big) + "," + n(s->small) + ");").c_str());
                 }
                 REQUIRE(advance_days(svc, 7, why));
             }
@@ -696,7 +697,7 @@ namespace
 
     bool pf001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 20, "migration 020 is the latest");
+        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
         const fs::path root = fresh_dir("pf001");
         std::string uuid;
         std::string networks;
@@ -891,7 +892,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.4 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 20, "upgraded to schema 20");
+        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
         CHECK(text_scalar(c, digest) == before, "no show day, booking, programme or version is lost: " + before + " vs " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM show_day WHERE format<>'2d')+(SELECT count(*) FROM booking_day WHERE format<>'2d')+"
                         "(SELECT count(*) FROM programme_week WHERE format<>'2d')+(SELECT count(*) FROM movie_version WHERE method<>'original');") == 0,

@@ -81,3 +81,10 @@ Careers of a hundred years were played for T7.1. In a world of nineteen countrie
 - **The page cache is 96 MB** instead of 48 MB. The busiest months read more pages than fitted.
 - **One statement for many rows.** Inside a minute's undo point every statement keeps its own copy of the pages it changes. The archive (ADR 0026) therefore deletes thousands of entries with one statement and not one by one.
 - **Leaving it to one thread** was measured too: a smaller limit of 12,000 or 16,000 pages costs 0.2 to 0.5 s a month, because the game waits more often. 24,000 pages cost 0.1 s.
+
+## Amendment, 2026-12-26 (T7.2): a large world with more films
+
+Rivals make about a quarter more films in a large world since T7.2, and every studio settles its costs and loans on the first of a month. Measured again, one world at a time on a quiet computer: 3.7 s a month after nine years, 4.5 s after twelve, 7.7 s after a hundred years (8.6 s in T7.1).
+
+- **Six questions no longer read the whole history.** They have indexes of their own, or look only at the recent part.
+- **Old streaming figures of rivals are condensed in one step,** not one licence at a time.

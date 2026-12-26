@@ -1390,8 +1390,9 @@ namespace greenlight::application::career
             {
                 const auto months = static_cast<std::int32_t>(-mark * 12);
                 Sql q(conn,
-                    "SELECT x.movie_id,x.opened_at FROM movie_market_run x JOIN public_release h ON h.movie_id=x.movie_id WHERE x.market_id=? AND x.kind='original' AND x.opened_at BETWEEN ? AND ? "
-                    "ORDER BY h.audience_score DESC,x.admissions DESC,x.movie_id LIMIT 4;");
+                    // Not a join: that would first read the scores of all films there are.
+                    "SELECT movie_id,opened_at FROM (SELECT x.movie_id,x.opened_at,x.admissions,(SELECT h.audience_score FROM public_release h WHERE h.movie_id=x.movie_id) AS score "
+                    "FROM movie_market_run x WHERE x.market_id=? AND x.kind='original' AND x.opened_at BETWEEN ? AND ?) WHERE score IS NOT NULL ORDER BY score DESC,admissions DESC,movie_id LIMIT 4;");
                 q.i(market).i(cal::add_months(soon, months)).i(cal::add_months(late, months));
                 if (!collect(q, [&](std::int64_t opened) { return friday_from(cal::add_months(opened, static_cast<std::int32_t>(mark * 12)) - 3 * kDay); })) return false;
             }
@@ -1405,7 +1406,7 @@ namespace greenlight::application::career
             }
             {
                 Sql q(conn,
-                    "SELECT movie_id,at_minute FROM viral_moment WHERE at_minute>? UNION SELECT an.movie_id,max(ar.finalized_at) FROM award_result ar JOIN award_nomination an ON an.id=ar.nomination_id "
+                    "SELECT movie_id,at_minute FROM viral_moment WHERE at_minute>? UNION SELECT an.movie_id,max(ar.finalized_at) FROM award_result ar CROSS JOIN award_nomination an ON an.id=ar.nomination_id "
                     "WHERE ar.finalized_at>? GROUP BY an.movie_id ORDER BY 1 LIMIT 40;");
                 q.i(now - 40 * kDay).i(now - 60 * kDay);
                 if (!collect(q, [&](std::int64_t) { return friday_from(soon); })) return false;

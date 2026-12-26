@@ -33,10 +33,7 @@ namespace greenlight::application::career
         constexpr std::int64_t kCandidates = 20;
         constexpr std::int64_t kRetryDays = 180;       // before the same two companies talk about the same right again
         constexpr std::int64_t kAiringHour = 20;
-        constexpr std::int64_t kNpcRemakePct = 5;      // chance a month that an NPC studio looks for a film to remake
-        constexpr std::int64_t kNpcOfferPct = 45;      // and that it offers one of its own rights
-        constexpr std::int64_t kNpcRemakeCashPct = 12; // of its available cash
-        constexpr std::int64_t kRemakeMinAudience = 6'000;
+        constexpr std::int64_t kNpcOfferPct = 45;      // chance a month that an NPC studio offers one of its rights
 
         std::string kind_code(RightsKind kind) { return rights_kind_code(kind); }
         std::string project_group(std::int64_t project_id) { return "project:" + num(project_id); }
@@ -52,12 +49,6 @@ namespace greenlight::application::career
         std::string pct_text(std::int64_t bp)
         {
             return bp % 100 == 0 ? num(bp / 100) + "%" : num(bp / 100) + "." + num(bp % 100 / 10) + "%";
-        }
-
-        std::string with_article(const std::string& name, bool capital)
-        {
-            const bool vowel = !name.empty() && std::string("AEIOUaeiou").find(name[0]) != std::string::npos;
-            return std::string(capital ? "A" : "a") + (vowel ? "n " : " ") + name;
         }
 
         // ------------------------------------------------------------ buyers
@@ -77,6 +68,7 @@ namespace greenlight::application::career
             std::int64_t market_id = 0; // a network's market; a studio's home market
             std::int64_t strength = 10'000;
             std::string language;       // of that market
+            std::int64_t owner = 0;     // the studio a label belongs to (T7.4)
         };
 
         bool load_buyer(SqliteConnection& conn, std::int64_t id, std::optional<Buyer>& out, std::string* e)
@@ -86,7 +78,7 @@ namespace greenlight::application::career
                 "SELECT c.id,c.name,c.operating_currency,c.status='active',c.is_player,"
                 "EXISTS(SELECT 1 FROM company_role r WHERE r.company_id=c.id AND r.role='studio'),COALESCE(b.kind,''),COALESCE(b.executive,''),"
                 "COALESCE(b.genre1,s.genre_primary,''),COALESCE(b.genre2,s.genre_secondary,''),COALESCE(b.market_id,c.home_market_id),COALESCE(b.strength_bp,10000),"
-                "m.language_code FROM company c LEFT JOIN ancillary_buyer b ON b.company_id=c.id LEFT JOIN studio_profile s ON s.company_id=c.id "
+                "m.language_code,COALESCE((SELECT o.owner_id FROM ownership o WHERE o.company_id=c.id AND o.ended_at IS NULL),0) FROM company c LEFT JOIN ancillary_buyer b ON b.company_id=c.id LEFT JOIN studio_profile s ON s.company_id=c.id "
                 "JOIN market m ON m.id=COALESCE(b.market_id,c.home_market_id) WHERE c.id=?;");
             q.i(id);
             if (q.next())
@@ -105,12 +97,13 @@ namespace greenlight::application::career
                 b.market_id = q.col_i(10);
                 b.strength = q.col_i(11);
                 b.language = q.col_t(12);
+                b.owner = q.col_i(13);
                 out = std::move(b);
             }
             return q.ok() ? true : q.fail_into(e);
         }
 
-        bool deals_in(const Buyer& b, RightsKind kind) { return kind == RightsKind::Remake ? b.studio : b.kind == rights_kind_code(kind); }
+        bool deals_in(const Buyer& b, RightsKind kind) { return b.kind == rights_kind_code(kind); }
 
         std::int64_t taste_bp(const Buyer& b, const std::string& genre)
         {
@@ -251,19 +244,6 @@ namespace greenlight::application::career
                 out.expected_units = scaled(viewers, sum, 10'000);
                 out.value_tickets = scaled(out.expected_units, kTvViewValuePpm * money_scale_of(markets), 1'000'000);
             }
-            else if (kind == RightsKind::Remake)
-            {
-                std::int64_t admissions = 0; // what the film brought in, not how many people it was
-                for (const auto& a : f.admissions) admissions += counted_in(markets, a.second, a.first, b.market_id);
-                std::int64_t v = kRemakeBaseTickets * money_scale_of(markets) + scaled(scaled(admissions, kRemakeAdmissionsBp, 10'000), 4'000 + f.audience * 12 / 10, 10'000);
-                v = scaled(v, taste_bp(b, f.genre), 10'000);
-                v = scaled(v, remake_term_bp(t.months), 10'000);
-                if (f.first_public.has_value() && t.starts_at > *f.first_public)
-                {
-                    v = scaled(v, std::max<std::int64_t>(4'000, 10'000 - (t.starts_at - *f.first_public) / (365 * kDay) * 600), 10'000);
-                }
-                out.value_tickets = std::min(v, kRemakeMaxTickets * money_scale_of(markets));
-            }
             else
             {
                 Sales sales = year_units(kind, f, b, t.markets, markets, sales_appeal(f.audience, 5'000));
@@ -306,9 +286,9 @@ namespace greenlight::application::career
             price = std::max<std::int64_t>(1, price);
             std::int64_t cash = 0;
             if (!pc::available_cash(conn, b.id, b.currency, cash, e)) return false;
-            if (b.kind.empty())
+            if (b.owner != 0)
             {
-                out = std::max<std::int64_t>(0, cash) / price * (b.is_player ? 100 : kNpcRemakeCashPct) / 100;
+                out = std::max<std::int64_t>(0, cash / price / 2); // half of what it has: a studio's label has no other business behind it (T7.4)
                 return true;
             }
             const std::int64_t year = scaled(monthly_income_tickets(b, markets) * 12, kRightsBudgetPct, 100);
@@ -332,13 +312,6 @@ namespace greenlight::application::career
             q.i(movie_id).t(rights_kind_code(kind)).i(ends_of(t)).i(t.starts_at);
             while (q.next())
             {
-                if (kind == RightsKind::Remake)
-                {
-                    if (q.col_t(3) != t.language) continue;
-                    reason = q.col_t(1) + (q.col_t(5) == "used" ? " is already making the " + q.col_t(4) + " remake." :
-                                                                  " holds the " + q.col_t(4) + " remake rights until " + date_text(q.col_i(2)) + ".");
-                    return true;
-                }
                 std::vector<std::string> where;
                 Sql m(conn, "SELECT x.market_id,k.name FROM ancillary_market x JOIN market k ON k.id=x.market_id WHERE x.grant_id=? ORDER BY x.market_id;");
                 m.i(q.col_i(0));
@@ -367,7 +340,6 @@ namespace greenlight::application::career
         std::int64_t earliest_start(RightsKind kind, const Film& f, const Buyer& b, std::int64_t now)
         {
             const std::int64_t today = cal::start_of_day(now);
-            if (kind == RightsKind::Remake) return today;
             const std::int64_t soonest = today + kMinRightsLeadDays * kDay;
             return kind == RightsKind::Satellite ? std::max(soonest, tv_window_ends(f, b)) : soonest;
         }
@@ -379,11 +351,6 @@ namespace greenlight::application::career
             if (kind == RightsKind::Music && t.markets.empty())
             {
                 for (const auto& m : markets) t.markets.push_back(m.first);
-            }
-            if (kind == RightsKind::Remake)
-            {
-                if (t.language.empty()) t.language = b.language;
-                t.starts_at = cal::start_of_day(now);
             }
         }
 
@@ -421,15 +388,6 @@ namespace greenlight::application::career
                 if (markets.count(m) == 0U) return refuse("Unknown market.");
                 if (!seen.insert(m).second) return refuse("Each market can be listed only once.");
             }
-            if (kind == RightsKind::Remake)
-            {
-                if (!t.markets.empty()) return refuse("Remake rights go by language, not by market.");
-                if (t.language != buyer->language) return refuse(buyer->name + " makes films in its own language only.");
-                if (t.language == film->language) return refuse("The film was made in this language already.");
-                if (!film->seen || !film->judged) return refuse("Nobody can buy a remake before audiences have seen the original.");
-                return find_conflict(conn, kind, film->movie_id, t, reason, e);
-            }
-            if (!t.language.empty()) return refuse("Only remake rights go by language.");
             if (t.markets.empty()) return refuse("Choose at least one market.");
             if (kind == RightsKind::Satellite && (t.markets.size() != 1U || t.markets[0] != buyer->market_id))
             {
@@ -453,12 +411,8 @@ namespace greenlight::application::career
         }
 
         /** The deal in words, for mail. */
-        std::string terms_text(RightsKind kind, const std::map<std::int64_t, MarketFacts>& markets, const std::string& language_name, const RightsTerms& t)
+        std::string terms_text(RightsKind kind, const std::map<std::int64_t, MarketFacts>& markets, const RightsTerms& t)
         {
-            if (kind == RightsKind::Remake)
-            {
-                return "The right to make one " + language_name + " remake, to be greenlit within " + num(t.months) + " months of signing. The whole fee is paid on signing.";
-            }
             std::string s = kind == RightsKind::Satellite ? "Television rights" : (kind == RightsKind::Music ? "The soundtrack" : "Merchandise");
             if (kind == RightsKind::Music) s += " worldwide";
             else
@@ -507,7 +461,7 @@ namespace greenlight::application::career
         bool load_talk(SqliteConnection& conn, std::int64_t id, std::optional<Talk>& out, std::string* e)
         {
             out.reset();
-            Sql q(conn, "SELECT id,kind,movie_id,seller_id,buyer_id,mood_bp,status,COALESCE(awaiting,'') FROM ancillary_talk WHERE id=?;");
+            Sql q(conn, "SELECT id,kind,movie_id,seller_id,buyer_id,mood_bp,status,COALESCE(awaiting,'') FROM ancillary_talk WHERE id=? AND kind<>'remake';");
             q.i(id);
             if (q.next())
             {
@@ -546,7 +500,6 @@ namespace greenlight::application::career
                     o.terms.royalty_bp = q.col_i(7);
                     o.terms.starts_at = q.col_i(8);
                     o.terms.months = q.col_i(9);
-                    o.terms.language = q.col_t(10);
                     out = std::move(o);
                 }
                 if (!q.ok()) return q.fail_into(e);
@@ -621,8 +574,7 @@ namespace greenlight::application::career
                 "INSERT INTO ancillary_offer(talk_id,revision,from_side,is_final,fee_minor,currency_code,royalty_bp,starts_at,months,language_code,created_at,expires_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?,?);");
             ins.i(talk.id).i(revision).t(from).i(is_final ? 1 : 0).i(t.fee_minor).t(currency).i(t.royalty_bp).i(t.starts_at).i(t.months);
-            if (t.language.empty()) ins.n();
-            else ins.t(t.language);
+            ins.n(); // language_code: only remakes had one, until T7.2
             ins.i(ctx.now()).i(expires);
             if (!ins.exec(e)) return false;
             const std::int64_t offer_id = pc::last_insert_id(conn);
@@ -647,18 +599,12 @@ namespace greenlight::application::career
             std::optional<Buyer> buyer;
             std::map<std::int64_t, MarketFacts> markets;
             studio_detail::CompanyInfo seller;
-            std::string language_name; // of a remake
         };
 
         bool load_table(SqliteConnection& conn, std::int64_t movie_id, std::int64_t buyer_id, std::int64_t now, Table& out, std::string* e)
         {
             if (!load_film(conn, movie_id, now, out.film, e) || !load_buyer(conn, buyer_id, out.buyer, e) || !load_markets(conn, out.markets, e)) return false;
             if (out.film.has_value() && !studio_detail::load_company(conn, out.film->owner_id, out.seller, e)) return false;
-            if (out.buyer.has_value())
-            {
-                const auto it = out.markets.find(out.buyer->market_id);
-                if (it != out.markets.end()) out.language_name = it->second.language_name;
-            }
             return true;
         }
 
@@ -670,7 +616,6 @@ namespace greenlight::application::career
             {
             case RightsKind::Satellite: return pc::kAccountTelevisionRights;
             case RightsKind::Music: return pc::kAccountMusicRights;
-            case RightsKind::Remake: return pc::kAccountRemakeRights;
             case RightsKind::Merchandise:
             default: return pc::kAccountMerchandiseRights;
             }
@@ -709,7 +654,7 @@ namespace greenlight::application::career
                 Sql q(conn,
                     "SELECT g.id,g.kind,g.movie_id,mv.project_id,mv.title,g.grantor_id,s.name,g.grantee_id,b.name,COALESCE(g.language_code,''),g.starts_at,g.ends_at,"
                     "g.currency_code,g.fee_minor,g.buyer_currency,g.buyer_fee_minor,g.royalty_bp,g.ticket_minor,g.buyer_ticket_minor,g.expected_units,g.state "
-                    "FROM ancillary_grant g JOIN movie mv ON mv.id=g.movie_id JOIN company s ON s.id=g.grantor_id JOIN company b ON b.id=g.grantee_id WHERE g.id=?;");
+                    "FROM ancillary_grant g JOIN movie mv ON mv.id=g.movie_id JOIN company s ON s.id=g.grantor_id JOIN company b ON b.id=g.grantee_id WHERE g.id=? AND g.kind<>'remake';");
                 q.i(id);
                 if (!q.next()) return q.ok() ? true : q.fail_into(e);
                 Grant g;
@@ -775,7 +720,6 @@ namespace greenlight::application::career
         {
             const char* what = g.kind == RightsKind::Satellite ? "TV rights"
                                : g.kind == RightsKind::Music   ? (royalty ? "Music royalty" : "Music advance")
-                               : g.kind == RightsKind::Remake  ? "Remake rights"
                                                                : (royalty ? "Merchandise royalty" : "Merchandise guarantee");
             return std::string(what) + ": " + g.title;
         }
@@ -831,7 +775,6 @@ namespace greenlight::application::career
                 if (!talk.has_value() || !o.has_value()) continue;
                 std::string why;
                 RightsTerms t = o->terms;
-                if (talk->kind == RightsKind::Remake) t.starts_at = cal::start_of_day(ctx.now());
                 if (!find_conflict(conn, talk->kind, talk->movie_id, t, why, e)) return false;
                 if (why.empty()) continue;
                 if (!close_talk(conn, id, "withdrawn", "The rights went elsewhere: " + why, ctx.now(), e)) return false;
@@ -854,7 +797,6 @@ namespace greenlight::application::career
             Table at;
             if (!load_table(conn, talk.movie_id, talk.buyer_id, now, at, e)) return false;
             RightsTerms t = o.terms;
-            if (talk.kind == RightsKind::Remake) t.starts_at = cal::start_of_day(now);
             if (!check_terms(conn, talk.kind, at.film, at.buyer, at.markets, t, now, 1, refused, e)) return false;
             if (!refused.empty()) return true;
             if (at.film->owner_id != talk.seller_id)
@@ -887,8 +829,7 @@ namespace greenlight::application::career
                 "buyer_currency,buyer_fee_minor,royalty_bp,ticket_minor,buyer_ticket_minor,expected_units,state,agreement_version,rule_version_id) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'draft',?,?);");
             g.i(talk.id).i(o.id).i(talk.movie_id).t(rights_kind_code(talk.kind)).i(talk.seller_id).i(talk.buyer_id);
-            if (t.language.empty()) g.n();
-            else g.t(t.language);
+            g.n(); // language_code: only remakes had one, until T7.2
             g.i(t.starts_at).i(ends_of(t)).i(now).t(o.currency).i(t.fee_minor).t(at.buyer->currency).i(buyer_fee).i(t.royalty_bp).i(ticket).i(buyer_ticket)
                 .i(a.expected_units).t(kAncillaryVersion).i(kRuleAncillary);
             if (!g.exec(e)) return false;
@@ -903,8 +844,7 @@ namespace greenlight::application::career
 
             std::int64_t reserve = 0;
             if (!pc::create_commitment(conn, talk.buyer_id, std::nullopt, fee_commitment(grant_id), at.buyer->currency, buyer_fee, now, reserve, e)) return false;
-            std::vector<std::int64_t> due{now};
-            if (talk.kind != RightsKind::Remake) due.push_back(t.starts_at);
+            const std::vector<std::int64_t> due{now, t.starts_at};
             const std::int64_t parts = static_cast<std::int64_t>(due.size());
             if (t.fee_minor < parts || buyer_fee < parts) return fail(e, "The fee is too small to pay in parts.");
             std::vector<Payment> schedule; // written in full first: the reserve closes with the last open payment
@@ -922,11 +862,7 @@ namespace greenlight::application::career
             }
             if (!settle_fee(conn, schedule[0], now, e)) return false;
             if (parts > 1 && !ctx.schedule(t.starts_at, kPriorityRightsPayment, kEventRightsPayment, schedule[1].id, "{}", e)) return false;
-            if (talk.kind == RightsKind::Remake)
-            {
-                if (!set_state(conn, grant_id, "active", e)) return false;
-            }
-            else if (!ctx.schedule(t.starts_at, kPriorityRightsStart, kEventRightsStart, grant_id, "{}", e)) return false;
+            if (!ctx.schedule(t.starts_at, kPriorityRightsStart, kEventRightsStart, grant_id, "{}", e)) return false;
             return ctx.schedule(ends_of(t), kPriorityRightsEnd, kEventRightsEnd, grant_id, "{}", e);
         }
 
@@ -941,16 +877,6 @@ namespace greenlight::application::career
             RightsAppraisal a;
             std::int64_t left = 0;
             if (!appraise(conn, talk.kind, *at.film, *at.buyer, at.markets, t, a, e) || !budget_left(conn, *at.buyer, at.markets, ctx.now(), left, e)) return false;
-            if (talk.kind == RightsKind::Remake)
-            {
-                std::int64_t idle = 0;
-                if (!idle_remake_grant(conn, talk.buyer_id, ctx.now(), idle, e)) return false;
-                if (idle > 0) // one remake at a time
-                {
-                    why = "We still have to make the remake we bought last.";
-                    return true;
-                }
-            }
             const std::int64_t worth = limit_tickets(talk.kind, a, t.royalty_bp, talk.mood);
             if (worth >= least(at.markets) && left < least(at.markets)) why = at.buyer->kind.empty() ? "We cannot spend money on rights at the moment." : "We have spent this year's budget for film rights.";
             if (std::min(worth, left) < least(at.markets)) return true;
@@ -973,7 +899,6 @@ namespace greenlight::application::career
             args.starts_at = t.starts_at;
             args.months = t.months;
             args.markets = t.markets;
-            if (!t.language.empty()) args.languages = {t.language};
             return args;
         }
 
@@ -1105,7 +1030,7 @@ namespace greenlight::application::career
                                                           : from + " names its price for " + what;
             std::string who = to_seller && !at.buyer->executive.empty() ? at.buyer->executive + " of " + from : from;
             std::string body = who + (to_seller ? " makes an offer. " : " answers your bid. ") + fee_word(talk.kind) + money(conn, o.terms.fee_minor, o.currency) + ". " +
-                               terms_text(talk.kind, at.markets, at.language_name, o.terms) + " The offer stands until " + date_text(o.expires_at) + ".";
+                               terms_text(talk.kind, at.markets, o.terms) + " The offer stands until " + date_text(o.expires_at) + ".";
             return ctx.notify_player(player, "rights.offer", title, body, payload(talk.kind, talk.movie_id, talk.id, 0), e);
         }
 
@@ -1118,8 +1043,7 @@ namespace greenlight::application::career
             const bool selling = talk.seller_id == player;
             const std::string other = selling ? at.buyer->name : at.seller.name;
             std::string body = (player_signed ? "You signed the deal with " + other + ". " : other + " accepts your offer. ") + fee_word(talk.kind) +
-                               money(ctx.conn(), o.terms.fee_minor, o.currency) + ". " + terms_text(talk.kind, at.markets, at.language_name, o.terms);
-            if (!selling) body += " You can start the remake from the Other Rights page.";
+                               money(ctx.conn(), o.terms.fee_minor, o.currency) + ". " + terms_text(talk.kind, at.markets, o.terms);
             return ctx.notify_player(player, "rights.signed", std::string("Signed: the ") + rights_kind_name(talk.kind) + " of " + at.film->title, body,
                                      payload(talk.kind, talk.movie_id, talk.id, grant_id), e);
         }
@@ -1191,7 +1115,7 @@ namespace greenlight::application::career
          * advance to `due`, so the caller can book the sales before paying it.
          */
         bool write_statement(StudioContext& ctx, const Grant& g, const std::map<std::int64_t, MarketFacts>& markets, std::int64_t until,
-                             std::map<std::int64_t, std::int64_t>& receipts, std::vector<RoyaltyDue>& due, std::string* e)
+                             std::map<std::int64_t, std::int64_t>& receipts, std::map<std::int64_t, std::int64_t>& own_receipts, std::vector<RoyaltyDue>& due, std::string* e)
         {
             SqliteConnection& conn = ctx.conn();
             std::optional<Performance> p;
@@ -1229,13 +1153,14 @@ namespace greenlight::application::career
             if (!u.exec(e)) return false;
             const std::int64_t converted = scaled(sales, g.buyer_ticket, g.ticket);
             if (converted > 0) receipts[g.buyer_id] += converted;
+            if (converted > 0 && buyer->owner == g.seller_id) own_receipts[g.buyer_id] += converted;
             if (above > 0) due.push_back(RoyaltyDue{g, until, above, std::max<std::int64_t>(1, scaled(above, g.buyer_ticket, g.ticket)), p->paid == 0});
             return true;
         }
 
         /** A buyer's own income: part stays as cash, the rest runs the company. */
         bool book_income(StudioContext& ctx, std::int64_t buyer_id, const std::string& currency, std::int64_t income, std::int64_t kept, const std::string& key,
-                         const std::string& memo, std::string* e)
+                         const std::string& group, const std::string& memo, std::string* e)
         {
             if (income <= 0) return true;
             kept = clampv(kept, 0, income);
@@ -1243,7 +1168,7 @@ namespace greenlight::application::career
             post.company_id = buyer_id;
             post.currency_code = currency;
             post.source_key = key + ":" + num(buyer_id) + ":" + num(ctx.now());
-            post.business_group = "rights";
+            post.business_group = group;
             post.memo = memo;
             post.at_minute = ctx.now();
             if (kept > 0) post.lines.push_back({pc::kAccountCash, kept, 0});
@@ -1278,11 +1203,8 @@ namespace greenlight::application::career
         {
             out = false;
             const std::string scope = kind == RightsKind::Satellite ? " AND EXISTS(SELECT 1 FROM ancillary_market m WHERE m.grant_id=g.id AND m.market_id=" + num(b.market_id) + ")"
-                                      : kind == RightsKind::Remake  ? " AND g.language_code='" + b.language + "'"
                                                                     : std::string();
             const std::string rivals = kind == RightsKind::Satellite ? " AND EXISTS(SELECT 1 FROM ancillary_buyer x WHERE x.company_id=t.buyer_id AND x.market_id=" + num(b.market_id) + ")"
-                                       : kind == RightsKind::Remake  ? " AND EXISTS(SELECT 1 FROM company c JOIN market x ON x.id=c.home_market_id WHERE c.id=t.buyer_id AND x.language_code='" +
-                                                                          b.language + "')"
                                                                     : std::string();
             Sql q(conn, ("SELECT NOT EXISTS(SELECT 1 FROM ancillary_grant g WHERE g.movie_id=?1 AND g.kind=?2 AND g.state<>'draft' AND g.ends_at>?3" + scope +
                          ") AND NOT EXISTS(SELECT 1 FROM ancillary_talk t WHERE t.movie_id=?1 AND t.kind=?2 AND ((t.status='open'" + rivals +
@@ -1364,7 +1286,7 @@ namespace greenlight::application::career
             {
                 const std::optional<Film>* f = nullptr;
                 if (!cached_film(conn, cache, movie, now, f, e)) return false;
-                if (!f->has_value()) continue;
+                if (!f->has_value() || (b.owner != 0 && (*f)->owner_id == b.owner)) continue; // its owner comes to it
                 if (kind == RightsKind::Satellite && !(*f)->first_public.has_value()) continue;
                 if (kind == RightsKind::Merchandise && goods_genre_bp((*f)->genre) < 4'000) continue;
                 bool free = false;
@@ -1402,19 +1324,6 @@ namespace greenlight::application::career
             while (q.next()) out.push_back(q.col_i(0));
             return q.ok() ? true : q.fail_into(e);
         }
-
-        bool load_remake(SqliteConnection& conn, std::int64_t project_id, std::int64_t& grant_id, std::int64_t& source_movie, std::string* e)
-        {
-            grant_id = source_movie = 0;
-            Sql q(conn, "SELECT grant_id,source_movie_id FROM remake_project WHERE project_id=?;");
-            q.i(project_id);
-            if (q.next())
-            {
-                grant_id = q.col_i(0);
-                source_movie = q.col_i(1);
-            }
-            return q.ok() ? true : q.fail_into(e);
-        }
     }
 
     // =====================================================================
@@ -1427,7 +1336,6 @@ namespace greenlight::application::career
         {
         case RightsKind::Satellite: return "satellite";
         case RightsKind::Music: return "music";
-        case RightsKind::Remake: return "remake";
         case RightsKind::Merchandise:
         default: return "merchandise";
         }
@@ -1439,7 +1347,6 @@ namespace greenlight::application::career
         {
         case RightsKind::Satellite: return "TV rights";
         case RightsKind::Music: return "music rights";
-        case RightsKind::Remake: return "remake rights";
         case RightsKind::Merchandise:
         default: return "merchandise rights";
         }
@@ -1510,8 +1417,6 @@ namespace greenlight::application::career
         return above > royalty ? above : std::min(royalty, (value - royalty) * 4);
     }
 
-    std::int64_t remake_term_bp(std::int64_t months) noexcept { return months <= 24 ? 9'000 : (months <= 36 ? 9'000 + (months - 24) * 1'000 / 12 : 10'000 + (months - 36) * 800 / 12); }
-
     RightsTerms rights_terms_from(const StudioArgs& a)
     {
         RightsTerms t;
@@ -1520,7 +1425,6 @@ namespace greenlight::application::career
         t.starts_at = a.starts_at;
         t.months = a.months;
         t.markets = a.markets;
-        if (!a.languages.empty()) t.language = a.languages[0];
         return t;
     }
 
@@ -1571,7 +1475,7 @@ namespace greenlight::application::career
         if (!load_film(conn, movie_id, now, film, e)) return false;
         if (!film.has_value()) return fail(e, "Film not found.");
         out.selling = film->owner_id == company_id;
-        if (!out.selling && kind != RightsKind::Remake) return fail(e, "This film belongs to another studio.");
+        if (!out.selling) return fail(e, "This film belongs to another studio.");
         const std::int64_t buyer = out.selling ? buyer_id : company_id;
         Table at;
         if (!load_table(conn, movie_id, buyer, now, at, e)) return false;
@@ -1580,8 +1484,8 @@ namespace greenlight::application::career
         complete_terms(kind, *at.buyer, at.markets, now, t);
         out.movie_id = movie_id;
         out.title = film->title;
-        out.language_code = kind == RightsKind::Remake ? t.language : film->language;
-        out.language_name = kind == RightsKind::Remake ? at.language_name : film->language_name;
+        out.language_code = film->language;
+        out.language_name = film->language_name;
         out.other_id = out.selling ? at.buyer->id : at.seller.id;
         out.other_name = out.selling ? at.buyer->name : at.seller.name;
         out.executive = out.selling ? at.buyer->executive : std::string();
@@ -1599,7 +1503,7 @@ namespace greenlight::application::career
         high = paid_in(at.markets, high_tickets, at.buyer->market_id, at.seller.home_market_id);
         out.low_minor = low_tickets < least(at.markets) && out.selling ? 0 : round_price(low, unit);
         out.high_minor = high_tickets < least(at.markets) && out.selling ? 0 : round_price(high, unit);
-        if (out.problem.empty() && out.selling && out.high_minor == 0)
+        if (out.problem.empty() && out.selling && out.high_minor == 0 && at.buyer->owner != company_id)
         {
             out.problem = pays_royalty(kind) && t.royalty_bp > term_limits(kind).royalty_default ? out.other_name + " could not pay this royalty and an advance as well. Ask for less."
                                                                                                 : out.other_name + " sees too little in these rights to make a deal.";
@@ -1608,13 +1512,14 @@ namespace greenlight::application::career
         out.expected_receipts_minor = a.expected_receipts_minor;
         out.expected_royalty_minor = a.expected_royalty_minor;
         out.unseen = a.unseen;
-        if (kind == RightsKind::Remake)
+        if (at.buyer->owner == company_id)
         {
-            out.known_bp = known_in(*film, at.markets, at.buyer->market_id);
-            out.own_currency = at.buyer->currency;
+            out.own = true;
+            std::int64_t cash = 0;
             ExchangeQuote rate;
-            if (!exchange_quote(conn, out.currency, out.own_currency, rate, e)) return false;
-            out.own_cost_minor = rate(out.high_minor);
+            if (!pc::available_cash(conn, at.buyer->id, at.buyer->currency, cash, e) || !exchange_quote(conn, at.buyer->currency, out.currency, rate, e)) return false;
+            if (!rate.convert(std::max<std::int64_t>(0, cash), out.can_pay_minor)) out.can_pay_minor = 0;
+            if (t.fee_minor > out.can_pay_minor && out.problem.empty()) out.problem = out.other_name + " has only " + money(conn, out.can_pay_minor, out.currency) + ". Ask for a smaller advance; it pays you the royalty in any case.";
         }
         Sql q(conn, "SELECT id FROM ancillary_talk WHERE movie_id=? AND kind=? AND buyer_id=? AND status='open';");
         q.i(movie_id).t(out.kind).i(buyer);
@@ -1703,7 +1608,18 @@ namespace greenlight::application::career
         }
         if (!put_offer(ctx, *talk, side, is_final, t, at.seller.currency, &e)) return from_error(e);
         std::optional<Offer> o;
-        if (!latest_offer(conn, talk->id, o, &e) || !notify_offer(ctx, *talk, *o, at, &e)) return from_error(e);
+        if (!latest_offer(conn, talk->id, o, &e)) return from_error(e);
+        if (selling && at.buyer->owner == actor)
+        {
+            // There is no bargaining with oneself: its own label signs at once whatever it can pay for (ADR 0029).
+            std::string refused;
+            std::int64_t grant_id = 0;
+            if (!sign_rights(ctx, *talk, *o, refused, grant_id, &e)) return from_error(e);
+            if (!refused.empty()) return OpResult::error("insufficient_funds", refused);
+            if (!notify_signed(ctx, *talk, *o, grant_id, true, &e)) return from_error(e);
+            return OpResult::success(grant_id, "{\"talk_id\":" + num(talk->id) + ",\"grant_id\":" + num(grant_id) + ",\"fee_minor\":" + num(t.fee_minor) + "}");
+        }
+        if (!notify_offer(ctx, *talk, *o, at, &e)) return from_error(e);
         return OpResult::success(talk->id, "{\"talk_id\":" + num(talk->id) + ",\"fee_minor\":" + num(t.fee_minor) + "}");
     }
 
@@ -1752,54 +1668,6 @@ namespace greenlight::application::career
         return OpResult::success(talk->id);
     }
 
-    OpResult op_start_remake(StudioContext& ctx, std::int64_t actor, std::int64_t grant_id, const std::string& title, const std::string& budget_tier,
-                             const std::string& logline)
-    {
-        SqliteConnection& conn = ctx.conn();
-        std::string e;
-        std::optional<Grant> g;
-        if (!load_grant(conn, grant_id, g, &e)) return from_error(e);
-        if (!g.has_value() || g->kind != RightsKind::Remake) return OpResult::error("not_found", "Remake rights not found.");
-        if (g->buyer_id != actor) return OpResult::error("not_owner", "Another studio holds these remake rights.");
-        if (g->state == "used") return OpResult::error("invalid_stage", "The remake was already greenlit under these rights.");
-        if (g->state != "active" || ctx.now() >= g->ends_at) return OpResult::error("invalid_stage", "These remake rights have ended.");
-        {
-            Sql q(conn, "SELECT p.working_title FROM remake_project r JOIN project p ON p.id=r.project_id WHERE r.grant_id=? AND p.stage<>'cancelled' LIMIT 1;");
-            q.i(grant_id);
-            if (q.next()) return OpResult::error("invalid_stage", "\"" + q.col_t(0) + "\" is already being developed under these rights.");
-            if (!q.ok()) return from_error(q.error());
-        }
-        std::string genre, language;
-        {
-            Sql q(conn, "SELECT mv.genre_code,l.name FROM movie mv JOIN language l ON l.code=? WHERE mv.id=?;");
-            q.t(g->language).i(g->movie_id);
-            if (q.next())
-            {
-                genre = q.col_t(0);
-                language = q.col_t(1);
-            }
-            if (!q.ok()) return from_error(q.error());
-        }
-        OpResult r = studio_detail::create_project(ctx, actor, title, genre, budget_tier,
-                                                   logline.empty() ? with_article(language, true) + " retelling of \"" + g->title + "\"." : logline, "remake");
-        if (!r.ok) return r;
-        Sql ins(conn, "INSERT INTO remake_project(project_id,grant_id,source_movie_id,created_at) VALUES(?,?,?,?);");
-        ins.i(r.entity_id).i(grant_id).i(g->movie_id).i(ctx.now());
-        if (!ins.exec(&e)) return from_error(e);
-        return r;
-    }
-
-    bool idle_remake_grant(SqliteConnection& conn, std::int64_t company_id, std::int64_t now, std::int64_t& out, std::string* e)
-    {
-        out = 0;
-        Sql q(conn,
-            "SELECT g.id FROM ancillary_grant g WHERE g.kind='remake' AND g.grantee_id=? AND g.state='active' AND g.ends_at>? "
-            "AND NOT EXISTS(SELECT 1 FROM remake_project r JOIN project p ON p.id=r.project_id WHERE r.grant_id=g.id AND p.stage<>'cancelled') ORDER BY g.ends_at,g.id LIMIT 1;");
-        q.i(company_id).i(now + 60 * kDay);
-        if (q.next()) out = q.col_i(0);
-        return q.ok() ? true : q.fail_into(e);
-    }
-
     bool npc_trade_rights(StudioContext& ctx, std::int64_t company_id, std::string* e)
     {
         SqliteConnection& conn = ctx.conn();
@@ -1811,46 +1679,11 @@ namespace greenlight::application::career
         }
         if (open == 0) return true; // a world without rights buyers has no such trade at all
         const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
-        if (roll >= kNpcRemakePct + kNpcOfferPct) return true;
+        if (roll >= kNpcOfferPct) return true;
         std::map<std::int64_t, MarketFacts> markets;
         std::optional<Buyer> self;
         if (!load_markets(conn, markets, e) || !load_buyer(conn, company_id, self, e)) return false;
         if (!self.has_value()) return true;
-
-        if (roll < kNpcRemakePct)
-        {
-            // A foreign film that audiences loved, in a genre the studio likes, that nobody is remaking in its language.
-            std::int64_t idle = 0, left = 0;
-            if (!idle_remake_grant(conn, company_id, now, idle, e) || !budget_left(conn, *self, markets, now, left, e)) return false;
-            if (idle > 0 || left < 2 * least(markets)) return true;
-            std::vector<std::int64_t> films;
-            {
-                Sql q(conn,
-                    "SELECT pub.movie_id FROM public_release pub JOIN movie mv ON mv.id=pub.movie_id JOIN project p ON p.id=mv.project_id JOIN company co ON co.id=p.lead_company_id "
-                    "WHERE mv.language_code<>? AND mv.genre_code IN(?,?) AND co.status='active' AND p.lead_company_id<>? AND pub.audience_score>=? "
-                    "AND pub.released_at BETWEEN ? AND ? ORDER BY pub.admissions DESC,pub.movie_id LIMIT 8;");
-                q.t(self->language).t(self->genre1).t(self->genre2).i(company_id).i(kRemakeMinAudience / 100).i(now - kHistoryYears * 365 * kDay).i(now - 90 * kDay);
-                while (q.next()) films.push_back(q.col_i(0));
-                if (!q.ok()) return q.fail_into(e);
-            }
-            for (std::int64_t movie : films)
-            {
-                bool free = false;
-                if (!may_ask(conn, RightsKind::Remake, movie, *self, now, free, e)) return false;
-                if (!free) continue;
-                std::optional<Film> f;
-                if (!load_film(conn, movie, now, f, e)) return false;
-                RightsTerms t;
-                t.months = term_limits(RightsKind::Remake).months_default;
-                complete_terms(RightsKind::Remake, *self, markets, now, t);
-                RightsAppraisal a;
-                if (!appraise(conn, RightsKind::Remake, *f, *self, markets, t, a, e)) return false;
-                if (a.fair_tickets > left) continue;
-                Talk talk;
-                return open_talk(ctx, RightsKind::Remake, movie, f->owner_id, company_id, "buyer", talk, e) && schedule_turn(ctx, talk.id, 0, 1, 12, e);
-            }
-            return true;
-        }
 
         // One of the studio's newest films, one right, the buyer that should value it most.
         std::vector<std::int64_t> films;
@@ -1896,6 +1729,19 @@ namespace greenlight::application::career
             }
             RightsAppraisal a;
             if (!appraise(conn, kind, *f, *b, markets, t, a, e)) return false;
+            if (b->owner == company_id)
+            {
+                // Its own label: what it can pay for, and never more than the music is worth (T7.4).
+                std::int64_t left = 0;
+                if (!budget_left(conn, *b, markets, now, left, e)) return false;
+                const std::int64_t advance = std::min(a.fair_minor, paid_in(markets, left, b->market_id, f->owner_market));
+                if (advance < 2) continue;
+                t.fee_minor = std::max<std::int64_t>(2, round_price(advance * 9 / 10, 1));
+                best = 0;
+                best_buyer = id;
+                best_terms = t;
+                break;
+            }
             if (a.fair_tickets >= 2 * least(markets) && a.fair_minor > best)
             {
                 best = a.fair_minor;
@@ -1906,79 +1752,13 @@ namespace greenlight::application::career
         if (best_buyer == 0) return true;
         studio_detail::CompanyInfo owner;
         if (!studio_detail::load_company(conn, company_id, owner, e)) return false;
-        best_terms.fee_minor = std::max<std::int64_t>(2, round_price(best * uniform_i64(ctx.rng(), 105, 130) / 100, unit_of(conn, owner.currency)));
+        if (best > 0) best_terms.fee_minor = std::max<std::int64_t>(2, round_price(best * uniform_i64(ctx.rng(), 105, 130) / 100, unit_of(conn, owner.currency)));
         Talk plan;
         plan.kind = kind;
         plan.movie_id = movie;
         plan.buyer_id = best_buyer;
         const OpResult r = apply_studio_action(ctx, company_id, StudioAction::OfferRights, offer_args(plan, best_terms));
         return r.ok || r.code != "failed" ? true : fail(e, r.message);
-    }
-
-    // =====================================================================
-    // Remakes inside the studio's own rules
-    // =====================================================================
-
-    bool remake_blocks_greenlight(SqliteConnection& conn, std::int64_t project_id, std::int64_t now, std::string& reason, std::string* e)
-    {
-        reason.clear();
-        std::int64_t grant_id = 0, source = 0;
-        if (!load_remake(conn, project_id, grant_id, source, e)) return false;
-        if (grant_id == 0) return true;
-        std::optional<Grant> g;
-        if (!load_grant(conn, grant_id, g, e)) return false;
-        if (!g.has_value() || g->state != "active" || now >= g->ends_at)
-        {
-            reason = "The remake rights to \"" + (g.has_value() ? g->title : std::string("the original")) + "\" ended" + (g.has_value() ? " on " + date_text(g->ends_at) : std::string()) +
-                     ". Buy them again before making this film.";
-        }
-        return true;
-    }
-
-    bool remake_greenlit(StudioContext& ctx, std::int64_t project_id, std::string* e)
-    {
-        std::int64_t grant_id = 0, source = 0;
-        if (!load_remake(ctx.conn(), project_id, grant_id, source, e)) return false;
-        if (grant_id == 0) return true;
-        std::optional<Grant> g;
-        if (!set_state(ctx.conn(), grant_id, "used", e) || !load_grant(ctx.conn(), grant_id, g, e)) return false;
-        if (!g.has_value() || g->seller_id != ctx.state().player_company_id) return true;
-        // A mail of its own event: several studios may greenlight remakes in the same monthly review.
-        return ctx.schedule(cal::start_of_day(ctx.now()) + kDay + 10 * 60, kPriorityRightsEnd, kEventRemakeNews, grant_id, "{}", e);
-    }
-
-    bool remake_first_draft(SqliteConnection& conn, std::int64_t project_id, std::int64_t& quality, std::string* e)
-    {
-        std::int64_t grant_id = 0, source = 0;
-        if (!load_remake(conn, project_id, grant_id, source, e)) return false;
-        if (grant_id == 0) return true;
-        std::int64_t story = 0;
-        {
-            Sql q(conn,
-                "SELECT COALESCE((SELECT c.score FROM quality_component c WHERE c.assessment_id=a.id AND c.component='screenplay'),a.overall_score) FROM quality_assessment a "
-                "WHERE a.movie_id=? ORDER BY a.assessed_at DESC,a.id DESC LIMIT 1;");
-            q.i(source);
-            if (q.next()) story = q.col_i(0);
-            if (!q.ok()) return q.fail_into(e);
-        }
-        if (story > 0) quality = clampv((quality * (100 - kRemakeStoryPct) + story * kRemakeStoryPct) / 100, 0, 10'000);
-        return true;
-    }
-
-    bool remake_familiarity(SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, std::int64_t now, std::int64_t& awareness,
-                            std::int64_t& anticipation, std::string* e)
-    {
-        awareness = anticipation = 0;
-        std::int64_t grant_id = 0, source = 0;
-        if (!load_remake(conn, project_id, grant_id, source, e)) return false;
-        if (grant_id == 0) return true;
-        std::optional<Film> film;
-        std::map<std::int64_t, MarketFacts> markets;
-        if (!load_film(conn, source, now, film, e) || !load_markets(conn, markets, e)) return false;
-        if (!film.has_value()) return true;
-        awareness = known_in(*film, markets, market_id) * kRemakeKnownPct / 100;
-        anticipation = std::max<std::int64_t>(0, film->audience - 5'000) / 4;
-        return true;
     }
 
     // =====================================================================
@@ -2154,24 +1934,19 @@ namespace greenlight::application::career
         std::optional<Grant> g;
         if (!load_grant(conn, ectx.event().subject_id.value_or(0), g, e)) return false;
         if (!g.has_value() || g->state != "active") return true;
-        if (g->kind == RightsKind::Remake)
-        {
-            if (!set_state(conn, g->id, "ended", e)) return false;
-            const bool bought = g->buyer_id == player;
-            return ctx.notify_player(bought ? g->buyer_id : g->seller_id, "rights.ended", "Remake rights ended: " + g->title,
-                                     bought ? "You did not greenlight a remake in time, so the rights went back to " + g->seller_name + "." :
-                                              g->buyer_name + " did not make its remake in time. You can sell these rights again.",
-                                     payload(g->kind, g->movie_id, 0, g->id), e);
-        }
         if (pays_royalty(g->kind))
         {
             std::map<std::int64_t, MarketFacts> markets;
-            std::map<std::int64_t, std::int64_t> receipts;
+            std::map<std::int64_t, std::int64_t> receipts, own_receipts;
             std::vector<RoyaltyDue> due;
-            if (!load_markets(conn, markets, e) || !write_statement(ctx, *g, markets, g->ends_at, receipts, due, e)) return false;
+            if (!load_markets(conn, markets, e) || !write_statement(ctx, *g, markets, g->ends_at, receipts, own_receipts, due, e)) return false;
             for (const auto& [buyer, sales] : receipts)
             {
-                if (!book_income(ctx, buyer, g->buyer_currency, sales, sales * kSalesKeptPct / 100, "rights-sales:" + num(g->id), "Sales", e)) return false;
+                // A studio's label lives from its music alone, and keeps all of it (T7.4).
+                std::optional<Buyer> b;
+                if (!load_buyer(conn, buyer, b, e)) return false;
+                const bool owned = b.has_value() && b->owner != 0, own = owned && own_receipts.count(buyer) != 0U;
+                if (!book_income(ctx, buyer, g->buyer_currency, sales, owned ? sales : sales * kSalesKeptPct / 100, "rights-sales:" + num(g->id), own ? "rights:own" : "rights", "Sales", e)) return false;
             }
             for (const RoyaltyDue& d : due)
             {
@@ -2189,24 +1964,6 @@ namespace greenlight::application::career
                                  "The deal with " + g->buyer_name + " ended today. " + done + " You can sell the rights again.", payload(g->kind, g->movie_id, 0, g->id), e);
     }
 
-    bool handle_remake_news(EventContext& ectx, std::string* e)
-    {
-        StudioContext ctx = StudioContext::for_event(ectx);
-        std::optional<Grant> g;
-        if (!load_grant(ctx.conn(), ectx.event().subject_id.value_or(0), g, e)) return false;
-        if (!g.has_value()) return true;
-        std::string title;
-        {
-            Sql q(ctx.conn(), "SELECT p.working_title FROM remake_project r JOIN project p ON p.id=r.project_id WHERE r.grant_id=? ORDER BY r.project_id DESC LIMIT 1;");
-            q.i(g->id);
-            if (q.next()) title = q.col_t(0);
-            if (!q.ok()) return q.fail_into(e);
-        }
-        return ctx.notify_player(g->seller_id, "rights.remake", g->buyer_name + " remakes " + g->title,
-                                 g->buyer_name + " gave the green light to \"" + title + "\", its remake of your film. You keep the original and everything it earns.",
-                                 payload(g->kind, g->movie_id, 0, g->id), e);
-    }
-
     bool handle_rights_month(EventContext& ectx, std::string* e)
     {
         StudioContext ctx = StudioContext::for_event(ectx);
@@ -2221,12 +1978,12 @@ namespace greenlight::application::career
             while (q.next()) grants.push_back(q.col_i(0));
             if (!q.ok()) return q.fail_into(e);
         }
-        std::map<std::int64_t, std::int64_t> receipts;
+        std::map<std::int64_t, std::int64_t> receipts, own_receipts;
         std::vector<RoyaltyDue> due;
         for (std::int64_t id : grants)
         {
             std::optional<Grant> g;
-            if (!load_grant(conn, id, g, e) || !write_statement(ctx, *g, markets, now, receipts, due, e)) return false;
+            if (!load_grant(conn, id, g, e) || !write_statement(ctx, *g, markets, now, receipts, own_receipts, due, e)) return false;
         }
         std::vector<std::int64_t> shelf;
         FilmCache cache;
@@ -2239,9 +1996,17 @@ namespace greenlight::application::career
             if (!load_buyer(conn, id, b, e)) return false;
             if (!tickets_worth(conn, id, monthly_income_tickets(*b, markets), income, e) || !pc::available_cash(conn, id, b->currency, available, e)) return false;
             // Two years of rights budget in the bank is enough; the rest of the income runs the company.
+            if (b->owner != 0)
+            {
+                // A studio's label lives from its music alone. The films of its owner are counted apart; its costs are paid with the month of the company (businesses.cpp).
+                const std::int64_t all = receipts.count(id) != 0U ? receipts.at(id) : 0, own = std::min(all, own_receipts.count(id) != 0U ? own_receipts.at(id) : 0);
+                if (!book_income(ctx, id, b->currency, all - own, all - own, "rights-income", "rights", "Soundtracks", e) || !book_income(ctx, id, b->currency, own, own, "rights-own", "rights:own", "Soundtracks of its owner's films", e)) return false;
+                open.push_back(*b);
+                continue;
+            }
             const std::int64_t budget = income * kRightsBudgetPct / 100;
             const std::int64_t sales = receipts.count(id) != 0U ? receipts.at(id) : 0;
-            if (!book_income(ctx, id, b->currency, income + sales, clampv(budget * 24 - available, 0, budget) + sales * kSalesKeptPct / 100, "rights-income", "Company sales", e)) return false;
+            if (!book_income(ctx, id, b->currency, income + sales, clampv(budget * 24 - available, 0, budget) + sales * kSalesKeptPct / 100, "rights-income", "rights", "Company sales", e)) return false;
             open.push_back(*b);
         }
         std::int64_t earned = 0;
@@ -2282,7 +2047,7 @@ namespace greenlight::application::career
         calendar.register_handler(kEventRightsEnd, &handle_rights_end);
         calendar.register_handler(kEventRightsPayment, &handle_rights_payment);
         calendar.register_handler(kEventTvAiring, &handle_tv_airing);
-        calendar.register_handler(kEventRemakeNews, &handle_remake_news);
+        calendar.register_handler(kEventRemakeNews, [](EventContext&, std::string*) { return true; }); // only careers from before T7.2 have any
         calendar.register_handler(kEventRightsMonth, &handle_rights_month);
     }
 
@@ -2313,8 +2078,7 @@ namespace greenlight::application::career
                       ",\"after_streaming_bp\":" + num(kTvAfterStreamingBp) + ",\"view_value_ppm\":" + num(kTvViewValuePpm) + ",\"foreign_bp\":" + num(kTvForeignBp) + "},\"music\":{\"buyers_ppm\":" +
                       num(kAlbumBuyersPpm) + ",\"tickets_bp\":" + num(kAlbumTicketsBp) + ",\"margin_bp\":" + num(kMusicMarginBp) + ",\"foreign_bp\":" + num(kForeignSongsBp) +
                       "},\"goods\":{\"buyers_ppm\":" + num(kProductBuyersPpm) + ",\"tickets_bp\":" + num(kProductTicketsBp) + ",\"margin_bp\":" + num(kGoodsMarginBp) +
-                      "},\"remake\":{\"base\":" + num(kRemakeBaseTickets) + ",\"admissions_bp\":" + num(kRemakeAdmissionsBp) + ",\"max\":" + num(kRemakeMaxTickets) + ",\"story_pct\":" +
-                      num(kRemakeStoryPct) + ",\"known_pct\":" + num(kRemakeKnownPct) + "},\"unseen_bp\":" + num(kUnseenRightsBp) + ",\"fees\":\"fixed_at_signing\",\"inputs\":\"public_facts\"}";
+                      "},\"unseen_bp\":" + num(kUnseenRightsBp) + ",\"fees\":\"fixed_at_signing\",\"inputs\":\"public_facts\"}";
             Sql ins(conn, "INSERT OR IGNORE INTO rule_version(id,module,version,status,config_hash,config_json) VALUES(?,?,?,?,?,?);");
             ins.i(kRuleAncillary).t("ancillary_rights").t(kAncillaryVersion).t("provisional").t(core::hash::to_hex64(core::hash::fnv1a64(config))).t(config);
             if (!ins.exec(&e)) return abort(e);
@@ -2322,6 +2086,13 @@ namespace greenlight::application::career
         pc::CareerState state;
         std::map<std::int64_t, MarketFacts> markets;
         if (!pc::read_career_state(conn, state, &e) || !load_markets(conn, markets, &e)) return abort(e);
+        // Remakes were part of the game until T7.2. What an older career still had open about them ends; films already made stay.
+        {
+            Sql talks(conn, "UPDATE ancillary_talk SET status='withdrawn',awaiting=NULL,closed_at=?,reason='Studios no longer sell the right to remake a film.' WHERE kind='remake' AND status='open';");
+            talks.i(state.current_minute);
+            Sql grants(conn, "UPDATE ancillary_grant SET state='ended' WHERE kind='remake' AND state='active';");
+            if (!talks.exec(&e) || !grants.exec(&e)) return abort(e);
+        }
         if (markets.empty()) return abort("the career has no markets");
         std::vector<std::int64_t> ids;
         for (const auto& m : markets) ids.push_back(m.first);

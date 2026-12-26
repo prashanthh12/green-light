@@ -3531,6 +3531,164 @@ CREATE INDEX ancillary_grant_by_spending ON ancillary_grant(grantee_id,signed_at
 )GLSQL",
 };
 
+static const char* const kMigration021Chunks[] = {
+    R"GLSQL(-- The Greenlight career database, migration 021: the economy of a studio
+-- (T7.2, ADR 0027). Offices and staff cost money every month, a bank lends,
+-- and the owners of a studio may take profit out of it. The amounts themselves
+-- are entries in the books as everything else; these tables only keep what a
+-- studio still owes. Nothing is charged by this migration itself.
+
+-- What the money of a studio has come to: bills it could not pay yet, and owners who have had enough of it.
+CREATE TABLE studio_finance(
+  company_id INTEGER PRIMARY KEY REFERENCES company(id),
+  unpaid_minor INTEGER NOT NULL DEFAULT 0 CHECK(unpaid_minor>=0), -- offices and staff of past months, in the studio's own currency
+  unpaid_since INTEGER,
+  closing_since INTEGER,                                          -- it begins nothing new and closes once its last film is done
+  CHECK((unpaid_minor>0)=(unpaid_since IS NOT NULL))
+);
+
+-- A loan of the studio's bank. In the first year only interest is paid, then equal monthly parts.
+CREATE TABLE loan(
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  amount_minor INTEGER NOT NULL CHECK(amount_minor>0),
+  balance_minor INTEGER NOT NULL CHECK(balance_minor>=0),         -- still owed, with interest that could not be paid
+  rate_bp INTEGER NOT NULL CHECK(rate_bp BETWEEN 1 AND 20000),    -- a year, fixed when it was taken
+  taken_at INTEGER NOT NULL,
+  first_part_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,                                       -- the day of the last part
+  parts INTEGER NOT NULL CHECK(parts BETWEEN 1 AND 120),
+  interest_until INTEGER NOT NULL,                                -- interest is charged up to this minute
+  interest_minor INTEGER NOT NULL DEFAULT 0 CHECK(interest_minor>=0), -- charged so far
+  overdue_minor INTEGER NOT NULL DEFAULT 0 CHECK(overdue_minor BETWEEN 0 AND balance_minor),
+  overdue_since INTEGER,
+  payments INTEGER NOT NULL DEFAULT 0 CHECK(payments>=0),
+  status TEXT NOT NULL CHECK(status IN('open','repaid','written_off')),
+  closed_at INTEGER,
+  written_off_minor INTEGER NOT NULL DEFAULT 0 CHECK(written_off_minor>=0),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK((status='open')=(closed_at IS NULL)),
+  CHECK(status='open' OR balance_minor=0),
+  CHECK((status='written_off')=(written_off_minor>0)),
+  CHECK((overdue_minor>0)=(overdue_since IS NOT NULL)),
+  CHECK(taken_at<first_part_at AND first_part_at<=ends_at)
+);
+CREATE INDEX loan_open ON loan(company_id) WHERE status='open';
+CREATE INDEX loan_by_company ON loan(company_id,taken_at);
+CREATE TRIGGER loan_final BEFORE UPDATE ON loan WHEN OLD.status<>'open'
+  OR NEW.company_id<>OLD.company_id OR NEW.currency_code<>OLD.currency_code OR NEW.amount_minor<>OLD.amount_minor OR NEW.rate_bp<>OLD.rate_bp
+  OR NEW.taken_at<>OLD.taken_at OR NEW.first_part_at<>OLD.first_part_at OR NEW.ends_at<>OLD.ends_at OR NEW.parts<>OLD.parts
+BEGIN SELECT RAISE(ABORT,'the terms of a loan never change'); END;
+CREATE TRIGGER loan_kept BEFORE DELETE ON loan
+BEGIN SELECT RAISE(ABORT,'loans stay on record'); END;
+
+-- Profit the owners took out of a studio.
+CREATE TABLE owner_payment(
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  amount_minor INTEGER NOT NULL CHECK(amount_minor>0),
+  at_minute INTEGER NOT NULL,
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id)
+);
+CREATE INDEX owner_payment_by_company ON owner_payment(company_id,at_minute);
+CREATE TRIGGER owner_payment_final BEFORE UPDATE ON owner_payment
+BEGIN SELECT RAISE(ABORT,'what the owners took is final'); END;
+CREATE TRIGGER owner_payment_kept BEFORE DELETE ON owner_payment
+BEGIN SELECT RAISE(ABORT,'what the owners took is final'); END;
+
+-- Questions that read every pitch, offer or award of a long career.
+CREATE INDEX pitch_by_previous ON project_pitch(previous_pitch_id) WHERE previous_pitch_id IS NOT NULL;
+CREATE INDEX offer_by_role ON talent_offer(project_role_id,status);
+CREATE INDEX award_result_by_day ON award_result(finalized_at);
+)GLSQL",
+};
+
+static const char* const kMigration022Chunks[] = {
+    R"GLSQL(-- The Greenlight career database, migration 022: owned businesses (T7.4,
+-- ADR 0029). The player's studio may found companies that make visual effects,
+-- run cinemas, sell music or stream films. They are companies with books of
+-- their own; these tables keep who owns them, what each year brought, and a
+-- statement for every month they were owned. Nothing is founded or charged by
+-- this migration itself.
+
+-- What a company of this kind took in one full calendar year, in tickets at the price of its country, so that rising prices do not matter.
+-- Without what its owner's films brought it: nobody pays for work a studio gave its own company.
+CREATE TABLE business_year(
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  year INTEGER NOT NULL,
+  size INTEGER NOT NULL CHECK(size>0),                            -- teams, screens or artists
+  income_tickets INTEGER NOT NULL CHECK(income_tickets>=0),
+  PRIMARY KEY(company_id,year)
+) WITHOUT ROWID;
+
+-- Labels a studio founded. The large labels of the world have no artists here: nobody owns them.
+CREATE TABLE music_label(
+  company_id INTEGER PRIMARY KEY REFERENCES company(id),
+  artists INTEGER NOT NULL CHECK(artists BETWEEN 1 AND 100)
+);
+
+CREATE TABLE ownership(
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  owner_id INTEGER NOT NULL REFERENCES company(id),
+  kind TEXT NOT NULL CHECK(kind IN('effects','exhibitor','music','ott')),
+  founded_at INTEGER NOT NULL,
+  currency_code TEXT NOT NULL REFERENCES currency(code),          -- of the owner: what founding it cost, what was put in and what came out
+  cost_minor INTEGER NOT NULL CHECK(cost_minor>0),
+  invested_minor INTEGER NOT NULL DEFAULT 0 CHECK(invested_minor>=0), -- what made it larger or better since then
+  covered_minor INTEGER NOT NULL DEFAULT 0 CHECK(covered_minor>=0),   -- losses the owner paid for
+  received_minor INTEGER NOT NULL DEFAULT 0 CHECK(received_minor>=0), -- profit it sent
+  settled_at INTEGER NOT NULL,                                    -- its last statement, and the newest entry of the books then
+  settled_entry INTEGER NOT NULL CHECK(settled_entry>=0),
+  unpaid_minor INTEGER NOT NULL DEFAULT 0 CHECK(unpaid_minor>=0), -- bills nobody could pay, in its own currency
+  unpaid_since INTEGER,
+  grown_at INTEGER,
+  trained_at INTEGER,
+  ended_at INTEGER,
+  end_reason TEXT CHECK(end_reason IN('sold','lost')),
+  sold_minor INTEGER NOT NULL DEFAULT 0 CHECK(sold_minor>=0),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK(company_id<>owner_id),
+  CHECK((unpaid_minor>0)=(unpaid_since IS NOT NULL)),
+  CHECK((ended_at IS NULL)=(end_reason IS NULL)),
+  CHECK(ended_at IS NULL OR unpaid_minor=0),
+  CHECK((sold_minor>0)=(end_reason IS NOT NULL AND end_reason='sold'))
+);
+CREATE UNIQUE INDEX ownership_now ON ownership(company_id) WHERE ended_at IS NULL;
+CREATE INDEX ownership_by_owner ON ownership(owner_id,founded_at);
+CREATE INDEX ownership_by_company ON ownership(company_id,founded_at);
+CREATE TRIGGER ownership_final BEFORE UPDATE ON ownership WHEN OLD.ended_at IS NOT NULL OR NEW.company_id<>OLD.company_id OR NEW.owner_id<>OLD.owner_id
+  OR NEW.founded_at<>OLD.founded_at OR NEW.cost_minor<>OLD.cost_minor OR NEW.currency_code<>OLD.currency_code
+BEGIN SELECT RAISE(ABORT,'who owned a company stays on record'); END;
+CREATE TRIGGER ownership_kept BEFORE DELETE ON ownership
+BEGIN SELECT RAISE(ABORT,'who owned a company stays on record'); END;
+
+-- A statement for each month a company was owned, in its own currency; the last three amounts are in the owner's.
+CREATE TABLE business_month(
+  ownership_id INTEGER NOT NULL REFERENCES ownership(id),
+  until_minute INTEGER NOT NULL,                                  -- the end of the month, or the day it was sold
+  size INTEGER NOT NULL CHECK(size>0),
+  work_minor INTEGER NOT NULL CHECK(work_minor>=0),               -- contracts, its share of tickets, or soundtracks; nothing for a platform
+  own_minor INTEGER NOT NULL CHECK(own_minor BETWEEN 0 AND work_minor), -- of it, for films of its owner
+  extra_minor INTEGER NOT NULL CHECK(extra_minor>=0),             -- snacks and drinks, the records of its artists, or what members pay
+  fixed_minor INTEGER NOT NULL CHECK(fixed_minor>=0),             -- rent and the people it always has
+  running_minor INTEGER NOT NULL CHECK(running_minor>=0),         -- what the work itself costs, and rights to music and films
+  sent_minor INTEGER NOT NULL CHECK(sent_minor>=0),
+  covered_minor INTEGER NOT NULL CHECK(covered_minor>=0),
+  profit_home_minor INTEGER NOT NULL,
+  sent_home_minor INTEGER NOT NULL CHECK(sent_home_minor>=0),
+  covered_home_minor INTEGER NOT NULL CHECK(covered_home_minor>=0),
+  PRIMARY KEY(ownership_id,until_minute)
+) WITHOUT ROWID;
+CREATE TRIGGER business_month_final BEFORE UPDATE ON business_month
+BEGIN SELECT RAISE(ABORT,'a statement is final'); END;
+CREATE TRIGGER business_month_kept BEFORE DELETE ON business_month
+BEGIN SELECT RAISE(ABORT,'a statement is final'); END;
+)GLSQL",
+};
+
 static const EmbeddedMigration kEmbeddedMigrations[] = {
     {1, "career_core", "1cd2a77f85c9df9f", kMigration001Chunks, 2U},
     {2, "finance_ledger", "18a71b9d8e692a15", kMigration002Chunks, 1U},
@@ -3552,4 +3710,6 @@ static const EmbeddedMigration kEmbeddedMigrations[] = {
     {18, "crew_and_vfx", "33aae46499ae7f84", kMigration018Chunks, 2U},
     {19, "publicity", "f34035ef9eb8dbb0", kMigration019Chunks, 1U},
     {20, "archive", "1cdbf538de241c8c", kMigration020Chunks, 2U},
+    {21, "studio_economy", "9f9b5d652ef84790", kMigration021Chunks, 1U},
+    {22, "owned_businesses", "17de9b8a8acefea4", kMigration022Chunks, 1U},
 };

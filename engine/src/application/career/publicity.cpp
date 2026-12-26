@@ -2,6 +2,7 @@
 
 #include "ancillary_rights.h"
 #include "awards.h"
+#include "businesses.h"
 #include "crew.h"
 #include "film_facts.h"
 #include "media.h"
@@ -500,6 +501,16 @@ namespace greenlight::application::career
                 if (q.next()) people = q.col_i(0);
                 if (!q.ok()) return q.fail_into(e);
                 out.listeners = scaled(scaled(scaled(people, out.reaction, 10'000), out.reaction, 10'000), kSongListenersBp * (2'000 + music) / 4'500, 10'000);
+                // A studio with a label of its own gets its songs played more (T7.4).
+                std::int64_t label = 0;
+                Sql own(conn, "SELECT EXISTS(SELECT 1 FROM ownership WHERE owner_id=? AND kind='music' AND ended_at IS NULL);");
+                own.i(p.company_id);
+                if (!own.one(label, e)) return false;
+                if (label != 0)
+                {
+                    gain = gain * kOwnSongsPct / 100;
+                    out.listeners = out.listeners * kOwnSongsPct / 100;
+                }
             }
             else
             {

@@ -1,9 +1,11 @@
 #include "studio_operations.h"
 
 #include "awards.h"
+#include "businesses.h"
 #include "cinebook.h"
 #include "crew.h"
 #include "exchange_rates.h"
+#include "film_facts.h"
 
 #include "franchises.h"
 #include "long_term.h"
@@ -14,6 +16,7 @@
 #include "ancillary_rights.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
+#include "studio_economy.h"
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
@@ -1118,7 +1121,6 @@ namespace greenlight::application::career
         {
             const std::int64_t noise = uniform_i64(ctx.rng(), -kDraftNoise, kDraftNoise);
             quality = clamp_i64(craft + noise, 0, 10000);
-            if (!remake_first_draft(conn, p.id, quality, error_message)) return false;
         }
         else
         {
@@ -1261,8 +1263,6 @@ namespace greenlight::application::career
         if (!latest_script_estimate(conn, p.id, estimate, &e)) return from_error(e);
         if (!estimate.has_value()) return OpResult::error("invalid_stage", "A greenlight needs a delivered script.");
         std::string rights;
-        if (!remake_blocks_greenlight(conn, p.id, ctx.now(), rights, &e)) return from_error(e);
-        if (!rights.empty()) return OpResult::error("invalid_stage", rights);
         if (!franchise_blocks_greenlight(conn, p.id, ctx.now(), rights, &e)) return from_error(e);
         if (!rights.empty()) return OpResult::error("invalid_stage", rights);
 
@@ -1354,6 +1354,15 @@ namespace greenlight::application::career
                                        num(kGreenlightMaxWaitDays) + " days).");
         }
 
+        std::int64_t available = 0;
+        if (!pc::available_cash(conn, actor, c.currency, available, &e)) return from_error(e);
+        if (p.production_budget > available)
+        {
+            return OpResult::error("insufficient_funds",
+                                   "The film needs " + rights_detail::money(conn, p.production_budget, c.currency) + " and the studio has " +
+                                       rights_detail::money(conn, std::max<std::int64_t>(0, available), c.currency) +
+                                       " free to spend. The bank on the Finances page may lend the rest.");
+        }
         std::int64_t budget_commitment = 0;
         if (!pc::create_commitment(conn, actor, p.id, budget_commitment_key(p.id), c.currency, p.production_budget, now,
                                    budget_commitment, &e))
@@ -1420,7 +1429,7 @@ namespace greenlight::application::career
             return from_error(e);
         }
         if (!ctx.schedule(t1, kPriorityStageEnd, kEventStageEnd, task_ids[0], "{}", &e)) return from_error(e);
-        if (!remake_greenlit(ctx, p.id, &e) || !franchise_greenlit(ctx, p.id, &e)) return from_error(e);
+        if (!franchise_greenlit(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id, "{\"preproduction_task_id\":" + num(task_ids[0]) + ",\"production_start\":" + num(anchor) +
                                            ",\"completes_at\":" + num(t3) + "}");
     }
@@ -2033,9 +2042,7 @@ namespace greenlight::application::career
         const std::int64_t campaign_id = pc::last_insert_id(conn);
         std::int64_t aw = 0, an = 0;
         if (!latest_audience(conn, p.id, c.home_market_id, aw, an, &e)) return from_error(e);
-        std::int64_t known = 0, hopes = 0; // what a remake inherits from the original
-        if (!remake_familiarity(conn, p.id, c.home_market_id, now, known, hopes, &e)) return from_error(e);
-        if (!insert_snapshot(conn, p.id, c.home_market_id, now, std::max(aw, 300 + buzz) + known, std::max(an, 1000 + buzz) + hopes, campaign_id,
+        if (!insert_snapshot(conn, p.id, c.home_market_id, now, std::max(aw, 300 + buzz), std::max(an, 1000 + buzz), campaign_id,
                              "announcement", &e))
         {
             return from_error(e);
@@ -2271,7 +2278,7 @@ namespace greenlight::application::career
             {StudioAction::OfferLicense, "offer_license"}, {StudioAction::AcceptLicense, "accept_license"},
             {StudioAction::DeclineLicense, "decline_license"}, {StudioAction::LicenseScreening, "license_screening"},
             {StudioAction::OfferRights, "offer_rights"}, {StudioAction::AcceptRights, "accept_rights"},
-            {StudioAction::DeclineRights, "decline_rights"}, {StudioAction::StartRemake, "start_remake"},
+            {StudioAction::DeclineRights, "decline_rights"},
             {StudioAction::CreateFranchise, "create_franchise"}, {StudioAction::AddPhase, "add_phase"},
             {StudioAction::AddCharacter, "add_character"}, {StudioAction::PlanFilm, "plan_film"},
             {StudioAction::AnnounceFilm, "announce_film"}, {StudioAction::DropFilm, "drop_film"},
@@ -2286,6 +2293,8 @@ namespace greenlight::application::career
             {StudioAction::AskEffects, "ask_effects"}, {StudioAction::AcceptEffects, "accept_effects"},
             {StudioAction::BargainEffects, "bargain_effects"},
             {StudioAction::PlanPublicity, "plan_publicity"}, {StudioAction::CancelPublicity, "cancel_publicity"},
+            {StudioAction::TakeLoan, "take_loan"}, {StudioAction::RepayLoan, "repay_loan"}, {StudioAction::PayOwners, "pay_owners"},
+            {StudioAction::FoundBusiness, "found_business"}, {StudioAction::SellBusiness, "sell_business"}, {StudioAction::GrowBusiness, "grow_business"}, {StudioAction::TrainBusiness, "train_business"},
         };
     }
 
@@ -2332,9 +2341,9 @@ namespace greenlight::application::career
                 for (std::int64_t m : a.markets) s += "|m" + num(m);
                 for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
             }
-            if (!a.rights_kind.empty() || a.grant_id != 0)
+            if (!a.rights_kind.empty())
             {
-                s += "|x" + num(static_cast<std::int64_t>(a.rights_kind.size())) + ":" + a.rights_kind + ":" + num(a.buyer_id) + ":" + num(a.royalty_bp) + ":" + num(a.grant_id);
+                s += "|x" + num(static_cast<std::int64_t>(a.rights_kind.size())) + ":" + a.rights_kind + ":" + num(a.buyer_id) + ":" + num(a.royalty_bp);
                 if (a.platform_id == 0 && a.negotiation_id == 0)
                 {
                     s += ":" + num(a.starts_at) + ":" + num(a.months);
@@ -2363,6 +2372,10 @@ namespace greenlight::application::career
             }
             if (a.level != 0 || a.bid_id != 0) s += "|e" + num(a.level) + ":" + num(a.bid_id);
             if (!a.material.empty() || a.item_id != 0) s += "|p" + num(static_cast<std::int64_t>(a.material.size())) + ":" + a.material + ":" + num(a.item_id);
+            if (a.loan_id != 0) s += "|b" + num(a.loan_id);
+            else if (a.months != 0 && a.platform_id == 0 && a.negotiation_id == 0 && a.rights_kind.empty()) s += "|b0:" + num(a.months);
+            if (a.business_id != 0) s += "|c" + num(a.business_id);
+            if (!a.business_role.empty()) s += "|f" + num(static_cast<std::int64_t>(a.business_role.size())) + ":" + a.business_role + ":" + num(a.business_size) + ":" + num(a.market_id) + ":" + num(static_cast<std::int64_t>(a.title.size())) + ":" + a.title;
             return s;
         }
     }
@@ -2420,7 +2433,6 @@ namespace greenlight::application::career
         }
         case StudioAction::AcceptRights: r = op_accept_rights(ctx, actor, a.negotiation_id); break;
         case StudioAction::DeclineRights: r = op_decline_rights(ctx, actor, a.negotiation_id); break;
-        case StudioAction::StartRemake: r = op_start_remake(ctx, actor, a.grant_id, a.title, a.budget_tier, a.logline); break;
         case StudioAction::CreateFranchise: r = op_create_franchise(ctx, actor, a.title, a.logline, a.movie_id, a.hero); break;
         case StudioAction::AddPhase: r = op_add_phase(ctx, actor, a.franchise_id, a.title); break;
         case StudioAction::AddCharacter: r = op_add_character(ctx, actor, a.franchise_id, a.title, a.movie_id, a.person_id); break;
@@ -2463,6 +2475,13 @@ namespace greenlight::application::career
         case StudioAction::AskExtraShows: r = op_ask_extra_shows(ctx, actor, a.project_id, a.market_id); break;
         case StudioAction::PlanPublicity: r = op_plan_publicity(ctx, actor, a); break;
         case StudioAction::CancelPublicity: r = op_cancel_publicity(ctx, actor, a.item_id); break;
+        case StudioAction::TakeLoan: r = op_take_loan(ctx, actor, a.amount_minor, a.months); break;
+        case StudioAction::RepayLoan: r = op_repay_loan(ctx, actor, a.loan_id, a.amount_minor); break;
+        case StudioAction::PayOwners: r = op_pay_owners(ctx, actor, a.amount_minor); break;
+        case StudioAction::FoundBusiness: r = op_found_business(ctx, actor, a.business_role, a.title, a.market_id, a.business_size); break;
+        case StudioAction::SellBusiness: r = op_sell_business(ctx, actor, a.business_id); break;
+        case StudioAction::GrowBusiness: r = op_grow_business(ctx, actor, a.business_id); break;
+        case StudioAction::TrainBusiness: r = op_train_business(ctx, actor, a.business_id); break;
         case StudioAction::AskEffects: r = op_ask_effects(ctx, actor, a.project_id, a.level); break;
         case StudioAction::AcceptEffects: r = op_accept_effects(ctx, actor, a.bid_id); break;
         case StudioAction::BargainEffects: r = op_bargain_effects(ctx, actor, a.bid_id, a.amount_minor); break;

@@ -383,6 +383,12 @@ func _render_platform() -> void:
 	_platform_detail.add_child(CareerTheme.heading(String(_platform.get("name", "")), 24))
 	_platform_detail.add_child(CareerTheme.muted("Based in %s. %s chooses its films and likes %s and %s." % [CareerTheme.place(_platform.get("market_name")), _platform.get("executive", ""),
 		String(_platform.get("genre1_name", "")).to_lower(), String(_platform.get("genre2_name", "")).to_lower()], 14))
+	if int(_platform.get("is_mine", 0)) == 1:
+		var mine := Button.new()
+		mine.text = "It Belongs to Your Studio"
+		mine.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		mine.pressed.connect(func() -> void: hq.show_page_named("Owned Businesses"))
+		_platform_detail.add_child(mine)
 	_platform_detail.add_child(CareerTheme.heading("Subscribers", 18))
 	_detail_table(_platform_detail, {"kind": "platform_markets", "entity_id": id}, [
 		{"key": "market_name", "title": "Market", "sort": "market", "width": 120},
@@ -509,10 +515,11 @@ func open_offer(movie_id: int, counter: Dictionary = {}) -> void:
 	var film := _one("license_films", movie_id)
 	_dialog.title = ("Other terms for %s" if _d_counter else "Offer %s to a platform") % film.get("title", "")
 	_d_platform.clear()
-	for p in client.query({"kind": "platforms", "limit": 100}).get("rows", []):
+	var platforms: Array = client.query({"kind": "platforms", "limit": 100}).get("rows", [])
+	for p in platforms.filter(func(x: Dictionary) -> bool: return int(x.get("is_mine", 0)) == 1) + platforms.filter(func(x: Dictionary) -> bool: return int(x.get("is_mine", 0)) != 1):
 		if _d_counter and int(p.get("id", 0)) != int(counter.get("platform_id", 0)):
 			continue
-		_add_choice(_d_platform, "%s (%s)" % [p.get("name", ""), p.get("market_name", "")], int(p.get("id", 0)))
+		_add_choice(_d_platform, "%s (%s)" % [p.get("name", ""), "yours" if int(p.get("is_mine", 0)) == 1 else p.get("market_name", "")], int(p.get("id", 0)))
 	_d_platform.disabled = _d_counter
 	if _d_platform.item_count == 0:
 		_d_filling = false
@@ -602,9 +609,18 @@ func _requote(suggest_fee: bool) -> void:
 				c.tooltip_text = String(m.get("blocked", ""))
 				c.modulate.a = 0.55 if String(m.get("blocked", "")) != "" else 1.0
 	var info := ""
+	var own := bool(q.get("own", false))
+	_dialog.ok_button_text = "Sign It" if own else "Send Offer"
+	if own:
+		high = mini(high, int(q.get("can_pay_minor", 0)))
+	_d_fee.allow_greater = not own
+	_d_fee.max_value = maxi(1, _to_units(int(q.get("can_pay_minor", 0)) * 10000 / (10000 + int(terms["bonus_bp"])))) if own else 1000000000
 	if problem == "":
 		info = "Starts %s. " % String(client.native.describe_minute(int(terms["starts_at"])).get("long_date", ""))
-		if high > 0:
+		if own:
+			info += "%s is yours: it signs at once, at your price, and has %s for it. Another platform would think the film worth %s there, and about %s people should watch it in 12 weeks." % [q.get("platform_name", ""),
+				hq._home_money(int(q.get("can_pay_minor", 0))), hq._home_money(int(q.get("high_minor", 0))), PagedTable._group(int(q.get("views_12_weeks", 0)))]
+		elif high > 0:
 			info += "%s would probably pay between %s and %s, expecting about %s views in 12 weeks." % [q.get("platform_name", ""), hq._home_money(low), hq._home_money(high),
 				PagedTable._group(int(q.get("views_12_weeks", 0)))]
 		else:
@@ -647,4 +663,4 @@ func _send() -> void:
 	var terms := offer_terms()
 	_d_fee.apply()
 	terms["amount_minor"] = _to_minor(int(_d_fee.value))
-	_submit("offer_license", terms, "Offer sent to %s" % _d_quote.get("platform_name", "the platform"))
+	_submit("offer_license", terms, ("Signed with %s" if bool(_d_quote.get("own", false)) else "Offer sent to %s") % _d_quote.get("platform_name", "the platform"))

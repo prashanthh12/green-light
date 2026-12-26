@@ -85,6 +85,7 @@ namespace greenlight::application::career
     // It plans one more film at a time when it can pay for this many of its usual size and at most half of last year's flopped,
     // and one fewer when it can hardly pay for the next or all of last year's (two or more) flopped.
     inline constexpr std::int64_t kGrowFilms = 6, kShrinkFilms = 2;
+    inline constexpr std::int64_t kSmallSlate = 2, kSmallGrowFilms = 4; // T7.2: who makes one or two films a year needs less for one more
     inline constexpr std::int64_t kMostSlate = 6;
     inline constexpr std::int64_t kBolder = 2'000, kBoldest = 8'000;   // risk appetite of a studio that did nothing for a year
     inline constexpr std::int64_t kPassingYearPct = 3, kQuietYearPct = 9; // of the reputation's square, as with fame

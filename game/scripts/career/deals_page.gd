@@ -225,6 +225,7 @@ func _build_confirm() -> void:
 		if _confirmed.is_valid():
 			_confirmed.call())
 	add_child(_confirm)
+	CareerTheme.settle_dialog(_confirm)
 
 
 func _ask_first(title: String, text: String, ok: String, then: Callable) -> void:
@@ -232,6 +233,7 @@ func _ask_first(title: String, text: String, ok: String, then: Callable) -> void
 	_confirm.ok_button_text = ok
 	_confirm_text.text = text
 	_confirmed = then
+	_confirm.reset_size() # as tall as this text, not as the longest one before
 	_confirm.popup_centered()
 
 

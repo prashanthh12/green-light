@@ -213,7 +213,7 @@ func _render_detail() -> void:
 	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	about.add_child(name_lbl)
 	about.add_child(CareerTheme.muted("%s, %s budget, %s" % [p.get("genre_name", ""), String(TIER_LABELS.get(String(p.get("budget_tier", "")), "")).to_lower(),
-		{"director_pitch": "pitched by a director", "remake": "a remake of %s" % p.get("remake_of", ""), "franchise": "from your franchise plan"}.get(String(p.get("origin_kind", "")), "studio concept")], 13))
+		{"director_pitch": "pitched by a director", "franchise": "from your franchise plan"}.get(String(p.get("origin_kind", "")), "studio concept")], 13))
 	if p.get("franchise_id") != null:
 		about.add_child(CareerTheme.muted(_franchise_text(p), 13))
 	if String(p.get("logline", "")) != "":
@@ -1134,7 +1134,7 @@ func _open_release(p: Dictionary) -> void:
 			_update_quote(entry)
 			_count_markets()
 			_update_fatigue())
-		# Start on the best-regarded distributor that would take the film.
+		# Start on the best-regarded one that would take the film.
 		for i in dists.item_count:
 			var q: Dictionary = native.get_distribution_quote(_release_project, market_id, int(dists.get_item_metadata(i)))
 			if bool(q.get("accepts", false)):

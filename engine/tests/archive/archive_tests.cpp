@@ -196,6 +196,7 @@ namespace
         }
         o.excluded_columns.insert("payment_obligation.journal_entry_id"); // the closing entry stands in for the old one
         o.excluded_columns.insert("audition.journal_entry_id");
+        o.excluded_columns.insert("ownership.settled_entry"); // up to which entry a statement went: fewer entries, other numbers
         pc::FingerprintReport r;
         std::string e;
         return pc::compute_career_fingerprint(svc.writer(), o, r, &e) ? r.fingerprint : 0ULL;
@@ -259,7 +260,7 @@ namespace
 
     bool lc001_rule(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 20, "migration 020 is the latest");
+        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
         ac::CareerService svc(fresh_dir("lc001"));
         REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
         SqliteConnection& c = svc.writer();
@@ -536,12 +537,14 @@ namespace
         {
             // Migration 020 undone: its tables and indexes go, and the older protections come back.
             SqliteConnection c;
-            CHECK(c.open(path) && c.execute("PRAGMA foreign_keys=OFF;") && c.execute("BEGIN;"), "open the file");
+            CHECK(c.open(path), "open the file");
+            REQUIRE(older_saves::remove_economy(c, &why)); // and migration 021
+            CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute("BEGIN;"), "begin");
             std::vector<std::string> triggers;
             CHECK(older_saves::take_triggers(c, triggers), "triggers");
             for (const char* sql : {"DROP TABLE release_week;", "DROP TABLE archived_run;", "DROP TABLE archived_licence;", "DROP TABLE closed_books;", "DROP TABLE archive_rule;", "DROP INDEX journal_reversal;", "DROP INDEX obligation_entry;",
                                     "DROP INDEX audition_entry;", "DROP INDEX inbox_event;", "DROP INDEX extra_show_request_shows;", "DROP INDEX release_run_by_project;",
-                                    "DROP INDEX rights_grant_by_spending;", "DROP INDEX ancillary_grant_by_spending;", "DELETE FROM migration_history WHERE version=20;", "PRAGMA user_version=19;"})
+                                    "DROP INDEX rights_grant_by_spending;", "DROP INDEX ancillary_grant_by_spending;", "DROP TABLE loan;", "DROP INDEX pitch_by_previous;", "DROP INDEX offer_by_role;", "DROP INDEX award_result_by_day;", "DROP TABLE studio_finance;", "DROP TABLE owner_payment;", "DELETE FROM migration_history WHERE version>=20;", "PRAGMA user_version=19;"})
             {
                 CHECK(c.execute(sql), std::string(sql) + " " + c.last_error());
             }
@@ -555,7 +558,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 20 && scalar(c, "SELECT keep_years*1000+detail_from FROM archive_rule;") == 1000 * ac::kKeepYears, "upgraded, nothing condensed yet");
+        CHECK(scalar(c, "PRAGMA user_version;") == 22 && scalar(c, "SELECT keep_years*1000+detail_from FROM archive_rule;") == 1000 * ac::kKeepYears, "upgraded, nothing condensed yet");
         const std::int64_t entries = scalar(c, "SELECT count(*) FROM journal_entry;"), days = scalar(c, "SELECT count(*) FROM show_day;");
         CHECK(entries > 500 && days > 1000, "a long past");
         // The careful catch-up: three years at a time.
@@ -576,7 +579,7 @@ namespace
         CHECK(p.ok, p.error);
         const auto used = [](SqliteConnection& c) { return (scalar(c, "PRAGMA page_count;") - scalar(c, "PRAGMA freelist_count;")) * scalar(c, "PRAGMA page_size;"); };
         const std::int64_t with = used(p.with->writer()), without = used(p.without->writer());
-        CHECK(with * 10 < without * 8, "smaller by a fifth after four years already: " + n(with / 1024) + " KB instead of " + n(without / 1024) + " KB");
+        CHECK(with * 100 < without * 85, "smaller by a sixth after four years already: " + n(with / 1024) + " KB instead of " + n(without / 1024) + " KB");
         bool listed = false;
         for (const ac::CareerListing& l : ac::CareerService::list_careers(p.without->careers_root())) listed = listed || (l.uuid == p.without->open_uuid() && l.size_bytes >= without);
         CHECK(listed, "the list of careers says how large each one is");

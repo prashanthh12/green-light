@@ -12,6 +12,7 @@
 #include "../../src/application/career/premium_formats.h"
 #include "../../src/application/career/release_operations.h"
 #include "../../src/application/career/release_rules.h"
+#include "../../src/application/career/studio_economy.h"
 #include "../../src/application/career/studio_operations.h"
 #include "../../src/application/career/studio_rules.h"
 #include "../../src/application/career/world_data_pack.h"
@@ -556,7 +557,7 @@ namespace
 
     bool lt001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 20, "migration 020 is the latest");
+        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
         const fs::path root = fresh_dir("lt001");
         std::string uuid, courses;
         std::uint64_t print = 0;
@@ -681,7 +682,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 20 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
+        CHECK(scalar(c, "PRAGMA user_version;") == 22 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT count(*) FROM market_course WHERE from_minute=(SELECT max(at_minute) FROM market_snapshot);") == scalar(c, "SELECT count(*) FROM market;") && changes(c, "1") == 0, "countries take a course from today's figures; nothing is made up about the past");
         REQUIRE(advance_to(svc, date(2027, 2U, 2U), why));
         CHECK(scalar(c, "SELECT count(*) FROM market_year WHERE year=2026;") == scalar(c, "SELECT count(*) FROM market;") && scalar(c, "SELECT count(*) FROM inbox_item WHERE title='Industry outlook 2027';") == 1, "its first January");
@@ -803,6 +804,8 @@ namespace
         const std::int64_t films = scalar(c, "SELECT count(*) FROM project WHERE lead_company_id=" + n(poor) + ";"), market = scalar(c, "SELECT home_market_id FROM company WHERE id=" + n(poor) + ";");
         const std::string name = text_scalar(c, "SELECT name FROM company WHERE id=" + n(poor) + ";");
         std::int64_t noticed = 0;
+        // T7.2: it can just pay its offices and staff, and no bank lends enough for a film to a studio nobody knows. (Without even that it closes sooner: EC-009.)
+        CHECK(c.execute(("UPDATE company SET reputation=0 WHERE id=" + n(poor) + ";").c_str()), "nobody knows it");
         for (int month = 0; month < 30 && status_of(c, "company", poor) == "active"; ++month)
         {
             // Old films still bring in a little during the month; it is gone by the first.
@@ -810,10 +813,13 @@ namespace
             REQUIRE(advance_to(svc, next - 1, why));
             REQUIRE(drain(svc, poor, why));
             REQUIRE(drain(svc, player, why));
+            ac::RunningCosts costs;
+            CHECK(ac::running_costs(c, poor, today(svc), costs, &why), why);
+            REQUIRE(move_cash(svc, poor, costs.total() * 2, why));
             REQUIRE(advance_to(svc, next, why));
             const std::int64_t since = scalar(c, "SELECT COALESCE(trouble_since,0) FROM studio_profile WHERE company_id=" + n(poor) + ";");
             if (noticed == 0) noticed = since;
-            CHECK(since == noticed, "the count goes on from the first month");
+            CHECK(since == noticed, "the count goes on from the first month: " + n(since) + " / " + n(noticed) + " in month " + n(month));
         }
         CHECK(noticed > 0 && scalar(c, "SELECT closed_at FROM company WHERE id=" + n(poor) + ";") - noticed >= ac::kTroubleDays * kDay && scalar(c, "SELECT closed_at FROM company WHERE id=" + n(poor) + ";") - noticed <= (ac::kTroubleDays + 31) * kDay, "a year without money, then it is over: from " + n(noticed));
         CHECK(status_of(c, "company", player) == "active" && scalar(c, "SELECT count(*) FROM studio_profile WHERE company_id=" + n(player) + ";") == 0, "the player goes on without money");

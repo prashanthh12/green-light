@@ -1,5 +1,6 @@
 #include "crew.h"
 
+#include "businesses.h"
 #include "exchange_rates.h"
 #include "film_facts.h"
 #include "long_term.h"
@@ -136,6 +137,7 @@ namespace greenlight::application::career
         struct House
         {
             std::int64_t id = 0, home = 0, reputation = 0, teams = 0, busy = 0, skill = 0, reliability = 0, joined = 0;
+            std::int64_t owner = 0; // the studio it belongs to (T7.4)
             std::string name, currency;
 
             std::int64_t free() const { return teams - busy; }
@@ -146,7 +148,8 @@ namespace greenlight::application::career
             out.clear();
             Sql q(conn,
                 "SELECT h.company_id,c.home_market_id,c.reputation,h.teams,h.skill,h.reliability,h.joined_at,c.name,c.operating_currency,"
-                "(SELECT COALESCE(sum(CASE k.level WHEN 1 THEN 1 WHEN 2 THEN 2 ELSE 4 END),0) FROM effects_contract k WHERE k.house_id=h.company_id AND k.status IN('signed','working')) "
+                "(SELECT COALESCE(sum(CASE k.level WHEN 1 THEN 1 WHEN 2 THEN 2 ELSE 4 END),0) FROM effects_contract k WHERE k.house_id=h.company_id AND k.status IN('signed','working')),"
+                "COALESCE((SELECT o.owner_id FROM ownership o WHERE o.company_id=h.company_id AND o.ended_at IS NULL),0) "
                 "FROM effects_house h JOIN company c ON c.id=h.company_id WHERE c.status='active' AND (?1=0 OR c.id=?1) ORDER BY c.id;");
             q.i(only);
             while (q.next())
@@ -162,6 +165,7 @@ namespace greenlight::application::career
                 h.name = q.col_t(7);
                 h.currency = q.col_t(8);
                 h.busy = q.col_i(9);
+                h.owner = q.col_i(10);
                 out.push_back(std::move(h));
             }
             return q.ok() ? true : q.fail_into(e);
@@ -525,6 +529,7 @@ namespace greenlight::application::career
         const OpResult open = open_bid(ctx, actor, bid_id, b, c, p, h);
         if (!open.ok) return open;
         if (b.asked.has_value()) return OpResult::error("invalid_command", b.reply.empty() ? h.name + " is still thinking about your price." : h.name + " has already answered. Its price is final.");
+        if (h.owner == actor) return OpResult::error("invalid_command", h.name + " belongs to your studio: what you pay it comes back as its profit.");
         if (amount_minor <= 0 || amount_minor >= b.price) return OpResult::error("invalid_command", "Ask for less than the price it named.");
         std::string e;
         Sql u(conn, "UPDATE effects_bid SET asked_minor=? WHERE id=?;");
@@ -567,12 +572,16 @@ namespace greenlight::application::career
             const std::int64_t cap = std::max<std::int64_t>(1, std::min(p.production_budget / 100 * kNpcEffectsPct[static_cast<std::size_t>(level)], available / 2));
             std::int64_t best = 0, best_score = 0;
             {
-                Sql q(conn, "SELECT b.id,b.price_minor,c.reputation FROM effects_bid b JOIN company c ON c.id=b.house_id WHERE b.request_id=? AND b.status='open' ORDER BY b.id;");
-                q.i(request);
+                Sql q(conn,
+                    "SELECT b.id,b.price_minor,c.reputation,EXISTS(SELECT 1 FROM ownership o WHERE o.company_id=b.house_id AND o.ended_at IS NULL AND o.owner_id=?2) "
+                    "FROM effects_bid b JOIN company c ON c.id=b.house_id WHERE b.request_id=?1 AND b.status='open' ORDER BY b.id;");
+                q.i(request).i(p.company_id);
                 while (q.next())
                 {
                     if (q.col_i(1) > cap) continue;
-                    const std::int64_t score = 20'000 + q.col_i(2) * focus / 10'000 - scaled(q.col_i(1), 4'000, cap);
+                    // Work of its own company costs a studio only what the company spends on it (T7.4).
+                    const std::int64_t price = q.col_i(3) != 0 ? scaled(q.col_i(1), business_rules(BusinessKind::Effects).running_pct, 100) : q.col_i(1);
+                    const std::int64_t score = 20'000 + q.col_i(2) * focus / 10'000 - scaled(price, 4'000, cap);
                     if (score > best_score)
                     {
                         best = q.col_i(0);
@@ -623,6 +632,11 @@ namespace greenlight::application::career
                 std::int64_t roll = uniform_i64(ctx.rng(), 0, total - 1);
                 std::size_t pick = 0;
                 while (pick + 1 < houses.size() && roll >= weight(houses[pick])) roll -= weight(houses[pick++]);
+                if (bids == 0) // the studio's own company always names a price (T7.4)
+                {
+                    const auto own = std::find_if(houses.begin(), houses.end(), [&](const House& h) { return h.owner == p.company_id; });
+                    if (own != houses.end()) pick = static_cast<std::size_t>(own - houses.begin());
+                }
                 const House h = houses[pick];
                 houses.erase(houses.begin() + static_cast<std::ptrdiff_t>(pick));
                 HouseTerms t;
@@ -751,7 +765,8 @@ namespace greenlight::application::career
                     films = q.col_i(2);
                 }
                 const std::int64_t used = worked * 10'000 / (365 * h.teams), drift = uniform_i64(ctx.rng(), -250, 250) + (used >= 3'000 ? 100 : -50);
-                if (h.teams <= kHouseTeamsLeast && h.busy == 0 && std::max(last, h.joined) < now - kHouseIdleYears * kYear)
+                // Its owner decides how large it is, and pays for it when there is no work (T7.4).
+                if (h.owner == 0 && h.teams <= kHouseTeamsLeast && h.busy == 0 && std::max(last, h.joined) < now - kHouseIdleYears * kYear)
                 {
                     Sql u(conn, "UPDATE company SET status='failed',closed_at=? WHERE id=?;");
                     Sql b(conn, "UPDATE effects_bid SET status='withdrawn' WHERE house_id=? AND status='open';");
@@ -761,7 +776,7 @@ namespace greenlight::application::career
                     continue;
                 }
                 ++active;
-                const std::int64_t teams = used >= kHouseGrowBp ? std::min(kHouseTeamsMost, h.teams + 1) : (used < kHouseShrinkBp ? std::max(std::max(kHouseTeamsLeast, h.busy), h.teams - 1) : h.teams);
+                const std::int64_t teams = h.owner != 0 ? h.teams : used >= kHouseGrowBp ? std::min(kHouseTeamsMost, h.teams + 1) : (used < kHouseShrinkBp ? std::max(std::max(kHouseTeamsLeast, h.busy), h.teams - 1) : h.teams);
                 Sql u(conn, "UPDATE effects_house SET teams=?,skill=? WHERE company_id=?;");
                 u.i(teams).i(clamp_i64(h.skill + drift, 1'000, 9'700)).i(h.id);
                 if (!u.exec(e)) return false;

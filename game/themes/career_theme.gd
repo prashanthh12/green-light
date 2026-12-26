@@ -377,6 +377,30 @@ static func rounded(value: float, digits: int = 0) -> float:
 	var scale := pow(10.0, digits)
 	return roundf(value * scale) / scale
 
+
+## Drawn text that ends in "…" where it is wider than its place.
+static func cut(text: String, font: Font, points: int, width: float) -> String:
+	if font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x <= width:
+		return text
+	var short := text
+	while short.length() > 1 and font.get_string_size(short + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, points).x > width:
+		short = short.left(-1)
+	return short.strip_edges() + "…"
+
+
+## Drawn text on one line, or on two when it is too wide for one.
+static func two_lines(text: String, font: Font, points: int, width: float) -> PackedStringArray:
+	if font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x <= width:
+		return [text]
+	var words := text.split(" ")
+	var first := words[0]
+	var i := 1
+	while i < words.size() and font.get_string_size(first + " " + words[i], HORIZONTAL_ALIGNMENT_LEFT, -1, points).x <= width:
+		first += " " + words[i]
+		i += 1
+	return [cut(first, font, points, width)] if i >= words.size() else [cut(first, font, points, width), cut(" ".join(words.slice(i)), font, points, width)]
+
+
 ## Call once after building a dialog. A wrapping label asks for an enormous
 ## height until it has a width, and a window that grew to hold it never shrinks
 ## back, which leaves the dialog's own buttons below the edge of the screen.

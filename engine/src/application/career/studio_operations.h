@@ -122,10 +122,9 @@ namespace greenlight::application::career
         AcceptLicense = 19,
         DeclineLicense = 20,
         LicenseScreening = 21,
-        OfferRights = 22,   // T6.2 television, music, remake and merchandise rights (ancillary_rights.h)
+        OfferRights = 22,   // T6.2 television, music and merchandise rights (ancillary_rights.h)
         AcceptRights = 23,
-        DeclineRights = 24,
-        StartRemake = 25,
+        DeclineRights = 24, // 25 was the start of a remake, until T7.2
         CreateFranchise = 26, // T6.3 franchises (franchises.h)
         AddPhase = 27,
         AddCharacter = 28,
@@ -151,7 +150,15 @@ namespace greenlight::application::career
         AcceptEffects = 48,
         BargainEffects = 49,
         PlanPublicity = 50, // T6.11 posters, teasers, songs and trailers (publicity.h)
-        CancelPublicity = 51
+        CancelPublicity = 51,
+        TakeLoan = 52, // T7.2 the economy of a studio (studio_economy.h)
+        RepayLoan = 53,
+        PayOwners = 54,
+        // T7.4 owned businesses (ADR 0029)
+        FoundBusiness = 55,
+        SellBusiness = 56,
+        GrowBusiness = 57,
+        TrainBusiness = 58
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -194,7 +201,6 @@ namespace greenlight::application::career
         std::string rights_kind;
         std::int64_t buyer_id = 0;
         std::int64_t royalty_bp = 0;
-        std::int64_t grant_id = 0;
         // T6.3 franchises (names in title, a theme in logline, movie_id, person_id, project_id, role_id, negotiation_id and amount_minor above)
         std::int64_t franchise_id = 0;
         std::int64_t film_id = 0;     // franchise_film
@@ -220,6 +226,12 @@ namespace greenlight::application::career
         // T6.11 publicity (project_id, a day in release_at or 0 for now, a song's name in title)
         std::string material;     // poster, teaser, song, trailer, final_trailer
         std::int64_t item_id = 0; // something already planned
+        // T7.2 loans (amount_minor and months above; 0 pays everything back)
+        std::int64_t loan_id = 0;
+        // T7.4: the company to sell, enlarge or train; or the one to found (its name in title, its country in market_id)
+        std::int64_t business_id = 0;
+        std::string business_role; // effects, exhibitor, music
+        std::int64_t business_size = 0; // teams, screens, artists
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */

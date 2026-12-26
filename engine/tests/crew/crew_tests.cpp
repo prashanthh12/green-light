@@ -494,7 +494,7 @@ namespace
         ac::CareerService svc(root);
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Indie), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 20 && scalar(c, "PRAGMA user_version;") == 20, "schema 20");
+        CHECK(pc::latest_career_schema_version() == 22 && scalar(c, "PRAGMA user_version;") == 22, "schema 22");
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=31;") == "t6-crew-1/provisional", "the rules are recorded as provisional");
         const std::pair<const char*, std::int64_t> share[] = {{"cinematographer", ac::kCinematographersPct}, {"composer", ac::kComposersPct}, {"editor", ac::kEditorsPct}};
         for (const auto& [kind, pct] : share)
@@ -581,7 +581,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = old.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 20 && state_of(old).current_minute == now, "upgraded, at the same minute");
+        CHECK(scalar(c, "PRAGMA user_version;") == 22 && state_of(old).current_minute == now, "upgraded, at the same minute");
         CHECK(text_scalar(c, "SELECT (SELECT count(*) FROM talent_contract)||':'||(SELECT count(*) FROM talent_offer)||':'||(SELECT count(*) FROM project);") == expected, "everything kept");
         CHECK(text_scalar(c, "SELECT group_concat(id||role_kind||required,',') FROM (SELECT * FROM project_role WHERE role_kind NOT IN('cinematographer','composer','editor') ORDER BY id);") == roles, "the roles are as they were");
         CHECK(scalar(c, "SELECT count(*) FROM person_profession WHERE profession='composer';") > 0 && scalar(c, "SELECT count(*) FROM effects_house;") >= ac::kFewestHouses, "people and companies have joined");
@@ -663,7 +663,7 @@ namespace
             const std::int64_t star = quote(svc, fame(kind, "DESC"), player_of(svc), kind), fresh = quote(svc, fame(kind, "ASC"), player_of(svc), kind);
             CHECK(star > fresh && fresh > 0, std::string("the known ask for more: ") + kind);
         }
-        const std::int64_t actor = free_person(c, "actor", 3), dop = free_person(c, "cinematographer"), music = free_person(c, "composer"), cut = free_person(c, "editor");
+        const std::int64_t actor = free_person(c, "actor", 3), dop = free_person(c, "cinematographer"), music = free_person(c, "composer");
         CHECK(!offer(svc, project, "cinematographer", 1, actor).ok, "an actor cannot run the camera");
         CHECK(!offer(svc, project, "lead_actor", 1, dop).ok, "and nobody behind the camera is cast");
         ac::StudioArgs try_out;
@@ -671,7 +671,7 @@ namespace
         try_out.person_id = music;
         CHECK(!studio(svc, ac::StudioAction::Audition, try_out).ok, "nobody auditions behind the camera");
 
-        CHECK(ac::kComposerFilms > 1 && set_attr(c, dop, "craft", 9'000) && set_attr(c, music, "craft", 8'500) && set_attr(c, cut, "craft", 8'800), "craft");
+        CHECK(ac::kComposerFilms > 1 && set_attr(c, dop, "craft", 9'000) && set_attr(c, music, "craft", 8'500), "craft");
         ac::CareerService alone(fresh_dir("cw004b"));
         REQUIRE(twin(svc, root, alone, why));
         REQUIRE(hire(svc, project, "cinematographer", dop, why));
@@ -682,6 +682,8 @@ namespace
         REQUIRE(to_stage(svc, project, "shooting", why));
         const ac::CommandResult late = offer(svc, project, "cinematographer", 1, free_person(c, "cinematographer", 1));
         CHECK(!late.ok, "nobody takes over the camera once it runs");
+        const std::int64_t cut = free_person(c, "editor"); // rivals hire too, so whoever is free now
+        CHECK(set_attr(c, cut, "craft", 8'800), "craft");
         REQUIRE(hire(svc, project, "editor", cut, why)); // during shooting
         CHECK(scalar(c, "SELECT count(*) FROM resource_reservation WHERE project_id=" + n(project) + " AND person_id IN(" + n(dop) + "," + n(cut) + ") AND state='active';") >= 1, "their days are booked");
         REQUIRE(to_stage(svc, project, "release_ready", why));

@@ -144,8 +144,9 @@ func _bid_row(b: Dictionary) -> void:
 	var bargain := Button.new()
 	bargain.text = "Bargain…"
 	bargain.custom_minimum_size = Vector2(88, 36)
-	bargain.disabled = asked
-	bargain.tooltip_text = "Every company answers one lower price." if not asked else ("It is thinking about your price." if b.get("reply") == null else "Its price is final.")
+	var mine := int(b.get("house_mine", 0)) == 1
+	bargain.disabled = asked or mine
+	bargain.tooltip_text = "It belongs to you: what you pay less, it earns less." if mine else "Every company answers one lower price." if not asked else ("It is thinking about your price." if b.get("reply") == null else "Its price is final.")
 	bargain.pressed.connect(func() -> void: open_bargain(b))
 	row.add_child(bargain)
 	var take := Button.new()
@@ -159,7 +160,8 @@ func _bid_row(b: Dictionary) -> void:
 func bid_text(b: Dictionary) -> String:
 	var films := int(b.get("films", 0))
 	var late := int(b.get("late_films", 0))
-	var text := "%s. Reputation %d. " % [b.get("market_name", ""), int(CareerTheme.rounded(float(b.get("reputation", 0)) / 100.0))]
+	var text := "It belongs to you. " if int(b.get("house_mine", 0)) == 1 else ""
+	text += "%s. Reputation %d. " % [b.get("market_name", ""), int(CareerTheme.rounded(float(b.get("reputation", 0)) / 100.0))]
 	text += "No finished films yet. " if films == 0 else "%d film%s%s. " % [films, "" if films == 1 else "s", "" if late == 0 else ", %d late" % late]
 	text += "About %d days." % int(b.get("work_days", 0))
 	if b.get("asked_minor") != null:

@@ -184,10 +184,10 @@ Physical screens belong to cinemas, not movies. `screen_format` lists capabiliti
 **Implemented (T6.2, migration `010_ancillary_rights.sql`, provisional rules `t6-ancillary-1`, ADR 0013):**
 - `ancillary_buyer`: networks (one market each), record labels and goods companies, with their executive, tastes and reach. `company_role` gained `television`, `music` and `merchandise`.
 - `ancillary_talk`, `ancillary_offer`, `ancillary_offer_market`: the talks about one right. Offers are immutable. A film has at most one open talk per right and buyer.
-- `ancillary_grant`, `ancillary_market`: a signed agreement and its markets; a remake has a language instead. Like a streaming licence it is written as a draft, given its scope and signed, and cannot be changed or deleted afterwards. States: `signed`, `active`, `ended`, and `used` for a remake that was greenlit.
+- `ancillary_grant`, `ancillary_market`: a signed agreement and its markets. Like a streaming licence it is written as a draft, given its scope and signed, and cannot be changed or deleted afterwards. States: `signed`, `active`, `ended`. Rows of the kind `remake` (and the state `used`) only exist in careers from before T7.2 and have no effect any more.
 - `ancillary_payment`: both halves of the fee or advance and every royalty payment.
 - `ancillary_performance`, `ancillary_statement`, `tv_airing`: totals per agreement, and the immutable monthly statements and showings behind them.
-- `remake_project`: which agreement and which original a remake project uses. `project_plan.origin_kind` gained `remake`.
+- `remake_project`: unused since T7.2, when remakes were removed at the owner's request; it stays so that older careers open. A remake made before that is an ordinary film.
 - `audience_snapshot`: gained the source `soundtrack`.
 - Ledger accounts: `4810`, `4820`, `4830`, `4840`, `4900`, `5900` and `5950`.
 
@@ -396,7 +396,7 @@ The companion `schema_core.sql` is a fresh-database reference for T0–T4, not a
 | Valid version and release identity | Composite FK; engine checks approval, compatible screen, market certification |
 | Distributor terms belong to assigned run | Composite FK; engine checks role, signed/effective dates and sum of weights |
 | No exclusive OTT overlap | Engine transaction validation and the `rights_grant_no_overlap` trigger (T6.2) |
-| The same television, music, merchandise or remake right is not sold twice | Engine transaction validation and the `ancillary_grant_no_overlap` trigger (T6.2) |
+| The same television, music or merchandise right is not sold twice | Engine transaction validation and the `ancillary_grant_no_overlap` trigger (T6.2) |
 | No overlapping incompatible talent contracts | Engine transaction validation in future module |
 | Balanced journal | Core posting trigger; C++ checked arithmetic before posting |
 | Posted ledger immutable | Core triggers on entries and lines |
@@ -496,6 +496,22 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 - The triggers that keep days, settlements, reports and entries from being deleted still do. They let a row go only when what it belongs to is marked as condensed, and `line_condensed` takes the line off `account_total`, so a balance is the sum of its lines at every moment.
 - New indexes answer "who points to this row" for the rows that are deleted (`journal_reversal`, `obligation_entry`, `audition_entry`, `inbox_event`, `extra_show_request_shows`) and questions about one film or buyer (`release_run_by_project`, `rights_grant_by_spending`, `ancillary_grant_by_spending`).
 - Freed pages are used again; the file does not shrink.
+
+**The economy of a studio (T7.2, migration `021_studio_economy.sql`, ADR 0027):**
+- `studio_finance`: at most one row for a studio: bills it could not pay (`unpaid_minor`, `unpaid_since`) and, for a rival, since when its owners are closing it (`closing_since`).
+- `loan`: amount, rate, dates and number of parts, all fixed when it is taken; what is still owed, what is late, the interest charged so far; `open`, `repaid` or `written_off`. Triggers keep the terms and the row itself.
+- `owner_payment`: profit taken out of a studio. Never changed or deleted.
+- New accounts: `2100` bank loans, `2200` unpaid bills, `3100` profit to the owners, `5960` interest, `5970` offices and staff. Entries belong to the group `money:<company>`. Source keys: `loan:<id>`, `loan:<id>:<year>-<month>`, `running:<company>:<year>-<month>`, `owners:<id>`, `closing:<company>:…`.
+- `industry_change.detail` says why a studio closed (`owners`) and which new one is `wealthy`.
+- New indexes for questions that read a whole career: `pitch_by_previous`, `offer_by_role`, `award_result_by_day`.
+
+**Companies the player founds (T7.4, migration `022_owned_businesses.sql`, ADR 0029):**
+- `business_year`: what every effects company, cinema chain and founded label took in a full year, in tickets, with its size in that year and without the films of its own owner. Three years of it make a usual year.
+- `music_label`: how many artists a founded label has. The large labels of the world have no row.
+- `ownership`: who founded a company when and for how much, what was spent on it since, what it sent and what its owner paid for it, up to which entry its books are settled, and its open bills. A company has at most one open ownership (`ownership_now`). Triggers keep the terms, make an ended ownership final, and never let a row go. A founded company is an ordinary `company` with its role, and with a row in `effects_house`, `cinema_circuit`, `music_label` and `ancillary_buyer`, or `platform_profile` and `platform_market`.
+- `business_month`: the statement of one company and one month, in its own currency and in that of its owner. It never changes and never goes.
+- New accounts: `1500` companies owned, `4310` snacks, drinks and records, `4750` profit of companies, `4760` and `5990` gain or loss when one is sold, `5980` losses of companies. What members of a founded platform pay goes to `4700` like that of all platforms. Entries belong to the group `business:<ownership>`. Source keys: `business:<ownership>:founded`, `:opening`, `:<minute>`, `:<minute>:owner`, `:grown:…`, `:trained:…`, `:sold`, `:lost`, `:bills`.
+- An older career gets its last full year from the books when it is opened.
 
 ## 18. Verification and test scenarios
 

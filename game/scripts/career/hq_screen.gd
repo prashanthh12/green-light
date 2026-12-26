@@ -15,6 +15,8 @@ const ProfileDialog = preload("res://scripts/career/profile_dialog.gd")
 const AwardsPage = preload("res://scripts/career/awards_page.gd")
 const StreamingPage = preload("res://scripts/career/streaming_page.gd")
 const RightsPage = preload("res://scripts/career/rights_page.gd")
+const FinancesPage = preload("res://scripts/career/finances_page.gd")
+const OwnedBusinessesPage = preload("res://scripts/career/owned_businesses_page.gd")
 const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
@@ -30,7 +32,7 @@ const StageTrack = preload("res://components/stage_track.gd")
 const IndustryPage = preload("res://scripts/career/industry_page.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 
-const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const EVENT_LABELS := {
@@ -65,7 +67,6 @@ const EVENT_LABELS := {
 	"ancillary.ends": "A rights agreement ends",
 	"ancillary.payment": "Rights payment",
 	"ancillary.airing": "A film on television",
-	"ancillary.remake": "News about a remake",
 	"ancillary.monthly": "Sales reports and buyers' plans",
 	"franchise.turn": "Crossover talks",
 	"franchise.lapse": "A crossover offer lapses",
@@ -124,6 +125,8 @@ var selected_run_id: int = 0
 var _streaming = null
 var selected_license_movie_id: int = 0
 var _rights = null
+var _finances = null
+var _companies = null
 var _franchises = null
 var selected_rights_movie_id: int = 0
 var selected_franchise_id: int = 0
@@ -463,6 +466,8 @@ func show_page(idx: int) -> void:
 	_cinebook = null
 	_streaming = null
 	_rights = null
+	_finances = null
+	_companies = null
 	_franchises = null
 	_catalogue = null
 	_awards = null
@@ -470,25 +475,26 @@ func show_page(idx: int) -> void:
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
-	match _page_idx:
-		0: _page_home(_scrolled(page))
-		1: _page_inbox(page)
-		2: _page_calendar(page)
-		3: _page_news(page)
-		4: _page_productions(page)
-		5: _page_franchises(page)
-		6: _page_cinebook(page)
-		7: _page_box_office(page)
-		8: _page_catalogue(page)
-		9: _page_streaming(page)
-		10: _page_rights(page)
-		11: _page_awards(page)
-		12: _page_industry(page)
-		13: _page_world(page)
-		14: _page_companies(page)
-		15: _page_talent(page)
-		16: _page_films(page)
-		17: _page_finances(page)
+	match PAGES[_page_idx]:
+		"Home": _page_home(_scrolled(page))
+		"Inbox": _page_inbox(page)
+		"Calendar": _page_calendar(page)
+		"News": _page_news(page)
+		"Productions": _page_productions(page)
+		"Franchises": _page_franchises(page)
+		"CineBook": _page_cinebook(page)
+		"Box Office": _page_box_office(page)
+		"Back Catalogue": _page_catalogue(page)
+		"Streaming": _page_streaming(page)
+		"Other Rights": _page_rights(page)
+		"Owned Businesses": _page_owned_businesses(page)
+		"Awards": _page_awards(page)
+		"Industry": _page_industry(page)
+		"World": _page_world(page)
+		"Companies": _page_companies(page)
+		"Talent": _page_talent(page)
+		"Film Library": _page_films(page)
+		"Finances": _page_finances(page)
 
 
 # Home is a long dashboard: it scrolls instead of squeezing at large interface sizes.
@@ -546,6 +552,10 @@ func _refresh_page() -> void:
 		_streaming.refresh()
 	if _rights != null and is_instance_valid(_rights):
 		_rights.refresh()
+	if _finances != null and is_instance_valid(_finances):
+		_finances.refresh()
+	if _companies != null and is_instance_valid(_companies):
+		_companies.refresh()
 	if _franchises != null and is_instance_valid(_franchises):
 		_franchises.refresh()
 	if _catalogue != null and is_instance_valid(_catalogue):
@@ -713,7 +723,9 @@ func _home_slate(page: VBoxContainer) -> void:
 		say.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		say.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		say.add_theme_constant_override("separation", 10)
-		say.add_child(CareerTheme.heading("Your first poster goes here", 20))
+		var first := CareerTheme.heading("Your first poster goes here", 20)
+		first.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # large interface sizes leave little room
+		say.add_child(first)
 		say.add_child(CareerTheme.muted("Start a project of your own, or develop an idea a director brings you.", 14))
 		var go := Button.new()
 		go.text = "Open Productions"
@@ -968,22 +980,30 @@ func next_steps() -> Array:
 			steps.append({"text": "%d %s at the %s %d; the %s is on %s." % [int(e.get("my_nominations", 0)), "film(s) in competition" if fest2 else "nomination(s)",
 				e.get("body_name", ""), int(e.get("edition", 0)), "closing night" if fest2 else "ceremony", String(e.get("ceremony_at_date", ""))],
 				"page": "Awards", "button": "Lineup" if fest2 else "Nominees", "award_event_id": int(e.get("id", 0))})
+	for c in client.native.get_businesses().get("owned", []):
+		if int(c.get("unpaid_local_minor", 0)) > 0:
+			steps.append({"text": "Your company %s has open bills. Its creditors take it if they are still open on %s." % [c.get("name", ""), String(client.native.describe_minute(int(c.get("lost_at", 0))).get("date", ""))],
+				"warn": true, "page": "Owned Businesses", "button": "See Company"})
 	var micro := _cheapest_budget_minor()
-	if micro > 0 and int(_summary().get("available_minor", 0)) < micro and in_works == 0:
-		steps.append({"text": "Available cash no longer covers even a micro-budget film (about %s). Receipts from films in cinemas arrive each Thursday." % _home_money(micro), "warn": true})
+	var money: Dictionary = client.native.get_studio_money(0)
+	var late := 0
+	for l in money.get("loans", []):
+		late += int(l.get("overdue_minor", 0))
+	if int(money.get("unpaid_minor", 0)) > 0 or late > 0:
+		steps.append({"text": "The studio owes %s that should have been paid already." % _home_money(int(money.get("unpaid_minor", 0)) + late), "warn": true, "page": "Finances", "button": "See Finances"})
+	elif micro > 0 and int(_summary().get("available_minor", 0)) < micro and in_works == 0:
+		var lends := int(money.get("free_minor", 0))
+		steps.append({"text": "Available cash no longer covers even a micro-budget film (about %s). Receipts from films in cinemas arrive each Thursday.%s" % [_home_money(micro), " The bank would lend up to %s." % _home_money(lends) if lends > 0 else ""],
+			"warn": true, "page": "Finances", "button": "Ask the Bank" if lends > 0 else "See Finances"})
 	return steps
 
 
-# Television, music, merchandise and remakes: offers waiting for an answer, a remake to start, then one idea.
+# Television, music and merchandise: offers waiting for an answer, then one idea.
 func _rights_steps(steps: Array, films: Array) -> void:
 	for n in client.query({"kind": "rights_talks", "role": "waiting", "sort": "expires", "ascending": true, "limit": 5}).get("rows", []):
 		steps.append({"text": "%s has made an offer for the %s rights of %s, open until %s." % [n.get("other_name", ""),
 			String(RightsPage.KIND_LABELS.get(String(n.get("kind", "")), "")).to_lower(), n.get("title", ""), n.get("expires_at_date", "")],
 			"page": "Other Rights", "button": "See Offer", "movie_id": int(n.get("movie_id", 0))})
-	for g in client.query({"kind": "rights_deals", "role": "remakes", "limit": 20}).get("rows", []):
-		if String(g.get("state", "")) == "active" and g.get("remake_project_id") == null:
-			steps.append({"text": "You may remake %s in %s: greenlight it by %s." % [g.get("title", ""), g.get("language_name", ""), g.get("ends_at_date", "")],
-				"page": "Other Rights", "button": "Start the Remake", "movie_id": int(g.get("movie_id", 0))})
 	for f in films:
 		if String(f.get("stage", "")) != "catalogue":
 			continue
@@ -1084,6 +1104,9 @@ func _follow_step(st: Dictionary) -> void:
 		selected_award_event_id = int(st.get("award_event_id", 0))
 	if int(st.get("showcase_id", 0)) > 0:
 		selected_showcase_id = int(st.get("showcase_id", 0))
+	if String(st.get("page", "")) == "Finances":
+		open_finances(String(st.get("tab", "Bank")))
+		return
 	show_page_named(String(st.get("page", "Home")))
 	if int(st.get("cinebook_run", 0)) > 0:
 		_cinebook.open_film(int(st.get("cinebook_run", 0)), String(st.get("tab", "")))
@@ -1214,6 +1237,16 @@ func _show_mail(r: Dictionary) -> void:
 		show.text = "See Offer" if kind == "rights.offer" else "Open Other Rights"
 		show.pressed.connect(func() -> void: open_rights(about_id))
 		_inbox_actions.add_child(show)
+	elif kind.begins_with("money."):
+		var bank := Button.new()
+		bank.text = "Open Finances"
+		bank.pressed.connect(open_bank)
+		_inbox_actions.add_child(bank)
+	elif kind.begins_with("business."):
+		var mine := Button.new()
+		mine.text = "Open Your Companies"
+		mine.pressed.connect(func() -> void: show_page_named("Owned Businesses"))
+		_inbox_actions.add_child(mine)
 	elif kind.begins_with("franchise."):
 		var world = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var world_id := int(world.get("franchise_id", 0)) if world is Dictionary else 0
@@ -1426,7 +1459,7 @@ func rights():
 	return _rights
 
 
-## Opens Other Rights at one of the player's films or a film to remake (0: the overview).
+## Opens Other Rights at one of the player's films (0: the overview).
 func open_rights(movie_id: int) -> void:
 	if movie_id > 0:
 		selected_rights_movie_id = movie_id
@@ -1700,25 +1733,39 @@ func _page_films(page: VBoxContainer) -> void:
 
 
 func _page_finances(page: VBoxContainer) -> void:
-	var sm := _summary()
-	page.add_child(CareerTheme.heading("Finances", 24))
-	page.add_child(CareerTheme.muted("Double-entry books in %s. Opening capital is owner's equity; talent fees, production, marketing and development costs post here as they are paid. Theatrical receipts arrive weekly when distributors settle (TEST-ONLY settlement terms for now)." % sm.get("currency_code", ""), 13))
-	var grid := GridContainer.new()
-	grid.columns = 3
-	grid.add_theme_constant_override("h_separation", 12)
-	page.add_child(grid)
-	var cash := int(sm.get("cash_minor", 0))
-	var free := int(sm.get("available_minor", 0))
-	grid.add_child(CareerTheme.stat("Cash", String(sm.get("cash_text", "")), "", 22))
-	grid.add_child(CareerTheme.stat("Reserved for budgets", _home_money(cash - free), "", 22))
-	grid.add_child(CareerTheme.stat("Free to spend", String(sm.get("available_text", "")), "", 22))
-	_table(page, {"kind": "accounts"}, [
-		{"key": "code", "title": "Account", "sort": "code", "width": 80, "expand": false},
-		{"key": "name", "title": "Name", "width": 200},
-		{"key": "currency_code", "title": "Currency", "width": 80, "spare": 1},
-		{"key": "kind", "title": "Type", "width": 100, "labels": {"asset": "Asset", "liability": "Liability", "equity": "Equity", "revenue": "Revenue", "expense": "Expense"}},
-		{"key": "balance_minor", "title": "Balance", "fmt": "money_exact", "natural_sign": true, "width": 200},
-	], "code", true)
+	_finances = FinancesPage.new()
+	page.add_child(_finances)
+	_finances.setup(self)
+
+
+func finances():
+	return _finances
+
+
+func open_finances(section: String) -> void:
+	show_page_named("Finances")
+	_finances.show_section(section)
+
+
+func _page_owned_businesses(page: VBoxContainer) -> void:
+	_companies = OwnedBusinessesPage.new()
+	page.add_child(_companies)
+	_companies.setup(self)
+
+
+func companies():
+	return _companies
+
+
+## Every month of one company of the studio, on the Finances page.
+func open_subsidiary(ownership: int) -> void:
+	open_finances("Subsidiaries")
+	_finances.show_statements(ownership, true)
+
+
+## The loans and the bills on the Finances page.
+func open_bank() -> void:
+	open_finances("Bank")
 
 
 # ------------------------------------------------------------------ actions

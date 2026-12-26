@@ -584,7 +584,7 @@ namespace greenlight::application::career
         bool effects_house_of(SqliteConnection& conn, std::int64_t movie, std::int64_t& out, std::string* e)
         {
             out = 0;
-            Sql q(conn, "SELECT k.house_id FROM effects_contract k JOIN movie mv ON mv.project_id=k.project_id WHERE mv.id=? AND k.status='delivered';");
+            Sql q(conn, "SELECT k.house_id FROM effects_contract k JOIN movie mv ON mv.project_id=k.project_id WHERE mv.id=? AND k.status<>'cancelled' AND k.status='delivered';");
             q.i(movie);
             if (q.next()) out = q.col_i(0);
             return q.ok() ? true : q.fail_into(e);

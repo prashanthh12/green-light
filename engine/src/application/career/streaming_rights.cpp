@@ -1,5 +1,6 @@
 #include "streaming_rights.h"
 
+#include "businesses.h"
 #include "film_facts.h"
 #include "release_operations.h"
 #include "world_data_pack.h"
@@ -56,6 +57,7 @@ namespace greenlight::application::career
             std::string genre1;
             std::string genre2;
             std::int64_t launched_at = 0;
+            std::int64_t owner = 0; // the studio that founded it and still has it; 0 for all the others
             std::map<std::int64_t, std::int64_t> subscribers; // by market
             /** Its members, each counted by what a ticket is worth where they live. */
             std::int64_t members_worth(const std::map<std::int64_t, MarketFacts>& markets) const
@@ -71,7 +73,8 @@ namespace greenlight::application::career
             out.reset();
             {
                 Sql q(conn,
-                    "SELECT c.id,c.name,c.operating_currency,c.status='active',f.executive,f.genre1,f.genre2,f.launched_at,c.home_market_id "
+                    "SELECT c.id,c.name,c.operating_currency,c.status='active',f.executive,f.genre1,f.genre2,f.launched_at,c.home_market_id,"
+                    "COALESCE((SELECT o.owner_id FROM ownership o WHERE o.company_id=c.id AND o.ended_at IS NULL),0) "
                     "FROM platform_profile f JOIN company c ON c.id=f.company_id WHERE c.id=?;");
                 q.i(id);
                 if (q.next())
@@ -86,6 +89,7 @@ namespace greenlight::application::career
                     p.genre2 = q.col_t(6);
                     p.launched_at = q.col_i(7);
                     p.home = q.col_i(8);
+                    p.owner = q.col_i(9);
                     out = std::move(p);
                 }
                 if (!q.ok()) return q.fail_into(e);
@@ -150,6 +154,9 @@ namespace greenlight::application::career
             return q.ok() ? true : q.fail_into(e);
         }
 
+        /** Nobody signs anything smaller. */
+        std::int64_t least(const std::map<std::int64_t, MarketFacts>& markets) { return kMinDealTickets * money_scale_of(markets); }
+
         bool appraise(SqliteConnection& conn, const Film& f, const Platform& p, const std::map<std::int64_t, MarketFacts>& markets, const LicenseTerms& t,
                       LicenseAppraisal& out, std::string* e)
         {
@@ -194,6 +201,8 @@ namespace greenlight::application::career
             for (std::int64_t i = 0; i < others; ++i) fair = scaled(fair, kSharedTitleBp, 10'000);
             if (out.premiere) fair = scaled(fair, kPremiereBp, 10'000);
             if (out.unseen && !screened) fair = scaled(fair, kUnseenBp, 10'000);
+            // The player's platform starts with few members. Its people pay the least anybody signs for, rather than get no films at all.
+            if (p.owner != 0 && out.views_year > 0) fair = std::max(fair, least(markets));
             out.fair_tickets = fair;
             out.fair_minor = paid_in(markets, fair, p.home, f.owner_market);
             return true;
@@ -214,8 +223,11 @@ namespace greenlight::application::career
             return scaled(v, 10'000, 10'000 + t.bonus_bp * 3 / 10);
         }
 
-        /** Nobody signs anything smaller. */
-        std::int64_t least(const std::map<std::int64_t, MarketFacts>& markets) { return kMinDealTickets * money_scale_of(markets); }
+        /** What members pay a platform of the player's own in a year. An old career, with its small amounts of money, has small platforms too. */
+        std::int64_t year_of_members(const std::map<std::int64_t, MarketFacts>& markets, std::int64_t worth)
+        {
+            return scaled(scaled(worth * 12, kSubscriptionTicketsBp, 10'000), money_scale_of(markets), kMoneyScale);
+        }
 
         std::int64_t film_budget_tickets(const Platform& p, const std::map<std::int64_t, MarketFacts>& markets) // a month
         {
@@ -228,9 +240,22 @@ namespace greenlight::application::career
         {
             std::int64_t price = 0, spent = 0;
             if (!tickets_worth(conn, p.id, 1, price, e)) return false;
-            Sql q(conn, "SELECT COALESCE(sum(platform_fee_minor),0) FROM rights_grant WHERE grantee_id=? AND state<>'draft' AND signed_at>?;");
-            q.i(p.id).i(now - 365 * kDay);
+            Sql q(conn, "SELECT COALESCE(sum(platform_fee_minor),0) FROM rights_grant WHERE grantee_id=? AND state<>'draft' AND signed_at>? AND grantor_id<>?;");
+            q.i(p.id).i(now - 365 * kDay).i(p.owner); // what the player's own films cost is the player's decision
             if (!q.one(spent, e)) return false;
+            if (p.owner != 0)
+            {
+                // Part of what comes in, in the beginning part of its first money, and never more than half of what it has.
+                std::int64_t cash = 0;
+                if (!pc::available_cash(conn, p.id, p.currency, cash, e)) return false;
+                std::vector<StreamingCountry> known;
+                if (!streaming_countries(conn, now, p.home, known, e)) return false;
+                std::int64_t all = 0;
+                for (const StreamingCountry& s : known) all += p.subscribers.count(s.market_id) != 0U ? s.year : 0;
+                const std::int64_t year = std::max(year_of_members(markets, p.members_worth(markets)) * kPlatformFilmsPct / 100, scaled(all, kPlatformFilmsLeastBp, 10'000));
+                out = std::max<std::int64_t>(0, std::min(cash / 2, year * price - spent) / std::max<std::int64_t>(1, price));
+                return true;
+            }
             out = std::max<std::int64_t>(0, film_budget_tickets(p, markets) * 12 - spent / std::max<std::int64_t>(1, price));
             return true;
         }
@@ -1045,26 +1070,68 @@ namespace greenlight::application::career
             return a + (streaming_adoption_bp(mature_bp, d.year + 1) - a) * static_cast<std::int64_t>(d.month - 1U) / 12;
         }
 
-        bool count_subscribers(SqliteConnection& conn, core::random::RandomEngine& rng, std::int64_t now, std::string* e)
+        std::int64_t members_of_all(std::int64_t population, std::int64_t adoption_bp) { return scaled(population, adoption_bp, 10'000) * (100 - kUnsimulatedServicesPct) / 100; }
+
+        /**
+         * People join the player's platform for the films they want to see there, and for its name. Its share of a country moves a third of the
+         * way towards what its films are good for, every time members are counted.
+         */
+        bool move_own_shares(SqliteConnection& conn, std::int64_t now, std::string* e)
         {
             struct Row
             {
-                std::int64_t platform_id, market_id, share, mature, population;
+                std::int64_t platform_id, market_id, share, reputation, wanted;
             };
             std::vector<Row> rows;
             {
+                // How many of its films one member wants to see (in millionths of a film); shared films and those of the year before count half.
                 Sql q(conn,
-                    "SELECT pm.platform_id,pm.market_id,pm.share_bp,ms.adoption_bp,s.population FROM platform_market pm "
-                    "JOIN platform_profile f ON f.company_id=pm.platform_id AND f.launched_at<=? JOIN market_streaming ms ON ms.market_id=pm.market_id "
-                    "JOIN market_snapshot s ON s.market_id=pm.market_id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=pm.market_id) "
-                    "ORDER BY pm.platform_id,pm.market_id;");
-                q.i(now);
+                    "SELECT pm.platform_id,pm.market_id,pm.share_bp,co.reputation,COALESCE((SELECT sum(t.awareness*t.interest_ppm/10000*(1+g.exclusive)/2/(1+(g.starts_at<?1))) FROM rights_grant g "
+                    "JOIN streaming_title t ON t.grant_id=g.id AND t.market_id=pm.market_id WHERE g.grantee_id=pm.platform_id AND g.state='streaming'),0) "
+                    "FROM ownership o JOIN platform_market pm ON pm.platform_id=o.company_id JOIN company co ON co.id=o.company_id WHERE o.kind='ott' AND o.ended_at IS NULL ORDER BY pm.platform_id,pm.market_id;");
+                q.i(now - 365 * kDay);
                 while (q.next()) rows.push_back(Row{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4)});
                 if (!q.ok()) return q.fail_into(e);
             }
             for (const Row& r : rows)
             {
-                std::int64_t n = scaled(r.population, adoption_now(r.mature, now), 10'000) * (100 - kUnsimulatedServicesPct) / 100;
+                const std::int64_t target = std::max(kPlatformLeastShareBp, scaled(platform_share_bp(r.wanted), 5'000 + r.reputation / 2, 10'000));
+                Sql u(conn, "UPDATE platform_market SET share_bp=? WHERE platform_id=? AND market_id=?;");
+                u.i(r.share + (target - r.share) / 3).i(r.platform_id).i(r.market_id);
+                if (!u.exec(e)) return false;
+            }
+            return true;
+        }
+
+        bool count_subscribers(SqliteConnection& conn, core::random::RandomEngine& rng, std::int64_t now, std::string* e)
+        {
+            if (!move_own_shares(conn, now, e)) return false;
+            struct Row
+            {
+                std::int64_t platform_id, market_id, share, mature, population;
+                bool founded;
+            };
+            std::vector<Row> rows;
+            std::map<std::int64_t, std::int64_t> taken; // by platforms the player founded: the others share what is left
+            {
+                Sql q(conn,
+                    "SELECT pm.platform_id,pm.market_id,pm.share_bp,ms.adoption_bp,s.population,EXISTS(SELECT 1 FROM ownership o WHERE o.company_id=pm.platform_id) FROM platform_market pm "
+                    "JOIN platform_profile f ON f.company_id=pm.platform_id AND f.launched_at<=? JOIN market_streaming ms ON ms.market_id=pm.market_id "
+                    "JOIN market_snapshot s ON s.market_id=pm.market_id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=pm.market_id) "
+                    "ORDER BY pm.platform_id,pm.market_id;");
+                q.i(now);
+                while (q.next()) rows.push_back(Row{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5) != 0});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            for (const Row& r : rows)
+            {
+                if (r.founded) taken[r.market_id] += r.share;
+            }
+            for (const Row& r : rows)
+            {
+                std::int64_t n = members_of_all(r.population, adoption_now(r.mature, now));
+                const auto t = taken.find(r.market_id);
+                if (!r.founded && t != taken.end()) n = scaled(n, std::max<std::int64_t>(1'000, 10'000 - t->second), 10'000);
                 n = scaled(scaled(n, r.share, 10'000), uniform_i64(rng, 9'900, 10'100), 10'000);
                 Sql ins(conn, "INSERT OR IGNORE INTO platform_subscribers(platform_id,market_id,at_minute,subscribers) VALUES(?,?,?,?);");
                 ins.i(r.platform_id).i(r.market_id).i(now).i(n);
@@ -1076,6 +1143,7 @@ namespace greenlight::application::career
         /** A month of subscriptions. What is not needed for film licences runs the service and pays for everything else on it. */
         bool book_subscriptions(StudioContext& ctx, const Platform& p, const std::map<std::int64_t, MarketFacts>& markets, std::string* e)
         {
+            if (p.owner != 0) return true; // its books are closed with those of the player's other companies (businesses.cpp)
             SqliteConnection& conn = ctx.conn();
             const std::int64_t tickets = scaled(p.members_worth(markets), kSubscriptionTicketsBp, 10'000);
             std::int64_t revenue = 0, budget = 0, available = 0;
@@ -1111,11 +1179,11 @@ namespace greenlight::application::career
                 Sql q(conn,
                     "SELECT g.movie_id,pr.lead_company_id,g.expected_views,(SELECT COALESCE(sum(t.views),0) FROM streaming_title t WHERE t.grant_id=g.id) "
                     "FROM rights_grant g JOIN movie mv ON mv.id=g.movie_id JOIN project pr ON pr.id=mv.project_id JOIN company co ON co.id=pr.lead_company_id "
-                    "WHERE g.grantee_id=? AND g.state='streaming' AND g.ends_at>? AND g.ends_at<=? AND co.status='active' "
+                    "WHERE g.grantee_id=? AND g.state='streaming' AND g.ends_at>? AND g.ends_at<=? AND co.status='active' AND co.id<>? " // its owner comes to it
                     "AND NOT EXISTS(SELECT 1 FROM rights_grant n WHERE n.movie_id=g.movie_id AND n.grantee_id=g.grantee_id AND n.starts_at>=g.ends_at) "
                     "AND NOT EXISTS(SELECT 1 FROM license_negotiation k WHERE k.movie_id=g.movie_id AND k.platform_id=g.grantee_id "
                     " AND (k.status='open' OR (k.kind='renewal' AND k.opened_at>?))) ORDER BY g.ends_at,g.id;");
-                q.i(p.id).i(now + 45 * kDay).i(now + 90 * kDay).i(now - kPlatformRetryDays * kDay);
+                q.i(p.id).i(now + 45 * kDay).i(now + 90 * kDay).i(p.owner).i(now - kPlatformRetryDays * kDay);
                 while (q.next())
                 {
                     if (q.col_i(3) * 10 >= q.col_i(2) * 6) ending.emplace_back(q.col_i(0), q.col_i(1));
@@ -1135,12 +1203,12 @@ namespace greenlight::application::career
                 Sql q(conn,
                     "SELECT mv.id,pr.lead_company_id FROM movie mv JOIN project pr ON pr.id=mv.project_id JOIN company co ON co.id=pr.lead_company_id "
                     "LEFT JOIN historical_release h ON h.movie_id=mv.id "
-                    "WHERE co.status='active' AND (h.released_at>=? OR (pr.origin='career' AND pr.stage IN('released','catalogue') "
+                    "WHERE co.status='active' AND co.id<>? AND (h.released_at>=? OR (pr.origin='career' AND pr.stage IN('released','catalogue') "
                     " AND EXISTS(SELECT 1 FROM release_run r WHERE r.movie_id=mv.id AND r.status IN('playing','completed') AND r.release_at<=?))) "
                     "AND NOT EXISTS(SELECT 1 FROM rights_grant g WHERE g.movie_id=mv.id AND g.ends_at>? AND (g.exclusive=1 OR g.grantee_id=?)) "
                     "AND NOT EXISTS(SELECT 1 FROM license_negotiation k WHERE k.movie_id=mv.id AND (k.status='open' OR (k.platform_id=? AND k.opened_at>?))) "
                     "ORDER BY mv.id DESC LIMIT ?;");
-                q.i(now - kHistoryYears * 365 * kDay).i(now - 14 * kDay).i(now).i(p.id).i(p.id).i(now - kPlatformRetryDays * kDay).i(kCandidates);
+                q.i(p.owner).i(now - kHistoryYears * 365 * kDay).i(now - 14 * kDay).i(now).i(p.id).i(p.id).i(now - kPlatformRetryDays * kDay).i(kCandidates);
                 while (q.next()) films.emplace_back(q.col_i(0), q.col_i(1));
                 if (!q.ok()) return q.fail_into(e);
             }
@@ -1162,7 +1230,7 @@ namespace greenlight::application::career
                 t.languages.assign(languages.begin(), languages.end());
                 LicenseAppraisal a;
                 if (!appraise(conn, *f, p, markets, t, a, e)) return false;
-                if (a.fair_tickets >= 2 * least(markets) && a.fair_tickets <= left) found.push_back(Candidate{a.fair_tickets, movie, producer});
+                if (a.fair_tickets >= (p.owner != 0 ? 1 : 2) * least(markets) && a.fair_tickets <= left) found.push_back(Candidate{a.fair_tickets, movie, producer});
             }
             std::sort(found.begin(), found.end(), [](const Candidate& x, const Candidate& y)
             {
@@ -1171,7 +1239,7 @@ namespace greenlight::application::career
             std::int64_t opened = 0;
             for (const Candidate& c : found)
             {
-                if (opened >= kOffersPerMonth) break;
+                if (opened >= (p.owner != 0 ? kPlatformOffersPerMonth : kOffersPerMonth)) break;
                 if (c.value > left || uniform_i64(ctx.rng(), 0, 99) >= 55) continue;
                 Negotiation n;
                 if (!open_negotiation(ctx, c.movie_id, p.id, c.producer_id, "platform", n, e) || !schedule_turn(ctx, n.id, 0, 1, 20, e)) return false;
@@ -1185,6 +1253,82 @@ namespace greenlight::application::career
     // =====================================================================
     // Public rules
     // =====================================================================
+
+    bool streaming_countries(SqliteConnection& conn, std::int64_t now, std::int64_t base, std::vector<StreamingCountry>& out, std::string* e)
+    {
+        out.clear();
+        std::map<std::int64_t, MarketFacts> markets;
+        if (!load_markets(conn, markets, e)) return false;
+        Sql q(conn, "SELECT market_id,adoption_bp FROM market_streaming ORDER BY market_id;");
+        while (q.next())
+        {
+            const auto m = markets.find(q.col_i(0));
+            if (m == markets.end()) continue;
+            StreamingCountry c;
+            c.market_id = m->first;
+            c.name = m->second.name;
+            c.members = members_of_all(m->second.population, adoption_now(q.col_i(1), now));
+            c.grown = members_of_all(m->second.population, q.col_i(1));
+            c.year = year_of_members(markets, counted_in(markets, c.members, c.market_id, base));
+            c.grown_year = year_of_members(markets, counted_in(markets, c.grown, c.market_id, base));
+            out.push_back(std::move(c));
+        }
+        if (!q.ok()) return q.fail_into(e);
+        std::stable_sort(out.begin(), out.end(), [](const StreamingCountry& a, const StreamingCountry& b) { return a.grown_year > b.grown_year; });
+        return true;
+    }
+
+    bool platform_audience(SqliteConnection& conn, std::int64_t platform_id, PlatformAudience& out, std::string* e)
+    {
+        out = PlatformAudience{};
+        std::optional<Platform> p;
+        std::map<std::int64_t, MarketFacts> markets;
+        if (!load_platform(conn, platform_id, p, e) || !load_markets(conn, markets, e)) return false;
+        if (!p.has_value()) return fail(e, "Unknown streaming platform.");
+        for (const auto& [market, members] : p->subscribers)
+        {
+            out.markets.push_back(market);
+            out.members += members;
+        }
+        out.year = year_of_members(markets, p->members_worth(markets));
+        Sql q(conn, "SELECT count(*),COALESCE(sum(grantor_id=?),0) FROM rights_grant WHERE grantee_id=? AND state='streaming';");
+        q.i(p->owner).i(platform_id);
+        if (!q.next()) return q.ok() ? fail(e, "Films of a platform could not be counted.") : q.fail_into(e);
+        out.titles = q.col_i(0);
+        out.own_titles = q.col_i(1);
+        return true;
+    }
+
+    bool open_platform_in(StudioContext& ctx, std::int64_t platform_id, std::int64_t market_id, std::string* e)
+    {
+        SqliteConnection& conn = ctx.conn();
+        std::vector<StreamingCountry> countries;
+        if (!streaming_countries(conn, ctx.now(), market_id, countries, e)) return false;
+        const auto c = std::find_if(countries.begin(), countries.end(), [&](const StreamingCountry& x) { return x.market_id == market_id; });
+        if (c == countries.end()) return fail(e, "Country not found.");
+        Sql m(conn, "INSERT INTO platform_market(platform_id,market_id,share_bp) VALUES(?,?,?);");
+        m.i(platform_id).i(market_id).i(kPlatformFirstShareBp);
+        Sql s(conn, "INSERT INTO platform_subscribers(platform_id,market_id,at_minute,subscribers) VALUES(?,?,?,?);");
+        s.i(platform_id).i(market_id).i(ctx.now()).i(scaled(c->members, kPlatformFirstShareBp, 10'000));
+        return m.exec(e) && s.exec(e);
+    }
+
+    bool open_platform(StudioContext& ctx, std::int64_t company_id, std::int64_t home_market_id, const std::vector<std::int64_t>& markets, std::string* e)
+    {
+        SqliteConnection& conn = ctx.conn();
+        core::random::RandomEngine rng(core::hash::derive_seed32(ctx.state().seed, "business.platform", static_cast<std::uint64_t>(company_id)));
+        const auto& genres = genre_catalogue();
+        const std::uint32_t first = uniform_index(rng, genres.size());
+        const std::uint32_t second = (first + 1U + uniform_index(rng, genres.size() - 1U)) % static_cast<std::uint32_t>(genres.size());
+        Sql ins(conn, "INSERT INTO platform_profile(company_id,executive,genre1,genre2,launched_at,rule_version_id) VALUES(?,?,?,?,?,?);");
+        ins.i(company_id).t(make_person_name(rng, name_style_of_market(conn, home_market_id))).t(genres[first].code).t(genres[second].code).i(cal::start_of_day(ctx.now())).i(kRuleStreaming);
+        if (!ins.exec(e)) return false;
+        for (std::int64_t m : markets)
+        {
+            if (!open_platform_in(ctx, company_id, m, e)) return false;
+        }
+        return true;
+    }
 
     std::int64_t streaming_adoption_bp(std::int64_t mature_bp, std::int32_t year) noexcept
     {
@@ -1339,6 +1483,17 @@ namespace greenlight::application::career
         q.i(movie_id).i(platform_id);
         if (q.next()) out.open_negotiation_id = q.col_i(0);
         if (!q.ok()) return q.fail_into(e);
+        if (platform->owner == company_id)
+        {
+            out.own = true;
+            std::int64_t cash = 0;
+            ExchangeQuote rate;
+            if (!pc::available_cash(conn, platform->id, platform->currency, cash, e) || !exchange_quote(conn, platform->currency, out.currency, rate, e)) return false;
+            if (!rate.convert(std::max<std::int64_t>(0, cash), out.can_pay_minor)) out.can_pay_minor = 0;
+            const std::int64_t asked = terms.fee_minor + scaled(terms.fee_minor, terms.bonus_bp, 10'000);
+            if (asked > out.can_pay_minor && out.problem.empty()) out.problem = platform->name + " has only " + money(conn, out.can_pay_minor, out.currency) + ". Ask for a smaller fee.";
+            return true;
+        }
         // The dialog says so before an offer is written, not after it is sent.
         return out.open_negotiation_id > 0 || !out.problem.empty() || talks_pause(conn, movie_id, platform_id, platform->name, now, out.problem, e);
     }
@@ -1362,6 +1517,7 @@ namespace greenlight::application::career
         if (!check_terms(conn, film, platform, markets, terms, ctx.now(), kMinLicenseLeadDays, why, &e)) return from_error(e);
         if (!why.empty()) return OpResult::error("invalid_command", why);
 
+        const bool own = platform->owner == actor;
         std::int64_t open_id = 0;
         {
             Sql q(conn, "SELECT id FROM license_negotiation WHERE movie_id=? AND platform_id=? AND status='open';");
@@ -1385,7 +1541,7 @@ namespace greenlight::application::career
         else
         {
             std::string pause;
-            if (!talks_pause(conn, movie_id, platform_id, platform->name, ctx.now(), pause, &e)) return from_error(e);
+            if (!own && !talks_pause(conn, movie_id, platform_id, platform->name, ctx.now(), pause, &e)) return from_error(e);
             if (!pause.empty()) return OpResult::error("invalid_stage", pause);
             Negotiation fresh;
             if (!open_negotiation(ctx, movie_id, platform_id, actor, "producer", fresh, &e)) return from_error(e);
@@ -1395,6 +1551,17 @@ namespace greenlight::application::career
         LicenseAppraisal a;
         if (!studio_detail::load_company(conn, actor, owner, &e) || !appraise(conn, *film, *platform, markets, terms, a, &e)) return from_error(e);
         if (!put_offer(ctx, *n, true, false, terms, a, owner.currency, &e)) return from_error(e);
+        if (own)
+        {
+            // There is no bargaining with oneself: the studio's own platform signs at once whatever it can pay for (ADR 0029).
+            std::optional<Offer> o;
+            std::string refused;
+            std::int64_t grant_id = 0;
+            if (!latest_offer(conn, n->id, o, &e) || !sign_license(ctx, *n, *o, refused, grant_id, &e)) return from_error(e);
+            if (!refused.empty()) return OpResult::error("insufficient_funds", refused);
+            if (!notify_signed(ctx, *n, *o, grant_id, "Your own platform takes the film.", &e)) return from_error(e);
+            return OpResult::success(grant_id, "{\"negotiation_id\":" + num(n->id) + ",\"grant_id\":" + num(grant_id) + ",\"fee_minor\":" + num(terms.fee_minor) + "}");
+        }
         return OpResult::success(n->id, "{\"negotiation_id\":" + num(n->id) + ",\"fee_minor\":" + num(terms.fee_minor) + "}");
     }
 
@@ -1637,7 +1804,8 @@ namespace greenlight::application::career
             std::int64_t interest = interest_ppm(appeal, *platform, film->genre) * uniform_i64(ctx.rng(), 85, 115) / 100;
             interest = scaled(interest, language_bp(*film, markets.at(m).language, t.languages), 10'000);
             interest = clampv(scaled(interest, freshness_at(*film, now), 10'000), 0, 1'000'000);
-            const std::int64_t awareness = clampv(known_in(*film, markets, m) + promotion_bp(g->exclusive, g->premiere) + uniform_i64(ctx.rng(), -300, 300), 100, 10'000);
+            std::int64_t awareness = clampv(known_in(*film, markets, m) + promotion_bp(g->exclusive, g->premiere) + uniform_i64(ctx.rng(), -300, 300), 100, 10'000);
+            if (platform->owner == g->producer_id) awareness = std::min<std::int64_t>(10'000, awareness * kOwnTitlesPct / 100); // on the first page of its owner's platform
             Sql ins(conn,
                 "INSERT INTO streaming_title(grant_id,market_id,awareness,interest_ppm,satisfaction,completion_bp,reported_until) VALUES(?,?,?,?,?,?,?);");
             ins.i(g->id).i(m).i(awareness).i(interest).i(satisfaction).i(clampv(completion_for(satisfaction) + uniform_i64(ctx.rng(), -200, 200), 500, 9'800)).i(now);

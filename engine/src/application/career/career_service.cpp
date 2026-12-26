@@ -1,9 +1,11 @@
 #include "career_service.h"
 
 #include "awards.h"
+#include "businesses.h"
 #include "cinebook.h"
 #include "crew.h"
 #include "publicity.h"
+#include "studio_economy.h"
 #include "premium_formats.h"
 #include "ancillary_rights.h"
 #include "franchises.h"
@@ -297,6 +299,8 @@ namespace greenlight::application::career
             if (!ensure_cinebook(conn, &e)) return e;
             if (!ensure_crew(conn, &e)) return e;
             if (!ensure_publicity(conn, &e)) return e;
+            if (!ensure_studio_economy(conn, &e)) return e;
+            if (!ensure_businesses(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -424,6 +428,16 @@ namespace greenlight::application::career
             return fail(error_message, e);
         }
         if (!ensure_publicity(writer_, &e)) // careers that predate T6.11
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_studio_economy(writer_, &e)) // careers that predate T7.2
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_businesses(writer_, &e)) // careers that predate T7.4
         {
             close_career();
             return fail(error_message, e);

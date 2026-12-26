@@ -76,6 +76,13 @@ namespace godot
         Dictionary get_crossover_quote(int64_t film_id);
         Dictionary get_effects_options(int64_t project_id);
         Dictionary get_publicity_options(int64_t project_id);
+        Dictionary get_studio_money(int64_t amount_minor);
+        Dictionary get_finance_report(const String &period);
+        Dictionary get_film_finance(int64_t project_id);
+        Dictionary get_finance_forecast();
+        Dictionary get_finance_months();
+        Dictionary get_businesses();
+        Dictionary get_founding_quote(const String &role, int64_t market_id, int64_t size);
         int64_t submit_export(const String &destination_path);
         int64_t submit_import(const String &source_path, bool replace_existing = false);
         void request_cancel();
