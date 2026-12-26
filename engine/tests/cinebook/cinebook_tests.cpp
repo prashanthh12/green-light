@@ -27,6 +27,7 @@
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
 #include "../support/exchange_checks.h"
+#include "../support/archive_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -428,33 +429,35 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM settlement WHERE gross_minor<>tax_minor+net_minor OR net_minor<>exhibitor_minor+distributor_minor+producer_minor;") == 0,
               "every settlement adds up");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
                   "OR s.admissions<>(SELECT COALESCE(sum(d.admissions),0) FROM show_day d WHERE d.settlement_id=s.id) "
-                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id);") == 0,
+                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id));") == 0,
               "settlements equal the show days they cover");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.gross_minor<>(SELECT COALESCE(sum(gross_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.tax_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='tax') "
                   "OR s.distributor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='distributor') "
-                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer');") == 0,
+                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer'));") == 0,
               "settlement lines add up to their settlement");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND l.amount_minor<>"
+                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND s.settled_at>=(SELECT detail_from FROM archive_rule) AND l.amount_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':exh:'||l.circuit_id AND a.code='4300');") == 0,
               "each exhibitor's share is booked as exhibition revenue");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.distributor_minor<>"
+                  "SELECT count(*) FROM settlement s WHERE s.settled_at>=(SELECT detail_from FROM archive_rule) AND s.distributor_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':dist' AND a.code='4200');") == 0,
               "each distributor commission is booked");
+        const std::string condensed = archive_checks::problem(c);
+        CHECK(condensed.empty(), "what was condensed adds up: " + condensed);
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(s.producer_home_minor),0) FROM settlement s "
                   "JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=r.id);") == 0,
               "producer receipts equal settled producer shares");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
+                  "SELECT count(*) FROM release_run r WHERE r.release_at>=(SELECT detail_from FROM archive_rule) AND r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
                   "JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id JOIN company co ON co.id=r.producer_id "
                   "WHERE e.business_group='release:'||r.id AND e.company_id=r.producer_id AND a.code='1000' AND e.currency_code=co.operating_currency);") == 0,
               "producer cash received equals receipts");
@@ -679,7 +682,7 @@ namespace
         Opening o;
         REQUIRE(opening_fixture(svc, o, false, 4000, 5000, why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 19 && scalar(c, "PRAGMA user_version;") == 19, "schema 19");
+        CHECK(pc::latest_career_schema_version() == 22 && scalar(c, "PRAGMA user_version;") == 22, "schema 22");
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=29;") == "t6-cinebook-1/provisional", "the rules are recorded as provisional");
         REQUIRE(advance_to(svc, o.release + 12 * kDay, why));
         REQUIRE(check_cinebook(c, why));
@@ -725,7 +728,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& k = old.writer();
-        CHECK(scalar(k, "PRAGMA user_version;") == 19 && scalar(k, "SELECT count(*) FROM rule_version WHERE id=29;") == 1, "upgraded");
+        CHECK(scalar(k, "PRAGMA user_version;") == 22 && scalar(k, "SELECT count(*) FROM rule_version WHERE id=29;") == 1, "upgraded");
         CHECK(text_scalar(k, sums) == expected && !expected.empty(), "counters filled from the bookings: " + expected + " / " + text_scalar(k, sums));
         CHECK(state_of(old).current_minute == now && scalar(k, "SELECT count(*) FROM extra_show_request;") == 0, "nothing made up about the past");
         REQUIRE(advance_days(old, 10, why));

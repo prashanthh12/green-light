@@ -1,5 +1,6 @@
 #include "release_operations.h"
 #include "awards.h"
+#include "businesses.h"
 #include "crew.h"
 
 #include "cinebook.h"
@@ -210,15 +211,16 @@ namespace greenlight::application::career
             std::int64_t market_id = 0;
             std::int64_t screens = 0;
             std::int64_t avg_seats = 0;
+            std::int64_t owner_id = 0; // the studio it belongs to (T7.4)
         };
 
         bool load_circuits(SqliteConnection& conn, std::map<std::int64_t, std::vector<Circuit>>& by_market, std::string* e)
         {
             by_market.clear();
             Sql q(conn,
-                "SELECT ci.id,ci.exhibitor_id,ci.market_id,ci.screens,ci.avg_seats FROM cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id "
-                "WHERE co.status='active' ORDER BY ci.market_id,ci.id;");
-            while (q.next()) by_market[q.col_i(2)].push_back(Circuit{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4)});
+                "SELECT ci.id,ci.exhibitor_id,ci.market_id,ci.screens,ci.avg_seats,COALESCE(o.owner_id,0) FROM cinema_circuit ci JOIN company co ON co.id=ci.exhibitor_id "
+                "LEFT JOIN ownership o ON o.company_id=ci.exhibitor_id AND o.ended_at IS NULL WHERE co.status='active' ORDER BY ci.market_id,ci.id;");
+            while (q.next()) by_market[q.col_i(2)].push_back(Circuit{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5)});
             return q.ok() ? true : q.fail_into(e);
         }
 
@@ -1453,9 +1455,12 @@ namespace greenlight::application::career
                     std::int64_t need = 0;
                     if (!mul_div(forecast_standard[i], c.screens, market_screens, need)) continue;
                     const std::int64_t one_screen = c.avg_seats * slots * days_in_window;
-                    if (need * 10000 < kMinOccupancyToBookBp * one_screen) continue;
+                    // Cinemas of the studio that made the film give it more halls and keep it longer, never more than half of them (ADR 0029).
+                    const bool own = c.owner_id != 0 && c.owner_id == f.producer_id;
+                    if (need * 10000 < (own ? kMinOccupancyToBookBp * kOwnMinOccupancyPct / 100 : kMinOccupancyToBookBp) * one_screen) continue;
                     std::int64_t raw = 0;
                     if (!mul_div(forecast_standard[i], c.screens * kScreenHeadroomBp / 10000, pool, raw)) raw = c.screens;
+                    if (own) raw = raw * kOwnScreensPct / 100;
                     std::int64_t s = std::max<std::int64_t>(1, raw + 1);
                     s = std::min(s, std::max<std::int64_t>(1, c.screens * kMaxScreensPerFilmBp / 10000));
                     want[i] = s;

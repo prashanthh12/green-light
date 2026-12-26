@@ -457,6 +457,11 @@ func _render_company(company_id: int) -> void:
 	if c.get("founder_id") != null:
 		var founder := int(c.get("founder_id", 0))
 		about.add_child(_link("Founded by %s" % c.get("founder_name", ""), func() -> void: show_person(founder)))
+	if c.get("owner_id") != null:
+		var owner_id := int(c.get("owner_id", 0))
+		about.add_child(_link("Belongs to %s since %s" % [c.get("owner_name", ""), String(client.native.describe_minute(int(c.get("owned_since", 0))).get("date", ""))], func() -> void: show_company(owner_id)))
+	if String(c.get("owns") if c.get("owns") != null else "") != "":
+		about.add_child(CareerTheme.muted("Owns %s" % c.get("owns", ""), 13))
 
 	var years: Array = client.query({"kind": "studio_years", "entity_id": company_id, "sort": "year", "ascending": true, "limit": 200}).get("rows", [])
 	var grid := _cards(4)

@@ -26,6 +26,7 @@
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
 #include "../support/exchange_checks.h"
+#include "../support/archive_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -329,33 +330,35 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM settlement WHERE gross_minor<>tax_minor+net_minor OR net_minor<>exhibitor_minor+distributor_minor+producer_minor;") == 0,
               "every settlement adds up");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
                   "OR s.admissions<>(SELECT COALESCE(sum(d.admissions),0) FROM show_day d WHERE d.settlement_id=s.id) "
-                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id);") == 0,
+                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id));") == 0,
               "settlements equal the show days they cover");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.gross_minor<>(SELECT COALESCE(sum(gross_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.tax_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='tax') "
                   "OR s.distributor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='distributor') "
-                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer');") == 0,
+                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer'));") == 0,
               "settlement lines add up to their settlement");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND l.amount_minor<>"
+                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND s.settled_at>=(SELECT detail_from FROM archive_rule) AND l.amount_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':exh:'||l.circuit_id AND a.code='4300');") == 0,
               "each exhibitor's share is booked as exhibition revenue");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.distributor_minor<>"
+                  "SELECT count(*) FROM settlement s WHERE s.settled_at>=(SELECT detail_from FROM archive_rule) AND s.distributor_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':dist' AND a.code='4200');") == 0,
               "each distributor commission is booked");
+        const std::string condensed = archive_checks::problem(c);
+        CHECK(condensed.empty(), "what was condensed adds up: " + condensed);
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(s.producer_home_minor),0) FROM settlement s "
                   "JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=r.id);") == 0,
               "producer receipts equal settled producer shares");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
+                  "SELECT count(*) FROM release_run r WHERE r.release_at>=(SELECT detail_from FROM archive_rule) AND r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
                   "JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id JOIN company co ON co.id=r.producer_id "
                   "WHERE e.business_group='release:'||r.id AND e.company_id=r.producer_id AND a.code='1000' AND e.currency_code=co.operating_currency);") == 0,
               "producer cash received equals receipts");
@@ -541,9 +544,9 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN franchise o ON o.id=x.partner_id JOIN project_plan pl ON pl.project_id=x.project_id "
                         "WHERE o.owner_id<>f.owner_id AND pl.greenlit_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM crossover_permit k WHERE k.film_id=x.id AND k.state='used');") == 0,
               "no greenlight with borrowed characters without permission");
-        CHECK(scalar(c, "SELECT count(*) FROM crossover_permit k WHERE k.fee_minor<>(SELECT COALESCE(sum(l.credit_minor),0) FROM journal_entry e JOIN journal_line l ON l.entry_id=e.id JOIN account a "
+        CHECK(scalar(c, "SELECT count(*) FROM crossover_permit k WHERE k.signed_at>=(SELECT detail_from FROM archive_rule) AND (k.fee_minor<>(SELECT COALESCE(sum(l.credit_minor),0) FROM journal_entry e JOIN journal_line l ON l.entry_id=e.id JOIN account a "
                         "ON a.id=l.account_id WHERE e.business_group='crossover:'||k.id AND e.company_id=k.owner_id AND a.code='4850') OR k.holder_fee_minor<>(SELECT COALESCE(sum(l.debit_minor),0) "
-                        "FROM journal_entry e JOIN journal_line l ON l.entry_id=e.id JOIN account a ON a.id=l.account_id WHERE e.business_group='crossover:'||k.id AND e.company_id=k.holder_id AND a.code='5900');") == 0,
+                        "FROM journal_entry e JOIN journal_line l ON l.entry_id=e.id JOIN account a ON a.id=l.account_id WHERE e.business_group='crossover:'||k.id AND e.company_id=k.holder_id AND a.code='5900'));") == 0,
               "a signed fee is booked once on each side");
         CHECK(scalar(c, "SELECT count(*) FROM crossover_talk t WHERE t.status='open' AND NOT EXISTS(SELECT 1 FROM scheduled_event e WHERE e.kind='franchise.lapse' AND e.subject_id=t.id AND e.state='pending');") == 0,
               "open talks end some day");
@@ -701,7 +704,7 @@ namespace
 
     bool fr001_history(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
+        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
         const fs::path root = fresh_dir("fr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -863,7 +866,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 19, "upgraded to schema 19");
+        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
         CHECK(text_scalar(c, digest) == before, "every title, entry, plan and snapshot is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE origin='generated_history';") >= 5, "series are found among the old films");
         REQUIRE(check_all(c, why));
@@ -892,11 +895,6 @@ namespace
         CHECK(code(found(*svc, "Other", theirs)) == "not_owner" && code(found(*svc, "Other", 999'999)) == "not_found", "one's own films");
         CHECK(code(found(*svc, "Second Cycle", s->big_movie)) == "invalid_command", "a film belongs to one franchise");
         CHECK(fingerprint_of(*svc) == print, "refusals change nothing");
-        // A remake licence covers one film.
-        CHECK(c.execute("PRAGMA foreign_keys=OFF;") && c.execute(("INSERT INTO remake_project(project_id,grant_id,source_movie_id,created_at) VALUES(" + n(s->small) + ",1," + n(theirs) + ",0);").c_str()), c.last_error());
-        const ac::CommandResult remake = found(*svc, "Foxes", s->small_movie);
-        CHECK(code(remake) == "invalid_command" && remake.error.find("remake") != std::string::npos, "no franchise on a remake: " + remake.error);
-        CHECK(c.execute(("DELETE FROM remake_project WHERE project_id=" + n(s->small) + ";").c_str()) && c.execute("PRAGMA foreign_keys=ON;"), c.last_error());
         // An unreleased film can start one; it has no standing yet.
         const ac::CommandResult foxes = found(*svc, "Foxes", s->small_movie, "Old Mara");
         CHECK(foxes.ok && standing_of(c, foxes.entity_id) == -1, foxes.error);
@@ -1554,7 +1552,7 @@ namespace
         {"FR-001", "series from before the career, named after their first film; reopening adds nothing", fr001_history},
         {"FR-002", "fatigue, standing, goods, teaser and crossover price rules", fr002_rules},
         {"FR-003", "a schema 10 save upgrades with every title kept and finds its old series", fr003_upgrade},
-        {"FR-004", "founding a franchise, characters and phases; a remake starts none", fr004_founding},
+        {"FR-004", "founding a franchise, characters and phases", fr004_founding},
         {"FR-005", "plans cost nothing, keep the order of the story and can be dropped", fr005_plans},
         {"FR-006", "a plan becomes a project with its characters, and back", fr006_starting},
         {"FR-007", "audiences know the world, miss a recast lead and wait for a promised film", fr007_audience},

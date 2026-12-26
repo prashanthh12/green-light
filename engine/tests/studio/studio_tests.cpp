@@ -331,7 +331,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
+            CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -373,7 +373,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 19, "upgraded to schema 19");
+        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");
@@ -424,7 +424,10 @@ namespace
         const std::int64_t project_spend = scalar(c,
             "SELECT COALESCE(sum(l.credit_minor),0) FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id "
             "WHERE a.code='1000' AND e.business_group='project:" + n(project) + "';");
-        CHECK(project_spend > 0 && cash0 - cash1 == project_spend, "cash spent equals the project's ledger spend");
+        const std::int64_t offices = scalar(c, // T7.2: offices and staff, every month
+            "SELECT COALESCE(sum(l.credit_minor),0) FROM journal_line l JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id "
+            "WHERE a.code='1000' AND e.business_group='money:" + n(st.player_company_id) + "';");
+        CHECK(project_spend > 0 && offices > 0 && cash0 - cash1 == project_spend + offices, "cash spent equals the project's ledger spend and the cost of offices and staff");
         const std::int64_t fees = scalar(c, "SELECT sum(fee_minor) FROM talent_contract WHERE project_id=" + n(project) + ";");
         const std::int64_t prod = scalar(c, "SELECT sum(spent_minor) FROM production_task WHERE project_id=" + n(project) + ";");
         CHECK(project_spend == fees + prod, "spend = fees " + n(fees) + " + production " + n(prod) + " (got " + n(project_spend) + ")");
@@ -551,6 +554,7 @@ namespace
         const std::uint64_t before = fingerprint_of(svc);
         const ac::CommandResult r = studio(svc, ac::StudioAction::Greenlight, project_args(project));
         CHECK(!r.ok && r.error_code == "insufficient_funds", "greenlight beyond available cash rejected (" + r.error_code + ")");
+        CHECK(r.error.find("The film needs ") == 0 && r.error.find("free to spend") != std::string::npos, "it says what is missing: " + r.error);
         CHECK(fingerprint_of(svc) == before, "rejected greenlight changed nothing");
         std::int64_t available1 = 0;
         pc::available_cash(c, st.player_company_id, cur, available1, nullptr);

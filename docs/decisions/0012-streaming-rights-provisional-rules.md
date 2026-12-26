@@ -74,6 +74,6 @@ Platforms open in 2007. A career that starts earlier has the page but no platfor
 1. All numbers above.
 2. The length of the theatrical window and what a short one costs cinemas.
 3. The private screening rule, and what it lets a platform know.
-4. Other ancillary rights: satellite, music, remake and merchandising. Built afterwards; see ADR 0013.
-5. Platform commissions, series and platforms owned by the player. The GDD keeps them optional.
+4. Other ancillary rights: satellite, music, remake and merchandising. Built afterwards; see ADR 0013. (Remakes were removed again in T7.2.)
+5. Platform commissions and series. The GDD keeps them optional. (Since T7.4 the player can found a platform; see ADR 0029.)
 6. Whether streaming success should raise a studio's reputation or an actor's popularity. It does not today.

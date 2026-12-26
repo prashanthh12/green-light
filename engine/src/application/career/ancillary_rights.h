@@ -9,17 +9,15 @@
 #include <vector>
 
 /**
- * T6.2 television, music, remake and merchandise rights (ADR 0013). Every
- * value here is PROVISIONAL.
+ * T6.2 television, music and merchandise rights (ADR 0013). Every value here
+ * is PROVISIONAL. The right to remake a film was part of this until T7.2.
  *
- * Four separate rights in a finished film, each licensed for a limited time and
+ * Three separate rights in a finished film, each licensed for a limited time and
  * always exclusively; the producer keeps the film:
  *
  *  - television: one network, its market, a fixed fee for repeated airings;
  *  - music: one record label, worldwide, an advance against a royalty;
- *  - merchandise: one goods company, chosen markets, a guarantee against a royalty;
- *  - remake: one studio of another language, a fixed fee, and a last date to
- *    greenlight the new film. The player can sell these rights and buy them.
+ *  - merchandise: one goods company, chosen markets, a guarantee against a royalty.
  *
  * Talks work as they do for streaming: immutable offers in turn, at most three
  * from either side, then a final one. Every side, the player, NPC studios and
@@ -36,11 +34,10 @@ namespace greenlight::application::career
     {
         Satellite = 0,
         Music = 1,
-        Remake = 2,
-        Merchandise = 3
+        Merchandise = 2
     };
-    inline constexpr RightsKind kAllRights[] = {RightsKind::Satellite, RightsKind::Music, RightsKind::Remake, RightsKind::Merchandise};
-    const char* rights_kind_code(RightsKind kind) noexcept; // satellite, music, remake, merchandise
+    inline constexpr RightsKind kAllRights[] = {RightsKind::Satellite, RightsKind::Music, RightsKind::Merchandise};
+    const char* rights_kind_code(RightsKind kind) noexcept; // satellite, music, merchandise
     const char* rights_kind_name(RightsKind kind) noexcept; // "television rights", ...
     bool parse_rights_kind(const std::string& code, RightsKind& out) noexcept;
     inline constexpr bool pays_royalty(RightsKind kind) noexcept { return kind == RightsKind::Music || kind == RightsKind::Merchandise; }
@@ -52,7 +49,7 @@ namespace greenlight::application::career
     inline constexpr const char* kEventRightsEnd = "ancillary.ends";        // subject: grant
     inline constexpr const char* kEventRightsPayment = "ancillary.payment"; // subject: payment
     inline constexpr const char* kEventTvAiring = "ancillary.airing";       // subject: grant
-    inline constexpr const char* kEventRemakeNews = "ancillary.remake";     // subject: grant; the player's film is being remade
+    inline constexpr const char* kEventRemakeNews = "ancillary.remake";     // only in careers from before T7.2; nothing happens
     inline constexpr const char* kEventRightsMonth = "ancillary.monthly";   // statements, buyers' income and new talks, on the 1st
     // A new grant may start the minute an old one ends, so endings run before starts.
     inline constexpr std::int32_t kPriorityRightsEnd = 117;
@@ -91,7 +88,6 @@ namespace greenlight::application::career
     inline constexpr TermLimits kTermLimits[] = {
         {12, 60, 24, 0, 0, 0},              // satellite
         {60, 120, 84, 1'000, 3'000, 2'000}, // music
-        {24, 48, 36, 0, 0, 0},              // remake
         {12, 36, 24, 500, 1'500, 800},      // merchandise
     };
     inline constexpr const TermLimits& term_limits(RightsKind kind) noexcept { return kTermLimits[static_cast<std::size_t>(kind)]; }
@@ -142,23 +138,14 @@ namespace greenlight::application::career
      */
     std::int64_t advance_limit(std::int64_t value, std::int64_t receipts, std::int64_t royalty_bp) noexcept;
 
-    // ------------------------------------------------------------ remakes
-    inline constexpr std::int64_t kRemakeBaseTickets = 1'000;
-    inline constexpr std::int64_t kRemakeAdmissionsBp = 150;   // 1.5% of the original's admissions, more for a loved film
-    inline constexpr std::int64_t kRemakeMaxTickets = 30'000;
-    inline constexpr std::int64_t kRemakeStoryPct = 30;        // the first draft leans on the original screenplay
-    inline constexpr std::int64_t kRemakeKnownPct = 50;        // of the people who know the original also notice the remake
-    std::int64_t remake_term_bp(std::int64_t months) noexcept;
-
     // ------------------------------------------------------------ negotiation
     struct RightsTerms
     {
         std::int64_t fee_minor = 0;         // in the seller's currency; the guaranteed advance where a royalty is paid
         std::int64_t royalty_bp = 0;
-        std::int64_t starts_at = 0;         // remakes start when they are signed
+        std::int64_t starts_at = 0;
         std::int64_t months = 0;
-        std::vector<std::int64_t> markets;  // television: the network's market; music: everywhere; remake: none
-        std::string language;               // remakes: the language of the new film
+        std::vector<std::int64_t> markets;  // television: the network's market; music: everywhere
     };
     RightsTerms rights_terms_from(const StudioArgs& args);
 
@@ -189,7 +176,7 @@ namespace greenlight::application::career
     bool television_blocks_release(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t release_at, bool returning,
                                    std::string& reason, std::string* error_message);
 
-    /** What a studio may know before it makes an offer, as the seller or (remakes) the buyer. */
+    /** What a studio may know before it offers its rights. */
     struct RightsQuote
     {
         std::string kind;
@@ -209,10 +196,9 @@ namespace greenlight::application::career
         std::int64_t expected_units = 0;
         std::int64_t expected_receipts_minor = 0;
         std::int64_t expected_royalty_minor = 0;
-        std::int64_t known_bp = 0;         // remakes: people in the buyer's market who know the original
-        std::int64_t own_cost_minor = 0;   // remakes: the high end in the asking buyer's own currency
-        std::string own_currency;
         bool unseen = false;
+        bool own = false;                  // the studio's own label: it signs at once whatever it can pay for (T7.4)
+        std::int64_t can_pay_minor = 0;    // and that is this much
         std::int64_t open_talk_id = 0;
     };
     bool rights_quote(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, RightsKind kind, std::int64_t movie_id, std::int64_t buyer_id,
@@ -225,34 +211,14 @@ namespace greenlight::application::career
     OpResult op_accept_rights(StudioContext& ctx, std::int64_t actor, std::int64_t talk_id);
     /** Declines the other side's offer or withdraws one's own. */
     OpResult op_decline_rights(StudioContext& ctx, std::int64_t actor, std::int64_t talk_id);
-    /** Starts developing a remake under remake rights the studio holds; the genre is the original's. */
-    OpResult op_start_remake(StudioContext& ctx, std::int64_t actor, std::int64_t grant_id, const std::string& title, const std::string& budget_tier,
-                             const std::string& logline);
-
-    /** Once a month an NPC studio offers one right it still holds, or looks for a film to remake. */
+    /** Once a month an NPC studio offers one right it still holds. */
     bool npc_trade_rights(StudioContext& ctx, std::int64_t company_id, std::string* error_message);
-    /** Remake rights the studio holds and has no project for; 0 when there are none. */
-    bool idle_remake_grant(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t now, std::int64_t& out, std::string* error_message);
-
-    // ------------------------------------------------------------ remakes inside the studio's own rules
-    /** Why a project that is a remake cannot be greenlit any more; empty for other projects. */
-    bool remake_blocks_greenlight(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t now, std::string& reason,
-                                  std::string* error_message);
-    /** Uses up the remake rights once the project is greenlit. */
-    bool remake_greenlit(StudioContext& ctx, std::int64_t project_id, std::string* error_message);
-    /** First draft: a remake's script starts from the original screenplay. Leaves other projects alone. */
-    bool remake_first_draft(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t& quality, std::string* error_message);
-    /** Announcement: awareness and anticipation that the original brings along (0 for other projects). */
-    bool remake_familiarity(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, std::int64_t now, std::int64_t& awareness,
-                            std::int64_t& anticipation, std::string* error_message);
-
     bool handle_rights_turn(EventContext& ctx, std::string* error_message);
     bool handle_rights_lapse(EventContext& ctx, std::string* error_message);
     bool handle_rights_start(EventContext& ctx, std::string* error_message);
     bool handle_rights_end(EventContext& ctx, std::string* error_message);
     bool handle_rights_payment(EventContext& ctx, std::string* error_message);
     bool handle_tv_airing(EventContext& ctx, std::string* error_message);
-    bool handle_remake_news(EventContext& ctx, std::string* error_message);
     bool handle_rights_month(EventContext& ctx, std::string* error_message);
     void register_ancillary_handlers(CareerCalendar& calendar);
 

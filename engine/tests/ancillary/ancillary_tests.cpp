@@ -1,4 +1,4 @@
-// T6.2 television, music, remake and merchandise rights (AR-001 ..): buyers,
+// T6.2 television, music and merchandise rights (AR-001 ..): buyers,
 // talks made of immutable offers, rights that are never sold twice, advances
 // and royalties, television dates after the cinema run, soundtracks that
 // announce a film, remakes as projects, and NPC studios using the same commands.
@@ -25,6 +25,7 @@
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
 #include "../support/exchange_checks.h"
+#include "../support/archive_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -328,33 +329,35 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM settlement WHERE gross_minor<>tax_minor+net_minor OR net_minor<>exhibitor_minor+distributor_minor+producer_minor;") == 0,
               "every settlement adds up");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
                   "OR s.admissions<>(SELECT COALESCE(sum(d.admissions),0) FROM show_day d WHERE d.settlement_id=s.id) "
-                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id);") == 0,
+                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id));") == 0,
               "settlements equal the show days they cover");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.gross_minor<>(SELECT COALESCE(sum(gross_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.tax_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='tax') "
                   "OR s.distributor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='distributor') "
-                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer');") == 0,
+                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer'));") == 0,
               "settlement lines add up to their settlement");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND l.amount_minor<>"
+                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND s.settled_at>=(SELECT detail_from FROM archive_rule) AND l.amount_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':exh:'||l.circuit_id AND a.code='4300');") == 0,
               "each exhibitor's share is booked as exhibition revenue");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.distributor_minor<>"
+                  "SELECT count(*) FROM settlement s WHERE s.settled_at>=(SELECT detail_from FROM archive_rule) AND s.distributor_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':dist' AND a.code='4200');") == 0,
               "each distributor commission is booked");
+        const std::string condensed = archive_checks::problem(c);
+        CHECK(condensed.empty(), "what was condensed adds up: " + condensed);
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(s.producer_home_minor),0) FROM settlement s "
                   "JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=r.id);") == 0,
               "producer receipts equal settled producer shares");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
+                  "SELECT count(*) FROM release_run r WHERE r.release_at>=(SELECT detail_from FROM archive_rule) AND r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
                   "JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id JOIN company co ON co.id=r.producer_id "
                   "WHERE e.business_group='release:'||r.id AND e.company_id=r.producer_id AND a.code='1000' AND e.currency_code=co.operating_currency);") == 0,
               "producer cash received equals receipts");
@@ -478,45 +481,41 @@ namespace
     // Rights helpers
     // =====================================================================
 
-    /** Rules that must hold for television, music, remake and merchandise rights at every committed boundary. */
+    /** Rules that must hold for television, music and merchandise rights at every committed boundary. */
     bool check_rights_invariants(SqliteConnection& c, std::string& why)
     {
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g JOIN ancillary_grant h ON h.movie_id=g.movie_id AND h.kind=g.kind AND h.id>g.id "
-                        "AND h.starts_at<g.ends_at AND g.starts_at<h.ends_at WHERE CASE g.kind WHEN 'remake' THEN g.language_code=h.language_code ELSE "
-                        "EXISTS(SELECT 1 FROM ancillary_market a JOIN ancillary_market b ON b.market_id=a.market_id WHERE a.grant_id=g.id AND b.grant_id=h.id) END;") == 0,
+                        "AND h.starts_at<g.ends_at AND g.starts_at<h.ends_at WHERE "
+                        "EXISTS(SELECT 1 FROM ancillary_market a JOIN ancillary_market b ON b.market_id=a.market_id WHERE a.grant_id=g.id AND b.grant_id=h.id);") == 0,
               "the same right is never sold twice");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant WHERE state='draft';") == 0, "no half-written grants");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g JOIN movie m ON m.id=g.movie_id JOIN project p ON p.id=m.project_id WHERE p.lead_company_id<>g.grantor_id;") == 0,
               "studios sell rights to their own films and still own them");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g JOIN ancillary_offer o ON o.id=g.offer_id JOIN ancillary_talk k ON k.id=g.talk_id WHERE o.talk_id<>k.id OR k.status<>'signed' "
                         "OR k.kind<>g.kind OR k.buyer_id<>g.grantee_id OR k.seller_id<>g.grantor_id OR o.revision<>(SELECT max(x.revision) FROM ancillary_offer x WHERE x.talk_id=k.id) "
-                        "OR g.fee_minor<>o.fee_minor OR g.royalty_bp<>o.royalty_bp OR g.currency_code<>o.currency_code OR (g.kind<>'remake' AND g.starts_at<>o.starts_at) "
+                        "OR g.fee_minor<>o.fee_minor OR g.royalty_bp<>o.royalty_bp OR g.currency_code<>o.currency_code OR g.starts_at<>o.starts_at "
                         "OR COALESCE(g.language_code,'')<>COALESCE(o.language_code,'') OR COALESCE((SELECT group_concat(market_id) FROM (SELECT market_id FROM ancillary_market WHERE "
                         "grant_id=g.id ORDER BY 1)),'')<>COALESCE((SELECT group_concat(market_id) FROM (SELECT market_id FROM ancillary_offer_market WHERE offer_id=o.id ORDER BY 1)),'');") == 0,
               "a grant is exactly the last offer");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_talk k WHERE (k.status='signed')<>EXISTS(SELECT 1 FROM ancillary_grant g WHERE g.talk_id=k.id);") == 0, "signed talks have one grant");
-        CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g LEFT JOIN ancillary_buyer b ON b.company_id=g.grantee_id WHERE CASE g.kind WHEN 'remake' THEN NOT EXISTS(SELECT 1 FROM "
-                        "company_role r WHERE r.company_id=g.grantee_id AND r.role='studio') ELSE b.kind IS NOT g.kind END;") == 0,
+        CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g LEFT JOIN ancillary_buyer b ON b.company_id=g.grantee_id WHERE b.kind IS NOT g.kind;") == 0,
               "every right goes to the right kind of company");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g JOIN ancillary_market m ON m.grant_id=g.id JOIN ancillary_buyer b ON b.company_id=g.grantee_id WHERE "
                         "g.kind='satellite' AND m.market_id<>b.market_id;") == 0,
               "networks buy for their own market only");
-        CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g WHERE g.kind='remake' AND (g.language_code=(SELECT language_code FROM movie WHERE id=g.movie_id) OR g.language_code<>"
-                        "(SELECT m.language_code FROM company co JOIN market m ON m.id=co.home_market_id WHERE co.id=g.grantee_id));") == 0,
-              "a remake is made in the buyer's own, different language");
         // Payments: the advance is fixed at signing; a royalty is paid only above it.
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g WHERE g.fee_minor<>(SELECT sum(amount_minor) FROM ancillary_payment p WHERE p.grant_id=g.id AND p.kind='fee') OR "
                         "g.buyer_fee_minor<>(SELECT sum(buyer_minor) FROM ancillary_payment p WHERE p.grant_id=g.id AND p.kind='fee');") == 0,
               "the parts add up to the fee");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_payment p WHERE p.kind='fee' AND ((p.state='paid')<>(p.due_at<=(SELECT current_minute FROM career)) OR p.paid_at<>p.due_at);") == 0,
               "fees are paid on their day");
-        CHECK(scalar(c, "SELECT count(*) FROM ancillary_payment p JOIN ancillary_grant g ON g.id=p.grant_id WHERE p.state='paid' AND (p.amount_minor<>COALESCE((SELECT sum(l.credit_minor) "
+        CHECK(scalar(c, "SELECT count(*) FROM ancillary_payment p JOIN ancillary_grant g ON g.id=p.grant_id WHERE p.state='paid' AND p.paid_at>=(SELECT detail_from FROM archive_rule) AND (p.amount_minor<>COALESCE((SELECT sum(l.credit_minor) "
                         "FROM journal_entry e JOIN journal_line l ON l.entry_id=e.id JOIN account a ON a.id=l.account_id WHERE e.source_key=p.source_key AND e.company_id=g.grantor_id AND "
-                        "a.code=CASE g.kind WHEN 'satellite' THEN '4810' WHEN 'music' THEN '4820' WHEN 'remake' THEN '4830' ELSE '4840' END),0) OR p.buyer_minor<>COALESCE((SELECT "
+                        "a.code=CASE g.kind WHEN 'satellite' THEN '4810' WHEN 'music' THEN '4820' ELSE '4840' END),0) OR p.buyer_minor<>COALESCE((SELECT "
                         "sum(l.debit_minor) FROM journal_entry e JOIN journal_line l ON l.entry_id=e.id JOIN account a ON a.id=l.account_id WHERE e.source_key=p.source_key||':buyer' AND "
                         "e.company_id=g.grantee_id AND a.code='5900'),0));") == 0,
               "both sides' books show every payment once");
-        CHECK(scalar(c, "SELECT COALESCE(sum(l.credit_minor),0) FROM journal_line l JOIN account a ON a.id=l.account_id WHERE a.code IN('4810','4820','4830','4840');") ==
+        CHECK(scalar(c, "SELECT COALESCE(sum(l.credit_minor),0) FROM journal_line l JOIN account a ON a.id=l.account_id WHERE a.code IN('4810','4820','4840');") ==
                   scalar(c, "SELECT COALESCE(sum(amount_minor),0) FROM ancillary_payment WHERE state='paid';"),
               "rights income is exactly the paid deals");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g WHERE COALESCE((SELECT sum(remaining_minor) FROM commitment k WHERE k.status='open' AND k.source_key='rights:'||g.id),0)<>"
@@ -541,15 +540,12 @@ namespace
                         "AND rm.market_id=gm.market_id AND rm.status<>'cancelled' WHERE g.kind='satellite' AND g.starts_at<r.release_at+" + n(ac::kTvWindowDays * kDay) + " AND g.ends_at>r.release_at;") == 0,
               "cinemas keep their weeks before television");
         // Life of a deal.
-        CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g,career k WHERE g.state<>'used' AND g.state<>CASE WHEN g.starts_at>k.current_minute THEN 'signed' WHEN g.ends_at>k.current_minute "
+        CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g,career k WHERE g.state<>CASE WHEN g.starts_at>k.current_minute THEN 'signed' WHEN g.ends_at>k.current_minute "
                         "THEN 'active' ELSE 'ended' END;") == 0,
               "deals start and end on their dates");
-        CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant g WHERE (g.state='used')<>EXISTS(SELECT 1 FROM remake_project r JOIN project_plan p ON p.project_id=r.project_id WHERE r.grant_id=g.id "
-                        "AND p.greenlit_at IS NOT NULL);") == 0,
-              "remake rights are used by the greenlight and by nothing else");
-        CHECK(scalar(c, "SELECT count(*) FROM project_plan p WHERE (p.origin_kind='remake')<>EXISTS(SELECT 1 FROM remake_project r JOIN project x ON x.id=r.project_id JOIN movie m ON "
-                        "m.id=r.source_movie_id WHERE r.project_id=p.project_id AND x.genre_code=m.genre_code);") == 0,
-              "every remake names its original");
+        CHECK(scalar(c, "SELECT (SELECT count(*) FROM ancillary_talk WHERE kind='remake')+(SELECT count(*) FROM ancillary_grant WHERE kind='remake' OR state='used')+(SELECT count(*) FROM remake_project)+"
+                        "(SELECT count(*) FROM project_plan WHERE origin_kind='remake');") == 0,
+              "nobody deals in remakes (T7.2)");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_talk k WHERE k.status='open' AND NOT EXISTS(SELECT 1 FROM scheduled_event s WHERE s.subject_id=k.id AND s.kind IN('ancillary.turn',"
                         "'ancillary.lapse') AND s.state='pending');") == 0,
               "open talks always have a next step");
@@ -618,7 +614,7 @@ namespace
         CHECK(c.execute("UPDATE scheduled_event SET due_minute=due_minute+4000*1440 WHERE kind='streaming.monthly_review' AND state='pending';"), "quiet platforms");
         CHECK(c.execute(("INSERT INTO ancillary_talk(kind,movie_id,seller_id,buyer_id,opened_by,opened_at,mood_bp,status,awaiting,closed_at,reason) "
                          "SELECT b.kind,mv.id,p.lead_company_id,b.company_id,'buyer'," + later + ",10000,'withdrawn',NULL," + later + ",'' FROM movie mv JOIN project p ON p.id=mv.project_id "
-                         "JOIN (SELECT kind,company_id FROM ancillary_buyer UNION ALL SELECT 'remake',r.company_id FROM company_role r WHERE r.role='studio') b "
+                         "JOIN ancillary_buyer b "
                          "WHERE p.lead_company_id=" + kPlayer + " AND b.company_id<>p.lead_company_id;").c_str()),
               "quiet buyers: " + c.last_error());
         return true;
@@ -722,7 +718,7 @@ namespace
         a.buyer_id = buyer;
         a.months = ac::term_limits(k).months_default;
         a.royalty_bp = ac::term_limits(k).royalty_default;
-        if (kind != "remake") a.starts_at = today(svc) + start_in_days * kDay;
+        a.starts_at = today(svc) + start_in_days * kDay;
         if (kind == "merchandise") a.markets = {home_market(svc)};
         return a;
     }
@@ -775,12 +771,11 @@ namespace
         return std::max<std::int64_t>(0, deal);
     }
 
-    /** A rival's released film in another language that the player could remake; most admissions first. */
+    /** A rival's released film in another language; most admissions first. */
     std::int64_t foreign_film(SqliteConnection& c, int skip = 0)
     {
         return scalar(c, "SELECT pub.movie_id FROM public_release pub JOIN movie mv ON mv.id=pub.movie_id JOIN project p ON p.id=mv.project_id JOIN company st ON st.id=p.lead_company_id "
                          "JOIN company me ON me.id=" + kPlayer + " JOIN market hm ON hm.id=me.home_market_id WHERE st.id<>me.id AND st.status='active' AND mv.language_code<>hm.language_code "
-                         "AND NOT EXISTS(SELECT 1 FROM ancillary_grant g WHERE g.movie_id=mv.id AND g.kind='remake' AND g.language_code=hm.language_code) "
                          "ORDER BY pub.admissions DESC,mv.id LIMIT 1 OFFSET " + n(skip) + ";");
     }
 
@@ -790,7 +785,7 @@ namespace
 
     bool ar001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
+        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
         const fs::path root = fresh_dir("ar001");
         std::string uuid, before;
         const std::string digest = "SELECT (SELECT group_concat(company_id||kind||executive||genre1||genre2||COALESCE(market_id,'')||strength_bp) FROM ancillary_buyer)||'/'||"
@@ -856,7 +851,6 @@ namespace
         }
         CHECK(ac::advance_limit(3'000, 10'000, 3'000) == 0 && ac::advance_limit(3'000, 10'000, 1'000) > 2'500, "both ends");
         CHECK(ac::advance_limit(1'000, 0, 2'000) == 1'000, "no sales, no royalty");
-        CHECK(ac::remake_term_bp(24) == 9'000 && ac::remake_term_bp(36) == 10'000 && ac::remake_term_bp(48) == 10'800, "longer options cost more");
         CHECK(ac::music_genre_bp("musical") > ac::music_genre_bp("drama") && ac::goods_genre_bp("animation") > ac::goods_genre_bp("drama"), "genres sell differently");
         return true;
     }
@@ -959,7 +953,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 19, "upgraded to schema 19");
+        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
         CHECK(text_scalar(c, digest) == before, "nothing is lost");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_buyer;") > 0, "networks, labels and goods companies arrive");
         REQUIRE(check_all(c, why));
@@ -992,11 +986,7 @@ namespace
         const std::int64_t network = buyer_of(c, "satellite", home), label = buyer_of(c, "music"), goods = buyer_of(c, "merchandise");
         const std::int64_t abroad = scalar(c, "SELECT id FROM market WHERE id<>" + n(home) + " ORDER BY id LIMIT 1;");
         const std::int64_t rival_film = foreign_film(c);
-        const std::int64_t foreign_studio = scalar(c, "SELECT co.id FROM company co JOIN company_role r ON r.company_id=co.id AND r.role='studio' JOIN market m ON m.id=co.home_market_id "
-                                                      "WHERE m.language_code<>(SELECT language_code FROM movie WHERE id=" + n(s->big_movie) + ") AND co.status='active' ORDER BY co.id LIMIT 1;");
-        const std::int64_t home_studio = scalar(c, "SELECT co.id FROM company co JOIN company_role r ON r.company_id=co.id AND r.role='studio' WHERE co.home_market_id=" + n(home) +
-                                                       " AND co.id<>" + kPlayer + " ORDER BY co.id LIMIT 1;");
-        CHECK(rival_film > 0 && foreign_studio > 0 && home_studio > 0, "a world to trade with");
+        CHECK(rival_film > 0, "a world to trade with");
         const std::uint64_t untouched = fingerprint_of(*svc);
         std::string got;
         auto refused = [&](ac::StudioArgs a, const std::function<void(ac::StudioArgs&)>& change, const std::string& want, const std::string& words) {
@@ -1007,8 +997,7 @@ namespace
             return code(r) == want && r.error.find(words) != std::string::npos;
         };
         const std::string bad = "invalid_command";
-        const ac::StudioArgs tv = terms(*svc, "satellite", s->big_movie, network), song = terms(*svc, "music", s->big_movie, label), toys = terms(*svc, "merchandise", s->big_movie, goods),
-                             again = terms(*svc, "remake", s->big_movie, foreign_studio);
+        const ac::StudioArgs tv = terms(*svc, "satellite", s->big_movie, network), song = terms(*svc, "music", s->big_movie, label), toys = terms(*svc, "merchandise", s->big_movie, goods);
         CHECK(refused(tv, [](auto& a) { a.rights_kind = "radio"; }, bad, "Unknown kind"), got);
         CHECK(refused(tv, [](auto& a) { a.movie_id = 999'999; }, "not_found", "Film"), got);
         CHECK(refused(tv, [&](auto& a) { a.movie_id = rival_film; }, "not_owner", "another studio"), got);
@@ -1027,10 +1016,6 @@ namespace
         CHECK(refused(toys, [](auto& a) { a.markets.clear(); }, bad, "at least one market"), got);
         CHECK(refused(toys, [&](auto& a) { a.markets = {home, home}; }, bad, "only once"), got);
         CHECK(refused(toys, [&](auto& a) { a.markets = {999}; }, bad, "Unknown market"), got);
-        CHECK(refused(again, [&](auto& a) { a.buyer_id = home_studio; }, bad, "in this language already"), got);
-        CHECK(refused(again, [](auto& a) { a.languages = {"xx"}; }, bad, "its own language"), got);
-        CHECK(refused(again, [&](auto& a) { a.movie_id = s->small_movie; }, bad, "seen the original"), got);
-        CHECK(refused(again, [&](auto& a) { a.buyer_id = player_of(*svc); }, bad, "already owns"), got);
         CHECK(code(on_talk(*svc, ac::StudioAction::AcceptRights, 987'654)) == "not_found", "unknown talks");
         CHECK(fingerprint_of(*svc) == untouched, "refusals change nothing");
         REQUIRE(check_all(c, why));
@@ -1099,23 +1084,6 @@ namespace
         b.amount_minor = quote_of(*svc, b).high_minor * 13 / 10;
         const ac::CommandResult mine = offer_rights(*svc, b);
         CHECK(mine.ok && on_talk(*svc, ac::StudioAction::DeclineRights, mine.entity_id).ok && talk_text(c, mine.entity_id, "status") == "withdrawn", "withdrawn: " + mine.error);
-        // The player bids for a remake: too little is refused, a fair bid is signed or answered.
-        const std::int64_t original = foreign_film(c);
-        ac::StudioArgs remake = terms(*svc, "remake", original, 0);
-        const ac::RightsQuote rq = quote_of(*svc, remake);
-        CHECK(rq.problem.empty() && !rq.selling && rq.low_minor > 0 && rq.own_cost_minor > 0 && rq.known_bp > 0, "a quote for buying: " + rq.problem);
-        remake.amount_minor = rq.low_minor / 10;
-        const ac::CommandResult low = offer_rights(*svc, remake);
-        CHECK(low.ok, low.error);
-        REQUIRE(advance_until(*svc, [&] { return talk_text(c, low.entity_id, "status") != "open"; }, 8, why));
-        CHECK(talk_text(c, low.entity_id, "status") == "declined", "a tenth of the value is no offer");
-        ac::StudioArgs fair = terms(*svc, "remake", foreign_film(c, 1), 0);
-        fair.amount_minor = quote_of(*svc, fair).low_minor * 8 / 10;
-        const ac::CommandResult bid = offer_rights(*svc, fair);
-        CHECK(bid.ok, bid.error);
-        REQUIRE(advance_until(*svc, [&] { return talk_text(c, bid.entity_id, "awaiting") != "seller"; }, 8, why));
-        CHECK(talk_text(c, bid.entity_id, "status") == "open" && revisions(c, bid.entity_id) == 2, "a low bid gets a price: " + talk_text(c, bid.entity_id, "reason"));
-        CHECK(on_talk(*svc, ac::StudioAction::AcceptRights, bid.entity_id).ok, "which the player pays");
         REQUIRE(check_all(c, why));
         return true;
     }
@@ -1314,73 +1282,75 @@ namespace
         return true;
     }
 
-    bool ar010_remakes(std::string& why)
+    /** Studios could sell the right to remake a film until T7.2. Such a career opens, plays on and keeps the films it has. */
+    bool ar010_no_more_remakes(std::string& why)
     {
         const Saved* s = released_film(why);
         if (s == nullptr) return false;
-        auto svc = fork(*s, "ar010", why);
-        if (!svc) return false;
-        SqliteConnection& c = svc->writer();
-        // Selling: another studio pays at once; the player keeps the original.
-        const std::int64_t studio_abroad = scalar(c, "SELECT co.id FROM company co JOIN company_role r ON r.company_id=co.id AND r.role='studio' JOIN market m ON m.id=co.home_market_id "
-                                                     "WHERE m.language_code<>(SELECT language_code FROM movie WHERE id=" + n(s->big_movie) + ") AND co.status='active' AND NOT EXISTS(SELECT 1 FROM "
-                                                     "ancillary_grant g WHERE g.grantee_id=co.id AND g.kind='remake' AND g.state='active') ORDER BY (SELECT sum(l.debit_minor-l.credit_minor)*1.0/"
-                                                     "(SELECT x.avg_ticket_price_minor FROM market_snapshot x WHERE x.market_id=co.home_market_id ORDER BY x.at_minute DESC LIMIT 1) FROM journal_line l "
-                                                     "JOIN account a ON a.id=l.account_id AND a.company_id=co.id AND a.code='1000') DESC LIMIT 1;");
-        const std::int64_t sold = sign(*svc, terms(*svc, "remake", s->big_movie, studio_abroad), why);
-        CHECK(sold > 0, why);
-        CHECK(deal_state(c, sold) == "active" && scalar(c, "SELECT count(*) FROM ancillary_payment WHERE grant_id=" + n(sold) + " AND state='paid';") == 1, "paid in full on signing");
-        // Buying: a foreign film becomes a project of the player's own.
-        const std::int64_t original = foreign_film(c);
-        const std::int64_t bought = sign(*svc, terms(*svc, "remake", original, 0), why);
-        CHECK(bought > 0, why);
-        ac::StudioArgs start;
-        start.grant_id = bought;
-        start.title = "Second Harbour";
-        start.budget_tier = "mid";
-        ac::StudioArgs wrong = start;
-        wrong.grant_id = sold;
-        CHECK(code(studio(*svc, ac::StudioAction::StartRemake, wrong)) == "not_owner", "not with somebody else's rights");
-        const ac::CommandResult begun = studio(*svc, ac::StudioAction::StartRemake, start);
-        CHECK(begun.ok, begun.error);
-        const std::int64_t project = begun.entity_id;
-        CHECK(code(studio(*svc, ac::StudioAction::StartRemake, start)) == "invalid_stage", "one film for each purchase");
-        CHECK(text_scalar(c, "SELECT origin_kind FROM project_plan WHERE project_id=" + n(project) + ";") == "remake" &&
-                  text_scalar(c, "SELECT genre_code FROM project WHERE id=" + n(project) + ";") == text_scalar(c, "SELECT genre_code FROM movie WHERE id=" + n(original) + ";"),
-              "the original's genre");
-        CHECK(text_of(query(*svc, "projects", project).rows.at(0), "remake_of") == text_scalar(c, "SELECT title FROM movie WHERE id=" + n(original) + ";"), "and its name on the file");
-        // People already know the story.
-        const std::int64_t plain = create_project(*svc, "Unknown Quantity", text_scalar(c, "SELECT genre_code FROM project WHERE id=" + n(project) + ";"), "mid", why);
-        CHECK(plain > 0, why);
-        CHECK(studio(*svc, ac::StudioAction::Announce, project_args(project)).ok && studio(*svc, ac::StudioAction::Announce, project_args(plain)).ok, "announce both");
-        auto aware = [&](std::int64_t p) { return scalar(c, "SELECT awareness FROM audience_snapshot WHERE project_id=" + n(p) + " ORDER BY id DESC LIMIT 1;"); };
-        CHECK(aware(project) > aware(plain), "a familiar story: " + n(aware(project)) + " against " + n(aware(plain)));
-        REQUIRE(staff_core(*svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
-        // Rights that ended stop the greenlight.
-        REQUIRE(advance_until(*svc, [&] { return scalar(c, "SELECT count(*) FROM script_revision WHERE project_id=" + n(project) + ";") > 0; }, 200, why));
-        CHECK(c.execute("BEGIN;") && c.execute(("UPDATE ancillary_grant SET state='ended' WHERE id=" + n(bought) + ";").c_str()), c.last_error());
-        std::string reason, e;
-        CHECK(ac::remake_blocks_greenlight(c, project, state_of(*svc).current_minute, reason, &e) && reason.find("ended") != std::string::npos, "blocked: " + reason + e);
-        CHECK(c.execute("ROLLBACK;"), "rollback");
-        CHECK(ac::remake_blocks_greenlight(c, project, state_of(*svc).current_minute, reason, &e) && reason.empty() && ac::remake_blocks_greenlight(c, plain, 0, reason, &e) && reason.empty(),
-              "free to go: " + reason);
-        const ac::CommandResult go = studio(*svc, ac::StudioAction::Greenlight, project_args(project));
-        CHECK(go.ok, go.error);
-        CHECK(deal_state(c, bought) == "used" && !c.execute(("UPDATE ancillary_grant SET state='ended' WHERE id=" + n(bought) + ";").c_str()), "the rights are used for good");
-        CHECK(quote_of(*svc, terms(*svc, "remake", original, 0)).problem.find("already making") != std::string::npos, "nobody buys the same remake twice");
-        // The studio abroad starts its own film with the rights it bought, and says so.
-        std::int64_t made = 0;
-        for (int month = 0; month < 30 && made == 0; ++month)
+        std::string uuid;
+        std::int64_t held = 0, offered = 0, film = 0, now = 0;
         {
-            REQUIRE(advance_days(*svc, 15, why));
-            made = deal_state(c, sold) == "used" ? 1 : 0;
+            auto svc = fork(*s, "ar010", why);
+            if (!svc) return false;
+            SqliteConnection& c = svc->writer();
+            // No way in: no price, no offer, no project.
+            ac::RightsKind kind = ac::RightsKind::Satellite;
+            ac::StudioAction action = ac::StudioAction::CreateProject;
+            CHECK(!ac::parse_rights_kind("remake", kind) && !ac::parse_studio_action("start_remake", action), "the engine does not know remakes");
+            ac::StudioArgs ask = terms(*svc, "satellite", s->big_movie, buyer_of(c, "satellite", home_market(*svc)));
+            ask.rights_kind = "remake";
+            ask.amount_minor = 1'000'000;
+            CHECK(code(offer_rights(*svc, ask)) == "invalid_command", "no such right");
+            // What an older career may hold: a talk with an offer on the table, a right that was bought, and a film made under one.
+            now = state_of(*svc).current_minute;
+            const std::string studio_abroad = "(SELECT co.id FROM company co JOIN company_role r ON r.company_id=co.id AND r.role='studio' JOIN market m ON m.id=co.home_market_id WHERE co.is_player=0 AND co.status='active' "
+                                              "AND m.language_code<>(SELECT language_code FROM movie WHERE id=" + n(s->big_movie) + ") ORDER BY co.id LIMIT 1)";
+            const std::string language = "(SELECT m.language_code FROM company co JOIN market m ON m.id=co.home_market_id WHERE co.id=" + studio_abroad + ")";
+            auto talk = [&](const std::string& status, std::int64_t movie) {
+                CHECK(c.execute(("INSERT INTO ancillary_talk(kind,movie_id,seller_id,buyer_id,opened_by,opened_at,mood_bp,status,awaiting,closed_at,reason) VALUES('remake'," + n(movie) + "," + kPlayer + "," + studio_abroad +
+                                 ",'buyer'," + n(now) + ",10000,'open','seller',NULL,'');").c_str()), c.last_error());
+                const std::int64_t id = scalar(c, "SELECT max(id) FROM ancillary_talk;");
+                CHECK(c.execute(("INSERT INTO ancillary_offer(talk_id,revision,from_side,is_final,fee_minor,currency_code,royalty_bp,starts_at,months,language_code,created_at,expires_at) SELECT " + n(id) +
+                                 ",1,'buyer',0,1000000,operating_currency,0," + n(now) + ",24," + language + "," + n(now) + "," + n(now + 20 * kDay) + " FROM company WHERE id=" + kPlayer + ";").c_str()), c.last_error());
+                if (status == "signed") CHECK(c.execute(("UPDATE ancillary_talk SET status='signed',awaiting=NULL,closed_at=" + n(now) + " WHERE id=" + n(id) + ";").c_str()), c.last_error());
+                return true;
+            };
+            REQUIRE(talk("open", s->big_movie));
+            offered = scalar(c, "SELECT max(id) FROM ancillary_talk;");
+            REQUIRE(talk("signed", s->small_movie));
+            CHECK(c.execute(("INSERT INTO ancillary_grant(talk_id,offer_id,movie_id,kind,grantor_id,grantee_id,language_code,starts_at,ends_at,signed_at,currency_code,fee_minor,buyer_currency,buyer_fee_minor,royalty_bp,"
+                             "ticket_minor,buyer_ticket_minor,expected_units,state,agreement_version,rule_version_id) SELECT k.id,o.id,k.movie_id,'remake',k.seller_id,k.buyer_id,o.language_code," + n(now) + "," + n(now + 40 * kDay) +
+                             "," + n(now) + ",o.currency_code,o.fee_minor,o.currency_code,o.fee_minor,0,1000,1000,0,'draft','t6-ancillary-1',22 FROM ancillary_talk k JOIN ancillary_offer o ON o.talk_id=k.id "
+                             "WHERE k.id=(SELECT max(id) FROM ancillary_talk);").c_str()), c.last_error());
+            held = scalar(c, "SELECT max(id) FROM ancillary_grant;");
+            CHECK(c.execute(("UPDATE ancillary_grant SET state='signed' WHERE id=" + n(held) + ";").c_str()) && c.execute(("UPDATE ancillary_grant SET state='active' WHERE id=" + n(held) + ";").c_str()), c.last_error());
+            film = create_project(*svc, "Second Harbour", "drama", "mid", why);
+            CHECK(film > 0, why);
+            CHECK(c.execute(("UPDATE project_plan SET origin_kind='remake' WHERE project_id=" + n(film) + ";").c_str()) &&
+                      c.execute(("INSERT INTO remake_project(project_id,grant_id,source_movie_id,created_at) VALUES(" + n(film) + "," + n(held) + "," + n(s->small_movie) + "," + n(now) + ");").c_str()), c.last_error());
+            for (const auto& [event, subject] : {std::pair<const char*, std::int64_t>{"ancillary.turn", offered}, {"ancillary.lapse", offered}, {"ancillary.ends", held}, {"ancillary.remake", held}})
+            {
+                CHECK(c.execute(("INSERT INTO scheduled_event(due_minute,priority,sequence,kind,subject_id,payload_version,payload_json,state) SELECT " + n(now + 3 * kDay) + ",117,(SELECT max(sequence)+1 FROM scheduled_event),'" + event + "'," +
+                                 n(subject) + ",1,'{\"revision\":1}','pending';").c_str()) &&
+                          c.execute("UPDATE career SET next_sequence=(SELECT max(sequence)+1 FROM scheduled_event);"), std::string(event) + ": " + c.last_error());
+            }
+            uuid = state_of(*svc).uuid;
+            svc->close_career();
+            std::string e;
+            CHECK(svc->open_career(uuid, &e), e);
+            SqliteConnection& again = svc->writer();
+            CHECK(talk_text(again, offered, "status") == "withdrawn" && deal_state(again, held) == "ended", "open talks and rights end");
+            CHECK(query(*svc, "rights_talks", offered).total == 0 && query(*svc, "rights_deals", held).total == 0, "and the pages no longer show them");
+            CHECK(code(on_talk(*svc, ac::StudioAction::AcceptRights, offered)) == "not_found", "nobody can sign the old offer");
+            REQUIRE(advance_days(*svc, 5, why)); // over what was still in the calendar
+            CHECK(inbox_count(again, "rights.remake") == 0 && inbox_count(again, "rights.ended") == 0, "no letters about it");
+            // The film itself is a film like any other.
+            CHECK(query(*svc, "projects", film).total == 1, "still there");
+            REQUIRE(staff_core(*svc, film, free_person(again, "director"), free_person(again, "writer"), free_person(again, "actor"), why));
+            REQUIRE(advance_until(*svc, [&] { return scalar(again, "SELECT count(*) FROM script_revision WHERE project_id=" + n(film) + ";") > 0; }, 200, why));
+            const ac::CommandResult go = studio(*svc, ac::StudioAction::Greenlight, project_args(film));
+            CHECK(go.ok, "it can be made without any rights: " + go.error);
         }
-        if (made != 0)
-        {
-            REQUIRE(advance_days(*svc, 2, why));
-            CHECK(inbox_count(c, "rights.remake") == 1, "a letter about the remake");
-        }
-        REQUIRE(check_all(c, why));
         return true;
     }
 
@@ -1429,8 +1399,6 @@ namespace
         CHECK(months.total >= 2 && sum == int_of(deal.rows[0], "units"), "statements that add up");
         CHECK(query(*svc, "rights_airings", tv).total == 1 && int_of(query(*svc, "rights_deals", tv).rows[0], "next_airing_at") > state_of(*svc).current_minute, "television, and the next date");
         CHECK(query(*svc, "rights_payments", song).total >= 2 && query(*svc, "rights_airings").total >= 1, "payments and this month on television");
-        const pc::QueryPage abroad = query(*svc, "remake_market");
-        CHECK(abroad.total > 20 && int_of(abroad.rows[0], "admissions") >= int_of(abroad.rows[1], "admissions") && query(*svc, "remake_market", s->big_movie).total == 0, "films to remake, none of one's own");
         // What rivals and buyers keep to themselves stays hidden.
         const std::int64_t theirs = scalar(c, "SELECT COALESCE(max(id),0) FROM ancillary_grant WHERE kind IN('music','merchandise') AND grantor_id<>" + kPlayer + " AND state='active';");
         CHECK(theirs > 0, "NPC studios sell rights too");
@@ -1444,7 +1412,7 @@ namespace
         CHECK(query(*svc, "rights_statements", theirs).total == 0 && query(*svc, "rights_payments", theirs).total == 0, "nor their statements and payments");
         const std::int64_t rival_talk = scalar(c, "SELECT COALESCE(max(id),0) FROM ancillary_talk WHERE seller_id<>" + kPlayer + " AND buyer_id<>" + kPlayer + ";");
         CHECK(rival_talk > 0 && query(*svc, "rights_talks", rival_talk).total == 0 && query(*svc, "rights_offers", rival_talk).total == 0, "nor their talks");
-        for (const char* kind : {"rights_buyers", "rights_films", "rights_talks", "rights_deals", "rights_airings", "rights_payments", "remake_market"})
+        for (const char* kind : {"rights_buyers", "rights_films", "rights_talks", "rights_deals", "rights_airings", "rights_payments"})
         {
             for (const auto& row : query(*svc, kind).rows)
             {
@@ -1518,22 +1486,21 @@ namespace
         const double ms = elapsed_ms(t0);
         REQUIRE(check_all(c, why));
         auto deals = [&](const std::string& kind) { return scalar(c, "SELECT count(*) FROM ancillary_grant WHERE kind='" + kind + "';"); };
-        CHECK(deals("satellite") >= 40 && deals("music") >= 15 && deals("merchandise") >= 15 && deals("remake") >= 4, "every kind of right is traded");
+        CHECK(deals("satellite") >= 40 && deals("music") >= 15 && deals("merchandise") >= 15, "every kind of right is traded");
         CHECK(scalar(c, "SELECT count(DISTINCT grantor_id) FROM ancillary_grant;") >= 10, "by many studios");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_buyer b WHERE NOT EXISTS(SELECT 1 FROM ancillary_grant g WHERE g.grantee_id=b.company_id);") == 0, "every buyer buys");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_talk WHERE opened_by='seller' AND status='signed';") >= 10 && scalar(c, "SELECT count(*) FROM ancillary_talk WHERE status='declined';") >= 10,
               "both sides start talks, and not all succeed");
-        CHECK(scalar(c, "SELECT count(*) FROM ancillary_grant WHERE state='used';") >= 1, "remakes are made");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_payment WHERE kind='royalty';") >= 20, "hits pay royalties");
         CHECK(scalar(c, "SELECT count(*) FROM company co JOIN ancillary_buyer b ON b.company_id=co.id WHERE co.status<>'active';") == 0, "no buyer ruins itself");
         CHECK(scalar(c, "SELECT count(*) FROM ancillary_talk k WHERE " + kPlayer + " IN(k.seller_id,k.buyer_id);") == 0 && inbox_count(c, "rights.offer") == 0, "a studio without films hears nothing");
         // A studio cannot live from these rights alone: in all they are worth a modest part of what films cost.
         const std::string base = "FROM ancillary_grant g JOIN movie m ON m.id=g.movie_id JOIN project p ON p.id=m.project_id AND p.origin='career' JOIN project_plan pp ON pp.project_id=p.id";
         const std::int64_t share = scalar(c, "SELECT CAST(100.0*avg(r) AS INTEGER) FROM (SELECT sum(g.fee_minor)*1.0/pp.production_budget_minor AS r " + base + " GROUP BY p.id);");
-        CHECK(share >= 3 && share <= 60, "all four together are a plausible part of a film's budget: " + n(share) + "%");
-        std::printf("       26 months in %.0f ms: %lld TV, %lld music, %lld merchandise, %lld remake deals by %lld studios; together %lld%% of the budget of a film that sold any; %lld remakes greenlit\n",
-                    ms, (long long)deals("satellite"), (long long)deals("music"), (long long)deals("merchandise"), (long long)deals("remake"),
-                    (long long)scalar(c, "SELECT count(DISTINCT grantor_id) FROM ancillary_grant;"), (long long)share, (long long)scalar(c, "SELECT count(*) FROM ancillary_grant WHERE state='used';"));
+        CHECK(share >= 3 && share <= 60, "all three together are a plausible part of a film's budget: " + n(share) + "%");
+        std::printf("       26 months in %.0f ms: %lld TV, %lld music, %lld merchandise deals by %lld studios; together %lld%% of the budget of a film that sold any\n",
+                    ms, (long long)deals("satellite"), (long long)deals("music"), (long long)deals("merchandise"),
+                    (long long)scalar(c, "SELECT count(DISTINCT grantor_id) FROM ancillary_grant;"), (long long)share);
         return true;
     }
     bool ar013_npc_world(std::string& why) { return npc_world(why, "ar013", 4242U); }
@@ -1553,12 +1520,12 @@ namespace
         {"AR-002", "length, age, sales and advance rules", ar002_rules},
         {"AR-003", "a schema 9 save upgrades in the middle of a release and sells its soundtrack", ar003_upgrade_mid_run},
         {"AR-004", "offers are checked: owner, film, buyer, market, language, dates, royalty", ar004_offer_validation},
-        {"AR-005", "three rounds, a final offer, refusal, lapse, withdrawal, and bids for a remake", ar005_negotiation},
+        {"AR-005", "three rounds, a final offer, refusal, lapse and withdrawal", ar005_negotiation},
         {"AR-006", "the same right is never sold twice, in the engine and in the database", ar006_exclusivity},
         {"AR-007", "television waits for cinemas, shows the film again and again, pays a fixed fee", ar007_television},
         {"AR-008", "a soundtrack announces its film; royalties start above the advance", ar008_music},
         {"AR-009", "merchandise by market, a final statement, and the rights come back", ar009_merchandise},
-        {"AR-010", "remake rights are sold, bought, used by a greenlight and end", ar010_remakes},
+        {"AR-010", "nobody can sell or make a remake any more, and careers that had some play on", ar010_no_more_remakes},
         {"AR-011", "read models: films, talks, sales, calendar, privacy", ar011_read_models},
         {"AR-012", "daily steps, one jump and reopen give the same world with all rights", ar012_determinism},
         {"AR-013", "NPC studios and buyers trade for 26 months", ar013_npc_world},

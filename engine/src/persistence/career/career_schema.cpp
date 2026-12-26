@@ -263,7 +263,7 @@ namespace greenlight::persistence::career
             if (m.version <= current) continue;
 
             if (!conn.execute("BEGIN IMMEDIATE;")) return fail(error_message, conn.last_error());
-            auto abort = [&](const std::string& why)
+            auto abort = [&](const std::string why) // a copy: undoing clears the connection's last error
             {
                 conn.execute("ROLLBACK;");
                 return fail(error_message, "Migration " + std::to_string(m.version) + "_" + m.name + " failed: " + why);
@@ -514,7 +514,7 @@ namespace greenlight::persistence::career
         }
         if (check.schema_version >= 16 &&
             (!conn.query_int64(
-                 "SELECT (SELECT count(*) FROM (SELECT account_id,sum(debit_minor)-sum(credit_minor) AS total FROM journal_line GROUP BY account_id) l LEFT JOIN account_total t ON t.account_id=l.account_id "
+                 "SELECT (SELECT count(*) FROM (SELECT account_id,sum(debit_minor-credit_minor) AS total FROM journal_line GROUP BY account_id) l LEFT JOIN account_total t ON t.account_id=l.account_id "
                  "WHERE t.balance_minor IS NOT l.total)+(SELECT count(*) FROM account_total t WHERE t.balance_minor<>0 AND NOT EXISTS(SELECT 1 FROM journal_line l WHERE l.account_id=t.account_id));",
                  bad) ||
              bad != 0))

@@ -55,7 +55,7 @@ namespace greenlight::persistence::sqlite
     SqliteDatabaseConfig SqliteDatabaseConfig::career() noexcept
     {
         SqliteDatabaseConfig cfg = wal_full();
-        cfg.cache_size = -48'000;
+        cfg.cache_size = -96'000; // the working set of a large world after ten years (T7.1)
         cfg.wal_autocheckpoint = 8'000;
         cfg.stable_plans = true;
         cfg.label = "WAL+FULL career";

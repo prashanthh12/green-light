@@ -23,6 +23,7 @@
 #include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
 #include "../support/exchange_checks.h"
+#include "../support/archive_checks.h"
 #include "../support/older_saves.h"
 
 #include <algorithm>
@@ -325,33 +326,35 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM settlement WHERE gross_minor<>tax_minor+net_minor OR net_minor<>exhibitor_minor+distributor_minor+producer_minor;") == 0,
               "every settlement adds up");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.gross_minor<>(SELECT COALESCE(sum(d.gross_minor),0) FROM show_day d WHERE d.settlement_id=s.id) "
                   "OR s.admissions<>(SELECT COALESCE(sum(d.admissions),0) FROM show_day d WHERE d.settlement_id=s.id) "
-                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id);") == 0,
+                  "OR s.tax_minor<>(SELECT COALESCE(sum(d.tax_minor),0) FROM show_day d WHERE d.settlement_id=s.id));") == 0,
               "settlements equal the show days they cover");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
+                  "SELECT count(*) FROM settlement s WHERE NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=s.contract_id) AND (s.exhibitor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.gross_minor<>(SELECT COALESCE(sum(gross_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='exhibitor') "
                   "OR s.tax_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='tax') "
                   "OR s.distributor_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='distributor') "
-                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer');") == 0,
+                  "OR s.producer_minor<>(SELECT COALESCE(sum(amount_minor),0) FROM settlement_line l WHERE l.settlement_id=s.id AND l.kind='producer'));") == 0,
               "settlement lines add up to their settlement");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND l.amount_minor<>"
+                  "SELECT count(*) FROM settlement_line l JOIN settlement s ON s.id=l.settlement_id WHERE l.kind='exhibitor' AND s.settled_at>=(SELECT detail_from FROM archive_rule) AND l.amount_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':exh:'||l.circuit_id AND a.code='4300');") == 0,
               "each exhibitor's share is booked as exhibition revenue");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM settlement s WHERE s.distributor_minor<>"
+                  "SELECT count(*) FROM settlement s WHERE s.settled_at>=(SELECT detail_from FROM archive_rule) AND s.distributor_minor<>"
                   "(SELECT COALESCE(sum(jl.credit_minor),0) FROM journal_entry e JOIN journal_line jl ON jl.entry_id=e.id JOIN account a ON a.id=jl.account_id "
                   "WHERE e.source_key='settle:'||s.id||':dist' AND a.code='4200');") == 0,
               "each distributor commission is booked");
+        const std::string condensed = archive_checks::problem(c);
+        CHECK(condensed.empty(), "what was condensed adds up: " + condensed);
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(s.producer_home_minor),0) FROM settlement s "
                   "JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=r.id);") == 0,
               "producer receipts equal settled producer shares");
         CHECK(scalar(c,
-                  "SELECT count(*) FROM release_run r WHERE r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
+                  "SELECT count(*) FROM release_run r WHERE r.release_at>=(SELECT detail_from FROM archive_rule) AND r.producer_receipts_minor<>(SELECT COALESCE(sum(l.debit_minor),0) FROM journal_line l "
                   "JOIN journal_entry e ON e.id=l.entry_id JOIN account a ON a.id=l.account_id JOIN company co ON co.id=r.producer_id "
                   "WHERE e.business_group='release:'||r.id AND e.company_id=r.producer_id AND a.code='1000' AND e.currency_code=co.operating_currency);") == 0,
               "producer cash received equals receipts");
@@ -644,7 +647,8 @@ namespace
                     s->market = home_market(svc);
                     // Fix the running time: these cases are about formats, not script length.
                     return c.execute(("UPDATE movie_version SET runtime_minutes=118 WHERE movie_id IN(SELECT id FROM movie WHERE project_id IN(" + n(s->big) + "," +
-                                      n(s->small) + "));").c_str());
+                                      n(s->small) + "));").c_str()) &&
+                           c.execute(("UPDATE movie SET runtime_minutes=118 WHERE project_id IN(" + n(s->big) + "," + n(s->small) + ");").c_str());
                 }
                 REQUIRE(advance_days(svc, 7, why));
             }
@@ -693,7 +697,7 @@ namespace
 
     bool pf001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 19, "migration 019 is the latest");
+        CHECK(pc::latest_career_schema_version() == 22, "migration 022 is the latest");
         const fs::path root = fresh_dir("pf001");
         std::string uuid;
         std::string networks;
@@ -888,7 +892,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.4 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 19, "upgraded to schema 19");
+        CHECK(scalar(c, "PRAGMA user_version;") == 22, "upgraded to schema 22");
         CHECK(text_scalar(c, digest) == before, "no show day, booking, programme or version is lost: " + before + " vs " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM show_day WHERE format<>'2d')+(SELECT count(*) FROM booking_day WHERE format<>'2d')+"
                         "(SELECT count(*) FROM programme_week WHERE format<>'2d')+(SELECT count(*) FROM movie_version WHERE method<>'original');") == 0,
@@ -1294,6 +1298,7 @@ namespace
         st.start_year = 2009;
         REQUIRE(create(svc, st, why));
         SqliteConnection& c = svc.writer();
+        CHECK(c.execute("UPDATE archive_rule SET keep_years=0 WHERE id=1;"), "every payment of these years stays, to be checked"); // the world is the same (LC-002)
         const std::int64_t project = create_project(svc, "Tin Horizon", "science_fiction", "mid", why);
         CHECK(project != 0, why);
         CHECK(!option(svc, project, "motion").launched && !option(svc, project, "panoramic").launched && option(svc, project, "3d").launched, "launch years apply");
@@ -1322,6 +1327,7 @@ namespace
         ac::CareerService svc(fresh_dir("pf012"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established, 4242U), why));
         SqliteConnection& c = svc.writer();
+        CHECK(c.execute("UPDATE archive_rule SET keep_years=0 WHERE id=1;"), "every payment of these years stays, to be checked"); // the world is the same (LC-002)
         const auto t0 = std::chrono::steady_clock::now();
         for (int month = 0; month < 30; ++month) REQUIRE(advance_days(svc, 30, why));
         const double ms = elapsed_ms(t0);

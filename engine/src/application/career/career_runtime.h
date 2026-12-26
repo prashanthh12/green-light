@@ -1,6 +1,7 @@
 #ifndef GREENLIGHT_APPLICATION_CAREER_CAREER_RUNTIME_H
 #define GREENLIGHT_APPLICATION_CAREER_CAREER_RUNTIME_H
 
+#include "businesses.h"
 #include "career_service.h"
 #include "awards.h"
 #include "cinebook.h"
@@ -8,6 +9,8 @@
 #include "ancillary_rights.h"
 #include "crew.h"
 #include "publicity.h"
+#include "studio_economy.h"
+#include "finance_reports.h"
 #include "franchises.h"
 #include "rereleases.h"
 #include "media.h"
@@ -126,6 +129,18 @@ namespace greenlight::application::career
         bool effects_options_for_player(std::int64_t project_id, EffectsOptions& out, std::string& error);
         /** T6.11: posters, teasers, songs and trailers of one of the player's films, and the days rivals have chosen. */
         bool publicity_options_for_player(std::int64_t project_id, PublicityOptions& out, std::string& error);
+        /** T7.2 costs, loans and what the bank would lend; with quotes when an amount is given. */
+        bool studio_money_for_player(std::int64_t amount_minor, StudioMoney& out, std::string& error);
+        /** T7.3 the Finances pages: what the studio earned and spent in a period (finance_reports.h), one film, and the forecast. */
+        bool finance_report_for_player(const std::string& period, FinanceReport& out, std::string& error);
+        bool film_finance_for_player(std::int64_t project_id, FilmFinanceDetail& out, std::string& error);
+        bool finance_forecast_for_player(FinanceForecast& out, std::string& error);
+        /** Income and expenses of every month since the beginning. */
+        bool finance_months_for_player(std::vector<FinanceMonth>& out, std::string& error);
+        /** T7.4 what a new company would cost: a kind, a country (0: at home) and a size (0: the smallest). */
+        bool founding_for_player(BusinessKind kind, std::int64_t market_id, std::int64_t size, FoundingQuote& out, std::string& error);
+        /** T7.4 the companies the studio owns or owned. */
+        bool businesses_for_player(BusinessesView& out, std::string& error);
         /** T6.8: what the films of one week in one country's cinemas cost each other (`week_from` is a Friday). */
         bool clash_outlook_for_player(std::int64_t market_id, std::int64_t week_from, ClashOutlook& out, std::string& error);
         /** T6.5: what the player may expect of a film's return to cinemas, and which new editions can be made. */
@@ -149,6 +164,10 @@ namespace greenlight::application::career
         CareerJobResult run_job(std::uint64_t id, const CareerJob& job);
         void publish_snapshot(bool busy, const std::string& running);
         bool ensure_reader_locked(std::string& error);
+        /** Brings the player's books up to date and runs `read` on them, all in one read transaction. The caller holds reader_mutex_. */
+        bool with_books_locked(const std::function<bool(persistence::sqlite::SqliteConnection&, std::int64_t, std::string*)>& read, std::string& error);
+        /** Reads everything in one transaction, so that the parts fit each other: connection, player, now. */
+        bool read_for_player_locked(const std::function<bool(persistence::sqlite::SqliteConnection&, std::int64_t, std::int64_t, std::string*)>& read, std::string& error);
 
         const std::filesystem::path root_;
         std::unique_ptr<CareerService> service_;
@@ -169,6 +188,7 @@ namespace greenlight::application::career
         std::mutex reader_mutex_;
         persistence::sqlite::SqliteConnection reader_;
         std::string reader_uuid_;
+        FinanceBooks books_; // T7.3: the player's books in memory, under reader_mutex_
 
         std::thread worker_;
     };

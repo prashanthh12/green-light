@@ -1,9 +1,11 @@
 #include "long_term.h"
 
+#include "businesses.h"
 #include "film_facts.h"
 #include "premium_formats.h"
 #include "release_rules.h"
 #include "release_operations.h"
+#include "studio_economy.h"
 #include "studio_operations.h"
 #include "studio_rules.h"
 #include "world_data_pack.h"
@@ -128,19 +130,24 @@ namespace greenlight::application::career
         return q.ok() ? true : q.fail_into(e);
     }
 
+    std::int64_t usual_inflation_bp(std::int64_t at_start_bp, std::int64_t years) noexcept
+    {
+        return kNormalInflationBp + (at_start_bp - kNormalInflationBp) * kInflationHalfYears / (kInflationHalfYears + std::max<std::int64_t>(0, years));
+    }
+
     bool load_market_drift(SqliteConnection& conn, std::int64_t at, std::map<std::int64_t, MarketDrift>& out, std::string* e)
     {
         out.clear();
         const cal::CivilDate date = cal::date_from_minute(at);
         Sql q(conn,
-            "SELECT m.id,m.code,f.inflation_bp,f.demand_index,f.admissions_per_capita_milli,c.from_minute,c.yearly_bp,c.from_admissions_milli FROM market m "
+            "SELECT m.id,m.code,f.inflation_bp,f.demand_index,f.admissions_per_capita_milli,c.from_minute,c.yearly_bp,c.from_admissions_milli,f.at_minute FROM market m "
             "JOIN market_snapshot f ON f.market_id=m.id AND f.at_minute=(SELECT min(x.at_minute) FROM market_snapshot x WHERE x.market_id=m.id) "
             "LEFT JOIN market_course c ON c.market_id=m.id AND c.from_minute=(SELECT max(y.from_minute) FROM market_course y WHERE y.market_id=m.id AND y.from_minute<?) ORDER BY m.id;");
         q.i(at);
         while (q.next())
         {
             MarketDrift d;
-            d.inflation_bp = q.col_i(2);
+            d.inflation_bp = usual_inflation_bp(q.col_i(2), date.year - cal::date_from_minute(q.col_i(8)).year);
             d.demand_index = q.col_i(3);
             d.growth_bp = population_growth_bp(q.col_t(1), date.year);
             const std::int64_t first = q.col_i(4);
@@ -310,7 +317,9 @@ namespace greenlight::application::career
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
-            Sql q(conn, "SELECT person_id,market_id,rating,max(at_minute) FROM person_popularity GROUP BY person_id,market_id;");
+            Sql q(conn,
+                "SELECT p.id,m.id,r.rating FROM person p CROSS JOIN market m CROSS JOIN person_popularity r ON r.person_id=p.id AND r.market_id=m.id "
+                "AND r.at_minute=(SELECT max(x.at_minute) FROM person_popularity x WHERE x.person_id=p.id AND x.market_id=m.id);");
             while (q.next())
             {
                 const auto it = at.find(q.col_i(0));
@@ -582,6 +591,8 @@ namespace greenlight::application::career
             bool only_films = false;             // no other business that could carry it
             bool busy = false;                   // something in the works or in cinemas
             bool open_talks = false;
+            std::optional<std::int64_t> owes_since; // T7.2: unpaid bills, or a late payment to the bank
+            bool given_up = false;                  // its owners close it
             std::int64_t available = 0, smallest = 0;
         };
 
@@ -595,7 +606,9 @@ namespace greenlight::application::career
                     "EXISTS(SELECT 1 FROM release_run r WHERE r.producer_id=c.id AND r.status IN('planned','booking','playing')),"
                     "EXISTS(SELECT 1 FROM license_negotiation n WHERE n.producer_id=c.id AND n.status='open') OR EXISTS(SELECT 1 FROM showcase x WHERE x.company_id=c.id AND x.status='planned') OR "
                     "EXISTS(SELECT 1 FROM rerelease_proposal o WHERE o.owner_id=c.id AND o.status='open') OR EXISTS(SELECT 1 FROM ancillary_talk t WHERE t.status='open' AND (t.seller_id=c.id OR t.buyer_id=c.id)) OR "
-                    "EXISTS(SELECT 1 FROM crossover_talk t WHERE t.status='open' AND (t.owner_id=c.id OR t.asker_id=c.id)) OR EXISTS(SELECT 1 FROM edition_job j WHERE j.company_id=c.id AND j.state='active') "
+                    "EXISTS(SELECT 1 FROM crossover_talk t WHERE t.status='open' AND (t.owner_id=c.id OR t.asker_id=c.id)) OR EXISTS(SELECT 1 FROM edition_job j WHERE j.company_id=c.id AND j.state='active'),"
+                    "(SELECT min(x.since) FROM (SELECT unpaid_since AS since FROM studio_finance WHERE company_id=c.id UNION ALL SELECT overdue_since FROM loan WHERE company_id=c.id AND status='open') x),"
+                    "EXISTS(SELECT 1 FROM studio_finance f WHERE f.company_id=c.id AND f.closing_since IS NOT NULL) "
                     "FROM company c JOIN studio_profile s ON s.company_id=c.id WHERE c.status='active' AND c.is_player=0 ORDER BY c.id;");
                 while (q.next())
                 {
@@ -611,6 +624,8 @@ namespace greenlight::application::career
                     s.only_films = q.col_i(8) != 0;
                     s.busy = q.col_i(9) != 0;
                     s.open_talks = q.col_i(10) != 0;
+                    s.owes_since = q.col_opt(11);
+                    s.given_up = q.col_i(12) != 0;
                     out.push_back(std::move(s));
                 }
                 if (!q.ok()) return q.fail_into(e);
@@ -627,6 +642,7 @@ namespace greenlight::application::career
         bool close_studio(StudioContext& ctx, const Studio& s, std::string* e)
         {
             SqliteConnection& conn = ctx.conn();
+            if (!settle_debts(ctx, s.id, e)) return false;
             Sql u(conn, "UPDATE company SET status='failed',closed_at=? WHERE id=?;");
             u.i(ctx.now()).i(s.id);
             Sql p(conn, "UPDATE project_pitch SET status='declined',responded_at=? WHERE to_company_id=? AND status='pending';");
@@ -634,16 +650,21 @@ namespace greenlight::application::career
             std::int64_t films = 0;
             Sql q(conn, "SELECT count(*) FROM project p JOIN movie m ON m.project_id=p.id WHERE p.lead_company_id=? AND EXISTS(SELECT 1 FROM public_release r WHERE r.movie_id=m.id);");
             q.i(s.id);
-            return u.exec(e) && p.exec(e) && q.one(films, e) && record(ctx, Change{"studio_closed", s.home, 0, s.id, films, ""}, e);
+            return u.exec(e) && p.exec(e) && q.one(films, e) && record(ctx, Change{"studio_closed", s.home, 0, s.id, films, s.given_up ? "owners" : ""}, e);
         }
 
-        /** Who cannot pay for even the smallest film, and for how long; after a year of that a studio closes. */
+        /** Who cannot pay for even the smallest film, and for how long; after a year of that a studio closes. One with nothing in the works closes sooner when it cannot pay its bills or its owners have given up on it. */
         bool studios_in_trouble(StudioContext& ctx, std::string* e)
         {
             std::vector<Studio> studios;
             if (!load_studios(ctx.conn(), studios, e)) return false;
             for (const Studio& s : studios)
             {
+                if (s.only_films && !s.busy && !s.open_talks && (s.given_up || (s.owes_since.has_value() && ctx.now() - *s.owes_since >= days(kOwesTooLongDays))))
+                {
+                    if (!close_studio(ctx, s, e)) return false;
+                    continue;
+                }
                 const bool trouble = s.only_films && !s.busy && s.available / 10'000 * kBoldest < s.smallest;
                 if (trouble && s.trouble_since.has_value())
                 {
@@ -692,7 +713,8 @@ namespace greenlight::application::career
                 const std::int64_t film = std::max(s.smallest, usual / 10 * 16);
                 const std::int64_t payable = std::max<std::int64_t>(0, s.available) / std::max<std::int64_t>(1, film);
                 std::int64_t slate = s.slate, risk = s.risk;
-                if (payable >= kGrowFilms && s.slate < kMostSlate && started >= s.slate && flops * 2 <= shown) ++slate;
+                const bool rich = payable >= kRichFilms && (shown == 0 || flops < shown); // T7.2
+                if ((rich || (payable >= (s.slate <= kSmallSlate ? kSmallGrowFilms : kGrowFilms) && flops * 2 <= shown)) && s.slate < kMostSlate && started >= s.slate) ++slate;
                 else if ((payable < kShrinkFilms || (shown >= 2 && flops == shown)) && s.slate > 1) --slate;
                 // A studio that did nothing for a year although it could has been too careful.
                 if (started == 0 && s.available >= s.smallest) risk = std::min(kBoldest, std::max(s.risk, s.risk + kBolder));
@@ -781,6 +803,8 @@ namespace greenlight::application::career
             if (!money_scale(conn, scale, e)) return false;
             const std::int64_t size_bp = realistic(scale) ? company_size_bp(country.yearly() / 10'000 * country.demand) : 10'000;
             if (!tickets_worth(conn, id, (kStartingTicketsBase + reputation * kStartingTicketsPerPoint) * scale / 10'000 * size_bp, cash, e)) return false;
+            const bool wealthy = uniform_i64(rng, 0, 99) < kWealthyPct; // T7.2
+            if (wealthy) cash *= kWealthyTimes;
             pc::LedgerPosting opening;
             opening.company_id = id;
             opening.currency_code = country.currency;
@@ -789,7 +813,7 @@ namespace greenlight::application::career
             opening.memo = "Opening capital";
             opening.at_minute = ctx.now();
             opening.lines = {{pc::kAccountCash, cash, 0}, {pc::kAccountEquity, 0, cash}};
-            return pc::post_entry(conn, opening, nullptr, e) && record(ctx, Change{"studio_founded", market, founder, id, std::nullopt, ""}, e);
+            return pc::post_entry(conn, opening, nullptr, e) && record(ctx, Change{"studio_founded", market, founder, id, std::nullopt, wealthy ? "wealthy" : ""}, e);
         }
 
         bool studios_are_founded(StudioContext& ctx, const std::map<std::int64_t, Country>& countries, std::string* e)
@@ -858,16 +882,23 @@ namespace greenlight::application::career
             struct Circuit
             {
                 std::int64_t id, market, screens, venues, premium;
+                bool owned; // by a studio: only that studio builds there (T7.4)
             };
             std::vector<Circuit> circuits;
             std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>> size; // market -> circuits, screens
+            std::map<std::int64_t, std::int64_t> theirs; // screens of chains that belong to studios
             {
                 Sql q(conn,
                     "SELECT c.id,c.market_id,c.screens,c.venues,COALESCE((SELECT sum(f.screens) FROM circuit_format f WHERE f.circuit_id=c.id AND f.effective_from=(SELECT max(x.effective_from) FROM circuit_format x "
-                    "WHERE x.circuit_id=f.circuit_id AND x.format_code=f.format_code)),0) FROM cinema_circuit c JOIN company o ON o.id=c.exhibitor_id WHERE o.status='active' ORDER BY c.id;");
+                    "WHERE x.circuit_id=f.circuit_id AND x.format_code=f.format_code)),0),EXISTS(SELECT 1 FROM ownership w WHERE w.company_id=o.id AND w.ended_at IS NULL) FROM cinema_circuit c JOIN company o ON o.id=c.exhibitor_id WHERE o.status='active' ORDER BY c.id;");
                 while (q.next())
                 {
-                    circuits.push_back({q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4)});
+                    circuits.push_back({q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5) != 0});
+                    if (circuits.back().owned)
+                    {
+                        theirs[q.col_i(1)] += q.col_i(2);
+                        continue;
+                    }
                     auto& s = size[q.col_i(1)];
                     ++s.first;
                     s.second += q.col_i(2);
@@ -876,10 +907,11 @@ namespace greenlight::application::career
             }
             for (const Circuit& c : circuits)
             {
+                if (c.owned) continue;
                 const Country& m = countries.at(c.market);
                 const auto& [chains, screens] = size.at(c.market);
                 const std::int64_t wanted = std::max<std::int64_t>(
-                    chains * 4, screens_for_visits(m.code, real, m.yearly() / 10'000 * m.demand, m.first_yearly / 10'000 * m.first_demand));
+                    chains * 4, screens_for_visits(m.code, real, m.yearly() / 10'000 * m.demand, m.first_yearly / 10'000 * m.first_demand) - theirs[c.market]);
                 // Premium screens stay, and never take more than their share of a chain.
                 const std::int64_t least = std::max<std::int64_t>({4, c.venues == 0 ? 0 : 1, c.premium * 100 / kMaxPremiumScreensPct});
                 const std::int64_t after = std::max(least, screens_after_year(c.screens, scaled(c.screens, wanted, std::max<std::int64_t>(1, screens))));
@@ -1073,7 +1105,8 @@ namespace greenlight::application::career
         {
             StudioContext ctx = StudioContext::for_event(ectx);
             const std::int32_t ended = cal::date_from_minute(ctx.now()).year - 1;
-            return close_the_books(ctx, ended, e) && write_outlook(ctx, ended, e) && take_courses(ctx.conn(), ctx.rng(), ctx.now(), e) && people_grow_older(ctx, e) && reputations_fade(ctx, e) && studios_make_plans(ctx, e);
+            return close_the_books(ctx, ended, e) && write_outlook(ctx, ended, e) && take_courses(ctx.conn(), ctx.rng(), ctx.now(), e) && people_grow_older(ctx, e) && reputations_fade(ctx, e) && studios_make_plans(ctx, e) && businesses_close_year(ctx, ended, e) &&
+                   owners_take_profit(ctx, e);
         }
 
         bool handle_generations(EventContext& ectx, std::string* e)
@@ -1087,7 +1120,7 @@ namespace greenlight::application::career
                 if (!u.exec(e)) return false;
             }
             std::map<std::int64_t, Country> countries;
-            if (!load_countries(ctx.conn(), now, countries, e) || !people_leave(ctx, e) || !people_arrive(ctx, countries, e) || !studios_in_trouble(ctx, e) || !studios_are_founded(ctx, countries, e)) return false;
+            if (!load_countries(ctx.conn(), now, countries, e) || !people_leave(ctx, e) || !people_arrive(ctx, countries, e) || !businesses_settle_month(ctx, e) || !studios_pay_their_month(ctx, e) || !studios_in_trouble(ctx, e) || !studios_are_founded(ctx, countries, e)) return false;
             return ctx.schedule(cal::start_of_next_month(now), kPriorityGenerations, kEventGenerations, std::nullopt, "{}", e);
         }
     }
@@ -1119,10 +1152,10 @@ namespace greenlight::application::career
             num(kRetirePerYearBp) + "],\"last_age\":" + num(kLastAge) + ",\"idle\":[" + num(kIdleYears) + "," + num(kIdleLeaveBp) + "," + num(kLongIdleYears) + "," + num(kLongIdleLeaveBp) + "],\"new_director\":[" + num(kNewDirectorAge) + "," +
             num(kNewDirectorFilms) + "," + num(kNewDirectorBp) + "],\"newcomers\":\"a quarter of the missing a month\"},\"studios\":{\"trouble_days\":" + num(kTroubleDays) + ",\"founding_bp\":" + num(kFoundingBp) + ",\"founder\":[" +
             num(kFounderKnownPct) + "," + num(kFounderAge) + "," + num(kFounderFame) + "],\"capital_tickets\":[" + num(kStartingTicketsBase) + "," + num(kStartingTicketsPerPoint) + "],\"reputation\":[" + num(kNewStudioReputationLo) + "," +
-            num(kNewStudioReputationHi) + "],\"plans\":[" + num(kGrowFilms) + "," + num(kShrinkFilms) + "," + num(kMostSlate) + "],\"bolder\":[" + num(kBolder) + "," + num(kBoldest) + "],\"reputation_loss_pct\":[" + num(kPassingYearPct) + "," + num(kQuietYearPct) + "," + num(kReputationKept) + "]" +
+            num(kNewStudioReputationHi) + "],\"plans\":[" + num(kGrowFilms) + "," + num(kShrinkFilms) + "," + num(kMostSlate) + "],\"small_plans\":[" + num(kSmallSlate) + "," + num(kSmallGrowFilms) + "],\"bolder\":[" + num(kBolder) + "," + num(kBoldest) + "],\"reputation_loss_pct\":[" + num(kPassingYearPct) + "," + num(kQuietYearPct) + "," + num(kReputationKept) + "]" +
             ",\"player_closes\":\"never\"},\"countries\":{\"course_years\":[" + num(kCourseYearsLo) + "," + num(kCourseYearsHi) + "],\"grow_bp\":[" + num(kGrowLoBp) + "," + num(kGrowHiBp) + "],\"shrink_bp\":[" + num(kShrinkLoBp) + "," +
             num(kShrinkHiBp) + "],\"steady_bp\":" + num(kSteadyBp) + ",\"limits_pct\":[" + num(kLeastAdmissionsPct) + "," + num(kMostAdmissionsPct) + "],\"return_months\":{\"inflation\":" + num(kInflationReturnMonths) + ",\"demand\":" +
-            num(kDemandReturnMonths) + "},\"population\":\"growth of 2026, " + num(kPopulationSlowdownPct) + "% less every year\",\"screens_step_pct\":" + num(kScreensStepPct) + "},\"size_of_the_industry\":\"with the square root of cinema-going\",\"news\":[" + num(kNotedPerson) + "," + num(kNotedNewcomer) + "," + num(kNotedTurnBp) + "]}";
+            num(kDemandReturnMonths) + "},\"usual_inflation\":{\"nears_bp\":" + num(kNormalInflationBp) + ",\"half_the_way_years\":" + num(kInflationHalfYears) + "},\"population\":\"growth of 2026, " + num(kPopulationSlowdownPct) + "% less every year\",\"screens_step_pct\":" + num(kScreensStepPct) + "},\"size_of_the_industry\":\"with the square root of cinema-going\",\"news\":[" + num(kNotedPerson) + "," + num(kNotedNewcomer) + "," + num(kNotedTurnBp) + "]}";
         Sql ins(conn, "INSERT OR IGNORE INTO rule_version(id,module,version,status,config_hash,config_json) VALUES(?,?,?,?,?,?);");
         ins.i(kRuleLongTerm).t("long_term").t(kLongTermVersion).t("provisional").t(core::hash::to_hex64(core::hash::fnv1a64(config))).t(config);
         if (!ins.exec(&e)) return abort(e);

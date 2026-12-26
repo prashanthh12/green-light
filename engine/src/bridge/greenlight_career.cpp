@@ -280,6 +280,13 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_crossover_quote", "film_id"), &GreenlightCareer::get_crossover_quote);
     ClassDB::bind_method(D_METHOD("get_effects_options", "project_id"), &GreenlightCareer::get_effects_options);
     ClassDB::bind_method(D_METHOD("get_publicity_options", "project_id"), &GreenlightCareer::get_publicity_options);
+    ClassDB::bind_method(D_METHOD("get_studio_money", "amount_minor"), &GreenlightCareer::get_studio_money);
+    ClassDB::bind_method(D_METHOD("get_finance_report", "period"), &GreenlightCareer::get_finance_report);
+    ClassDB::bind_method(D_METHOD("get_film_finance", "project_id"), &GreenlightCareer::get_film_finance);
+    ClassDB::bind_method(D_METHOD("get_finance_forecast"), &GreenlightCareer::get_finance_forecast);
+    ClassDB::bind_method(D_METHOD("get_finance_months"), &GreenlightCareer::get_finance_months);
+    ClassDB::bind_method(D_METHOD("get_businesses"), &GreenlightCareer::get_businesses);
+    ClassDB::bind_method(D_METHOD("get_founding_quote", "role", "market_id", "size"), &GreenlightCareer::get_founding_quote);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
     ClassDB::bind_method(
         D_METHOD("submit_import", "source_path", "replace_existing"), &GreenlightCareer::submit_import, DEFVAL(false));
@@ -343,6 +350,7 @@ Array GreenlightCareer::list_careers() const
         d["current_minute"] = l.current_minute;
         d["current_date"] = to_godot(l.current_date);
         d["modified_unix"] = l.modified_unix;
+        d["size_bytes"] = l.size_bytes;
         d["readable"] = l.readable;
         d["error"] = to_godot(l.error);
         out.push_back(d);
@@ -507,11 +515,10 @@ namespace
         for (int64_t i = 0; i < markets.size(); ++i) a.markets.push_back(int64_t(markets[i]));
         const Array languages = args.get("languages", Array());
         for (int64_t i = 0; i < languages.size(); ++i) a.languages.push_back(to_std(String(languages[i])));
-        // Television, music, remake and merchandise rights: kind, buyer_id, royalty_bp; remakes also grant_id.
+        // Television, music and merchandise rights: kind, buyer_id, royalty_bp.
         a.rights_kind = to_std(String(args.get("rights_kind", "")));
         a.buyer_id = int64_t(args.get("buyer_id", int64_t(0)));
         a.royalty_bp = int64_t(args.get("royalty_bp", int64_t(0)));
-        a.grant_id = int64_t(args.get("grant_id", int64_t(0)));
     }
 
     /** T6.3 franchises: names travel in title, a theme in logline. */
@@ -591,6 +598,12 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     // T6.11 publicity: material and release_at (0: now) for plan_publicity, item_id for something already planned.
     a.material = to_std(String(args.get("material", "")));
     a.item_id = int64_t(args.get("item_id", int64_t(0)));
+    // T7.2 loans: amount_minor and months for take_loan; loan_id and amount_minor (0: everything) for repay_loan; amount_minor for pay_owners.
+    a.loan_id = int64_t(args.get("loan_id", int64_t(0)));
+    // T7.4: the company for sell_business, grow_business and train_business; role and size for found_business, with title and market_id.
+    a.business_id = int64_t(args.get("business_id", int64_t(0)));
+    a.business_role = to_std(String(args.get("business_role", "")));
+    a.business_size = int64_t(args.get("business_size", int64_t(0)));
     const Array assignments = args.get("assignments", Array());
     for (int64_t i = 0; i < assignments.size(); ++i)
     {
@@ -771,6 +784,8 @@ Dictionary GreenlightCareer::get_license_quote(const Dictionary &args)
     d["screened"] = q.screened;
     d["screening_minor"] = q.screening_minor;
     d["open_negotiation_id"] = q.open_negotiation_id;
+    d["own"] = q.own;
+    d["can_pay_minor"] = q.can_pay_minor;
     Array markets;
     for (const ac::LicenseMarketOption &m : q.markets)
     {
@@ -828,10 +843,9 @@ Dictionary GreenlightCareer::get_rights_quote(const Dictionary &args)
     d["expected_units"] = q.expected_units;
     d["expected_receipts_minor"] = q.expected_receipts_minor;
     d["expected_royalty_minor"] = q.expected_royalty_minor;
-    d["known_bp"] = q.known_bp;
-    d["own_cost_minor"] = q.own_cost_minor;
-    d["own_currency"] = to_godot(q.own_currency);
     d["unseen"] = q.unseen;
+    d["own"] = q.own;
+    d["can_pay_minor"] = q.can_pay_minor;
     d["open_talk_id"] = q.open_talk_id;
     return d;
 }
@@ -1214,6 +1228,453 @@ Dictionary GreenlightCareer::get_publicity_options(int64_t project_id)
     return d;
 }
 
+namespace
+{
+    Array finance_lines(const std::vector<ac::FinanceAmount> &lines)
+    {
+        static const char *kinds[] = {"income", "expense", "funding"};
+        Array out;
+        for (const ac::FinanceAmount &a : lines)
+        {
+            Dictionary r;
+            r["code"] = String(a.line->code);
+            r["name"] = String(a.line->name);
+            r["section"] = String(a.line->section);
+            r["section_name"] = String(a.line->section_name);
+            r["kind"] = String(kinds[static_cast<int>(a.line->kind)]);
+            r["result_minor"] = a.result_minor;
+            r["cash_in_minor"] = a.cash_in_minor;
+            r["cash_out_minor"] = a.cash_out_minor;
+            r["before_minor"] = a.before_minor;
+            out.push_back(r);
+        }
+        return out;
+    }
+
+    Dictionary ticket_money(const ac::TicketMoney &t)
+    {
+        Dictionary r;
+        r["gross_minor"] = t.gross_minor;
+        r["tax_minor"] = t.tax_minor;
+        r["cinemas_minor"] = t.cinemas_minor;
+        r["distributors_minor"] = t.distributors_minor;
+        r["studio_minor"] = t.studio_minor;
+        return r;
+    }
+
+    Array finance_shares(const std::vector<ac::FinanceShare> &shares)
+    {
+        Array out;
+        for (const ac::FinanceShare &s : shares)
+        {
+            Dictionary r;
+            r["id"] = s.id;
+            r["name"] = to_godot(s.name);
+            r["income_minor"] = s.income_minor;
+            r["expense_minor"] = s.expense_minor;
+            out.push_back(r);
+        }
+        return out;
+    }
+}
+
+Dictionary GreenlightCareer::get_finance_report(const String &period)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::FinanceReport f;
+    std::string error;
+    d["ok"] = runtime_->finance_report_for_player(to_std(period), f, error);
+    d["error"] = to_godot(error);
+    d["currency_code"] = to_godot(f.currency);
+    d["step"] = to_godot(f.step);
+    d["from_at"] = f.from_at;
+    d["to_at"] = f.to_at;
+    d["before_from_at"] = f.before_from_at;
+    d["before_to_at"] = f.before_to_at;
+    d["has_before"] = f.has_before;
+    d["income_minor"] = f.income_minor;
+    d["expense_minor"] = f.expense_minor;
+    d["income_before_minor"] = f.income_before_minor;
+    d["expense_before_minor"] = f.expense_before_minor;
+    d["cash_start_minor"] = f.cash_start_minor;
+    d["cash_end_minor"] = f.cash_end_minor;
+    d["cash_in_minor"] = f.cash_in_minor;
+    d["cash_out_minor"] = f.cash_out_minor;
+    Array buckets;
+    for (const ac::FinanceBucket &b : f.buckets)
+    {
+        Dictionary r;
+        r["from_at"] = b.from_at;
+        r["to_at"] = b.to_at;
+        r["income_minor"] = b.income_minor;
+        r["expense_minor"] = b.expense_minor;
+        r["cash_in_minor"] = b.cash_in_minor;
+        r["cash_out_minor"] = b.cash_out_minor;
+        r["cash_end_minor"] = b.cash_end_minor;
+        Dictionary sections;
+        for (const auto &s : b.sections) sections[String(s.first)] = s.second;
+        r["sections"] = sections;
+        buckets.push_back(r);
+    }
+    d["buckets"] = buckets;
+    d["lines"] = finance_lines(f.lines);
+    d["films"] = finance_shares(f.films);
+    d["countries"] = finance_shares(f.countries);
+    d["tickets"] = ticket_money(f.tickets);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_film_finance(int64_t project_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    const auto maybe = [](const std::optional<std::int64_t> &v) { return v.has_value() ? Variant(int64_t(*v)) : Variant(); };
+    ac::FilmFinanceDetail f;
+    std::string error;
+    d["ok"] = runtime_->film_finance_for_player(project_id, f, error);
+    d["error"] = to_godot(error);
+    d["project_id"] = f.film.project_id;
+    d["movie_id"] = f.film.movie_id;
+    d["title"] = to_godot(f.film.title);
+    d["genre_name"] = to_godot(f.film.genre);
+    d["stage"] = to_godot(f.film.stage);
+    d["verdict"] = to_godot(f.film.verdict);
+    d["released_at"] = maybe(f.film.released_at);
+    d["budget_minor"] = f.film.budget_minor;
+    d["gross_minor"] = f.film.gross_minor;
+    d["cinemas_minor"] = f.film.cinemas_minor;
+    d["income_minor"] = f.film.income_minor;
+    d["cost_minor"] = f.film.cost_minor;
+    d["profit_minor"] = f.film.profit_minor();
+    d["set_aside_minor"] = f.film.set_aside_minor;
+    d["even_at"] = maybe(f.film.even_at);
+    d["lines"] = finance_lines(f.lines);
+    Array total;
+    for (const auto &t : f.total)
+    {
+        Dictionary r;
+        r["at"] = t.first;
+        r["total_minor"] = t.second;
+        total.push_back(r);
+    }
+    d["total"] = total;
+    d["countries"] = finance_shares(f.countries);
+    d["tickets"] = ticket_money(f.tickets);
+    Array plan;
+    for (std::size_t i = 0; i < ac::kPlannedParts; ++i)
+    {
+        if (f.film.planned[i] == 0 && f.film.paid[i] == 0) continue;
+        Dictionary r;
+        r["code"] = String(ac::kPlannedPartTable[i].code);
+        r["name"] = String(ac::kPlannedPartTable[i].name);
+        r["planned_minor"] = f.film.planned[i];
+        r["paid_minor"] = f.film.paid[i];
+        plan.push_back(r);
+    }
+    d["plan"] = plan;
+    d["planned_minor"] = f.film.planned_minor();
+    d["paid_minor"] = f.film.paid_minor();
+    return d;
+}
+
+Dictionary GreenlightCareer::get_finance_months()
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    std::vector<ac::FinanceMonth> months;
+    std::string error;
+    d["ok"] = runtime_->finance_months_for_player(months, error);
+    d["error"] = to_godot(error);
+    Array out;
+    for (const ac::FinanceMonth &m : months)
+    {
+        const cal::CivilDate day = cal::date_from_minute(m.from_at);
+        Dictionary r;
+        r["year"] = day.year;
+        r["month"] = int64_t(day.month);
+        r["income_minor"] = m.income_minor;
+        r["expense_minor"] = m.expense_minor;
+        out.push_back(r);
+    }
+    d["months"] = out;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_finance_forecast()
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::FinanceForecast f;
+    std::string error;
+    d["ok"] = runtime_->finance_forecast_for_player(f, error);
+    d["error"] = to_godot(error);
+    d["currency_code"] = to_godot(f.currency);
+    d["cash_minor"] = f.cash_minor;
+    d["return_pct"] = f.return_pct;
+    d["return_films"] = f.return_films;
+    d["reserve_minor"] = f.reserve_minor;
+    d["bonus_minor"] = f.bonus_minor;
+    d["undated_films"] = f.undated_films;
+    Array months;
+    for (const ac::ForecastMonth &m : f.months)
+    {
+        Dictionary r;
+        r["from_at"] = m.from_at;
+        r["to_at"] = m.to_at;
+        r["agreed_in_minor"] = m.agreed_in_minor;
+        r["agreed_out_minor"] = m.agreed_out_minor;
+        r["running_minor"] = m.running_minor;
+        r["loans_minor"] = m.loans_minor;
+        r["cinemas_minor"] = m.cinemas_minor;
+        r["royalties_minor"] = m.royalties_minor;
+        r["businesses_minor"] = m.businesses_minor;
+        r["balance_agreed_minor"] = m.balance_agreed_minor;
+        r["balance_expected_minor"] = m.balance_expected_minor;
+        months.push_back(r);
+    }
+    d["months"] = months;
+    Array films;
+    for (const ac::ForecastFilm &x : f.films)
+    {
+        Dictionary r;
+        r["project_id"] = x.project_id;
+        r["title"] = to_godot(x.title);
+        r["release_at"] = x.release_at;
+        r["expected_minor"] = x.expected_minor;
+        r["playing"] = x.playing;
+        films.push_back(r);
+    }
+    d["films"] = films;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_businesses()
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    const auto maybe = [](const std::optional<std::int64_t> &v) { return v.has_value() ? Variant(int64_t(*v)) : Variant(); };
+    ac::BusinessesView v;
+    std::string error;
+    d["ok"] = runtime_->businesses_for_player(v, error);
+    d["error"] = to_godot(error);
+    d["currency_code"] = to_godot(v.currency);
+    d["available_minor"] = v.available_minor;
+    Array owned;
+    for (const ac::OwnedBusiness &x : v.owned)
+    {
+        const ac::Business &b = x.company;
+        Dictionary r;
+        r["id"] = b.id;
+        r["ownership_id"] = b.ownership_id;
+        r["name"] = to_godot(b.name);
+        r["role"] = String(ac::business_rules(b.kind).role);
+        r["market_id"] = b.home;
+        r["market_name"] = to_godot(b.market_name);
+        r["local_currency"] = to_godot(b.currency);
+        r["reputation"] = b.reputation;
+        r["size"] = b.size;
+        r["busy"] = b.busy;
+        r["skill"] = b.skill;
+        r["reliability"] = b.reliability;
+        r["country_size"] = b.country_size;
+        r["step"] = b.step;
+        r["members"] = b.members;
+        r["titles"] = b.titles;
+        r["own_titles"] = b.own_titles;
+        r["countries"] = to_godot(b.countries);
+        r["next_country"] = to_godot(b.next_country);
+        r["founded_at"] = x.founded_at;
+        r["cost_minor"] = x.cost_minor;
+        r["invested_minor"] = x.invested_minor;
+        r["covered_minor"] = x.covered_minor;
+        r["received_minor"] = x.received_minor;
+        r["usual_profit_minor"] = x.usual_profit_minor;
+        r["sale_minor"] = x.sale_minor;
+        r["cash_local_minor"] = x.cash_local_minor;
+        r["unpaid_local_minor"] = x.unpaid_local_minor;
+        r["unpaid_since"] = maybe(x.unpaid_since);
+        r["lost_at"] = maybe(x.lost_at);
+        r["work_local_minor"] = x.twelve_work_minor;
+        r["own_local_minor"] = x.twelve_own_minor;
+        r["extra_local_minor"] = x.twelve_extra_minor;
+        r["fixed_local_minor"] = x.twelve_fixed_minor;
+        r["running_local_minor"] = x.twelve_running_minor;
+        r["profit_minor"] = x.twelve_profit_minor;
+        r["sent_minor"] = x.twelve_sent_minor;
+        r["paid_minor"] = x.twelve_covered_minor;
+        r["grow_minor"] = x.grow_minor;
+        r["grow_problem"] = to_godot(x.grow_problem);
+        r["train_minor"] = x.train_minor;
+        r["train_problem"] = to_godot(x.train_problem);
+        owned.push_back(r);
+    }
+    d["owned"] = owned;
+    Array past;
+    for (const ac::PastBusiness &p : v.past)
+    {
+        Dictionary r;
+        r["id"] = p.company_id;
+        r["name"] = to_godot(p.name);
+        r["role"] = to_godot(p.role);
+        r["reason"] = to_godot(p.reason);
+        r["founded_at"] = p.founded_at;
+        r["ended_at"] = p.ended_at;
+        r["cost_minor"] = p.cost_minor;
+        r["invested_minor"] = p.invested_minor;
+        r["covered_minor"] = p.covered_minor;
+        r["received_minor"] = p.received_minor;
+        r["sold_minor"] = p.sold_minor;
+        past.push_back(r);
+    }
+    d["past"] = past;
+    Array months;
+    for (const ac::BusinessMonth &m : v.months)
+    {
+        Dictionary r;
+        r["from_at"] = m.from_at;
+        r["to_at"] = m.to_at;
+        r["profit_minor"] = m.profit_minor;
+        r["sent_minor"] = m.sent_minor;
+        r["covered_minor"] = m.covered_minor;
+        months.push_back(r);
+    }
+    d["months"] = months;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_founding_quote(const String &role, int64_t market_id, int64_t size)
+{
+    Dictionary d;
+    d["ok"] = false;
+    ac::BusinessKind kind = ac::BusinessKind::Effects;
+    if (!runtime_ || !ac::parse_business_kind(to_std(role), kind))
+    {
+        d["error"] = String(runtime_ ? "Unknown kind of company." : "Careers directory is not set.");
+        return d;
+    }
+    ac::FoundingQuote q;
+    std::string error;
+    d["ok"] = runtime_->founding_for_player(kind, market_id, size, q, error);
+    d["error"] = to_godot(error);
+    d["role"] = to_godot(q.role);
+    d["currency_code"] = to_godot(q.currency);
+    d["market_id"] = q.market_id;
+    d["market_name"] = to_godot(q.market_name);
+    d["name"] = to_godot(q.name);
+    d["size"] = q.size;
+    d["size_least"] = q.size_least;
+    d["size_most"] = q.size_most;
+    d["size_step"] = q.size_step;
+    d["country_size"] = q.country_size;
+    d["countries"] = to_godot(q.countries);
+    d["available_minor"] = q.available_minor;
+    d["cost_minor"] = q.cost_minor;
+    d["till_minor"] = q.till_minor;
+    d["month_minor"] = q.month_minor;
+    d["income_minor"] = q.income_minor;
+    d["profit_minor"] = q.profit_minor;
+    d["growth_pct"] = q.growth_pct;
+    d["problem"] = to_godot(q.problem);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_studio_money(int64_t amount_minor)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    const auto maybe = [](const std::optional<std::int64_t> &v) { return v.has_value() ? Variant(int64_t(*v)) : Variant(); };
+    ac::StudioMoney m;
+    std::string error;
+    d["ok"] = runtime_->studio_money_for_player(amount_minor, m, error);
+    d["error"] = to_godot(error);
+    d["currency_code"] = to_godot(m.currency);
+    d["cash_minor"] = m.cash_minor;
+    d["available_minor"] = m.available_minor;
+    d["office_minor"] = m.costs.office_minor;
+    d["staff_minor"] = m.costs.staff_minor;
+    d["month_minor"] = m.costs.total();
+    d["films_a_year_minor"] = m.costs.films_a_year_minor;
+    d["unpaid_minor"] = m.unpaid_minor;
+    d["unpaid_since"] = maybe(m.unpaid_since);
+    d["limit_minor"] = m.bank.limit_minor;
+    d["owed_minor"] = m.bank.owed_minor;
+    d["free_minor"] = m.bank.free_minor;
+    d["least_minor"] = m.bank.least_minor;
+    d["bank_problem"] = to_godot(m.bank.problem);
+    d["owners_minor"] = m.owners_minor;
+    d["owners_most_minor"] = m.owners_most_minor;
+    d["owners_problem"] = to_godot(m.owners_problem);
+    Array loans;
+    for (const ac::LoanRow &l : m.loans)
+    {
+        Dictionary r;
+        r["id"] = l.id;
+        r["amount_minor"] = l.amount_minor;
+        r["balance_minor"] = l.balance_minor;
+        r["rate_bp"] = l.rate_bp;
+        r["taken_at"] = l.taken_at;
+        r["first_part_at"] = l.first_part_at;
+        r["ends_at"] = l.ends_at;
+        r["interest_minor"] = l.interest_minor;
+        r["overdue_minor"] = l.overdue_minor;
+        r["next_minor"] = l.next_minor;
+        r["status"] = to_godot(l.status);
+        r["closed_at"] = maybe(l.closed_at);
+        loans.push_back(r);
+    }
+    d["loans"] = loans;
+    Array quotes;
+    for (const ac::LoanQuote &q : m.quotes)
+    {
+        Dictionary r;
+        r["amount_minor"] = q.amount_minor;
+        r["months"] = q.months;
+        r["rate_bp"] = q.rate_bp;
+        r["interest_month_minor"] = q.interest_month_minor;
+        r["part_minor"] = q.part_minor;
+        r["interest_total_minor"] = q.interest_total_minor;
+        r["first_part_at"] = q.first_part_at;
+        r["ends_at"] = q.ends_at;
+        quotes.push_back(r);
+    }
+    d["quotes"] = quotes;
+    Array months;
+    for (const std::int64_t n : ac::kLoanMonths) months.push_back(int64_t(n));
+    d["loan_months"] = months;
+    return d;
+}
+
 Dictionary GreenlightCareer::get_studio_catalogue() const
 {
     Dictionary d;
@@ -1252,7 +1713,7 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     release["test_distributor_bp"] = ac::kTestDistributorBp;
     release["settlement_label"] = String("TEST-ONLY settlement terms: placeholder split until the real policy is approved");
     d["release"] = release;
-    // T6.2 television, music, remake and merchandise rights (ADR 0013): the terms a studio can choose from.
+    // T6.2 television, music and merchandise rights (ADR 0013): the terms a studio can choose from.
     Dictionary rights;
     for (ac::RightsKind k : ac::kAllRights)
     {

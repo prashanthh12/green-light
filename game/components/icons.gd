@@ -20,6 +20,7 @@ const SHAPES := {
 	"companies": "<path d='M5 20V4.5h8.5V20M13.5 9.5H19V20M3.5 20h17'/><path d='M8 8h2.5M8 11.5h2.5M8 15h2.5M16.2 13v.1M16.2 16v.1'/>",
 	"talent": "<circle cx='12' cy='8' r='3.8'/><path d='M4.8 20c.4-4.4 3.2-6.4 7.2-6.4s6.8 2 7.2 6.4'/>",
 	"other_rights": "<path d='M4 4.5h7.4l8.8 8.6-7.2 7.1L4 11.6z'/><circle cx='8.1' cy='8.5' r='1.4'/>",
+	"owned_businesses": "<path d='M4.5 11v9h15v-9'/><path d='M3.5 8.5 5.5 4h13l2 4.5a2.8 2.8 0 0 1-5.6 0 2.8 2.8 0 0 1-5.8 0 2.8 2.8 0 0 1-5.6 0z'/><path d='M10 20v-5.5h4V20'/>",
 	"franchises": "<rect x='3.5' y='8' width='8.5' height='12' rx='1.2'/><path d='M8 8V5.7a1.2 1.2 0 0 1 1.2-1.2h6.6A1.2 1.2 0 0 1 17 5.7v10.1a1.2 1.2 0 0 1-1.2 1.2H12'/><path d='M17 7.5h1.8a1.2 1.2 0 0 1 1.2 1.2V13'/>",
 	"back_catalogue": "<path d='M4.6 9.2a8 8 0 1 1-.5 4.3'/><path d='M4 4.8v4.6h4.6'/><path d='m10.2 8.9 4.9 3.1-4.9 3.1z' fill='#fff'/>",
 	"television": "<rect x='3.5' y='7.5' width='17' height='11.5' rx='1.5'/><path d='m8.5 3.5 3.5 4 3.5-4'/><path d='M16.5 11v4'/>",
@@ -68,7 +69,7 @@ const EVENTS := {
 	"license.premiere": "streaming", "license.ends": "streaming", "license.review": "streaming", "license.payment": "money",
 	"streaming.monthly_review": "streaming", "streaming.weekly": "streaming",
 	"ancillary.turn": "handshake", "ancillary.lapse": "other_rights", "ancillary.starts": "other_rights", "ancillary.ends": "other_rights",
-	"ancillary.payment": "money", "ancillary.airing": "television", "ancillary.remake": "productions", "ancillary.monthly": "other_rights",
+	"ancillary.payment": "money", "ancillary.airing": "television", "ancillary.monthly": "other_rights",
 	"legacy.edition_due": "screen", "legacy.proposal_lapse": "back_catalogue", "legacy.monthly": "back_catalogue",
 	"media.showcase": "megaphone", "media.daily": "news", "publicity.release": "megaphone",
 	"franchise.turn": "handshake", "franchise.lapse": "franchises", "franchise.permit_end": "franchises",
@@ -103,7 +104,7 @@ static func news_icon(topic: String) -> String:
 
 ## Inbox kinds are named after what they report ("format.approved", "award_ceremony", "release_opened"...).
 static func mail_icon(kind: String) -> String:
-	for pair in [["industry.people", "talent"], ["industry_outlook", "world"], ["media.rumour", "rumour"], ["media.showcase", "megaphone"], ["publicity", "megaphone"], ["media.milestone", "star"], ["media.record", "gauge"], ["media", "news"], ["legacy", "back_catalogue"], ["franchise", "franchises"], ["rights.royalty", "money"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
+	for pair in [["industry.people", "talent"], ["industry_outlook", "world"], ["media.rumour", "rumour"], ["media.showcase", "megaphone"], ["publicity", "megaphone"], ["media.milestone", "star"], ["media.record", "gauge"], ["media", "news"], ["legacy", "back_catalogue"], ["franchise", "franchises"], ["rights.royalty", "money"], ["money.loan_repaid", "money"], ["money", "warning"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
 			["script", "script"], ["release.extra_shows", "cinebook"], ["release.seats_short", "cinebook"], ["release.advance_milestone", "star"], ["release", "box_office"], ["box_office", "box_office"], ["settle", "money"], ["production", "productions"],
 			["stage", "productions"], ["campaign", "megaphone"], ["market", "world"], ["world", "world"], ["year", "world"]]:
 		if kind.find(pair[0]) >= 0:

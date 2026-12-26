@@ -42,7 +42,7 @@ Since ADR 0023 four countries pay in euros. They share one rate, and a ticket co
 Every amount that crosses a border goes through the one module:
 
 - box office receipts from abroad, with the exact fraction stored on the settlement and the rate named in the books;
-- offers of streaming platforms, broadcasters, labels, toy makers and remake buyers. A buyer values a film in its own country's money, and an audience abroad counts for what its tickets are worth there;
+- offers of streaming platforms, broadcasters, labels and toy makers (and, until T7.2, remake buyers). A buyer values a film in its own country's money, and an audience abroad counts for what its tickets are worth there;
 - prints, posters and expected income of a return to cinemas abroad;
 - fees, campaigns and prizes of another country's awards;
 - fees of premium format partners and of crossovers.

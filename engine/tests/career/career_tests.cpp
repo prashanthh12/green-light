@@ -17,7 +17,9 @@
 #include "../../src/persistence/career/career_queries.h"
 #include "../../src/persistence/career/career_repository.h"
 #include "../../src/persistence/career/career_schema.h"
+#include "../../src/persistence/sqlite/sqlite_configuration.h"
 #include "../../src/persistence/sqlite/sqlite_connection.h"
+#include "../../src/persistence/sqlite/wal_checkpointer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -51,8 +53,8 @@ namespace
 
     // Golden world-state fingerprints for MVP / IND / seed 2026 / start 2026.
     // Android ARM64 must print the same values (T2 exit gate).
-    constexpr std::uint64_t kGoldenMvpCreated = 0x579cc4d8bf81b2b9ULL; // posters, teasers, songs and trailers (ADR 0025)
-    constexpr std::uint64_t kGoldenMvpOneYear = 0x89371b9c0433a6cdULL;
+    constexpr std::uint64_t kGoldenMvpCreated = 0x0761636e4cc870feULL; // companies the player founds (ADR 0029): new tables and their rule
+    constexpr std::uint64_t kGoldenMvpOneYear = 0x35636aa41b6d65a3ULL; // and what companies took in their first year
 
     constexpr std::int64_t kDay = cal::kCalMinutesPerDay;
 
@@ -215,7 +217,7 @@ namespace
     bool cr001_migrations_apply(std::string& why)
     {
         const auto& migrations = pc::career_migrations();
-        CHECK(migrations.size() == 19U, "nineteen reviewed migrations embedded");
+        CHECK(migrations.size() == 22U, "twenty-two reviewed migrations embedded");
         for (std::size_t i = 0; i < migrations.size(); ++i)
         {
             CHECK(migrations[i].version == static_cast<int>(i) + 1, "contiguous versions");
@@ -227,11 +229,11 @@ namespace
         pc::MigrationReport report;
         std::string e;
         CHECK(pc::migrate_career_database(c, migrations, std::string(), &report, &e), "migrate: " + e);
-        CHECK(report.from_version == 0 && report.to_version == 19, "report versions");
-        CHECK((report.applied == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19}), "all applied");
+        CHECK(report.from_version == 0 && report.to_version == 22, "report versions");
+        CHECK((report.applied == std::vector<int>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}), "all applied");
         int v = 0;
         CHECK(pc::read_user_version(c, v, &e) && v == pc::latest_career_schema_version(), "user_version is latest");
-        CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 19, "history rows");
+        CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 22, "history rows");
         for (const auto& m : migrations)
         {
             const std::string got = text_scalar(c, "SELECT checksum FROM migration_history WHERE version=" + std::to_string(m.version) + ";");
@@ -259,7 +261,7 @@ namespace
             pc::MigrationReport report;
             CHECK(pc::migrate_career_database(c, pc::career_migrations(), u8(dir / "b.sqlite3"), &report, &e), "reopen migrate: " + e);
             CHECK(report.applied.empty(), "nothing re-applied");
-            CHECK(report.from_version == 19 && report.to_version == 19, "version stable");
+            CHECK(report.from_version == 22 && report.to_version == 22, "version stable");
             CHECK(!fs::exists(dir / "b.sqlite3"), "no backup when nothing to apply");
             CHECK(c.execute("UPDATE migration_history SET checksum='0000000000000000' WHERE version=2;"), "tamper");
         }
@@ -280,13 +282,13 @@ namespace
         CHECK(c.open(":memory:"), "open");
         std::string e;
         CHECK(pc::migrate_career_database(c, pc::career_migrations(), std::string(), nullptr, &e), "migrate: " + e);
-        CHECK(c.execute("INSERT INTO migration_history(version,name,checksum,applied_at_utc) VALUES(20,'future','ffffffffffffffff','2099-01-01T00:00:00Z');"),
+        CHECK(c.execute("INSERT INTO migration_history(version,name,checksum,applied_at_utc) VALUES(23,'future','ffffffffffffffff','2099-01-01T00:00:00Z');"),
               "insert future history");
-        CHECK(c.execute("PRAGMA user_version=20;"), "bump version");
+        CHECK(c.execute("PRAGMA user_version=23;"), "bump version");
         CHECK(!pc::migrate_career_database(c, pc::career_migrations(), std::string(), nullptr, &e), "newer schema rejected");
         CHECK(e.find("newer") != std::string::npos, "error says newer: " + e);
         int v = 0;
-        CHECK(pc::read_user_version(c, v, &e) && v == 20, "file untouched");
+        CHECK(pc::read_user_version(c, v, &e) && v == 23, "file untouched");
 
         SqliteConnection d;
         CHECK(d.open(":memory:"), "open unversioned");
@@ -309,7 +311,7 @@ namespace
             CHECK(c.execute("INSERT INTO currency(code,name,symbol,minor_scale) VALUES('QZZ','Test Mark','T',2);"), "seed row");
         }
         pc::Migration broken;
-        broken.version = 20;
+        broken.version = 23;
         broken.name = "broken_test";
         broken.sql = "CREATE TABLE half_done(id INTEGER PRIMARY KEY);\nINSERT INTO no_such_table VALUES(1);\n";
         broken.checksum = core::hash::to_hex64(core::hash::fnv1a64(broken.sql));
@@ -319,10 +321,11 @@ namespace
             CHECK(c.open(path), "reopen");
             pc::MigrationReport report;
             CHECK(!pc::migrate_career_database(c, migrations, backup, &report, &e), "broken migration fails");
+            CHECK(e.find("no_such_table") != std::string::npos, "and the reason is named: " + e);
             int v = 0;
-            CHECK(pc::read_user_version(c, v, &e) && v == 19, "user_version rolled back to 19");
+            CHECK(pc::read_user_version(c, v, &e) && v == 22, "user_version rolled back to 22");
             CHECK(scalar(c, "SELECT count(*) FROM sqlite_master WHERE name='half_done';") == 0, "partial DDL rolled back");
-            CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 19, "history unchanged");
+            CHECK(scalar(c, "SELECT count(*) FROM migration_history;") == 22, "history unchanged");
             CHECK(scalar(c, "SELECT count(*) FROM currency WHERE code='QZZ';") == 1, "existing data intact");
             CHECK(text_scalar(c, "PRAGMA integrity_check;") == "ok", "database intact");
         }
@@ -648,6 +651,53 @@ namespace
         return true;
     }
 
+    /** The log is copied into the save on a thread of its own: nothing committed is ever missing, and the log does not grow for ever. */
+    bool cr032_log_thread(std::string& why)
+    {
+        const fs::path dir = fresh_dir("cr032");
+        fs::create_directories(dir);
+        const fs::path file = dir / "log.sqlite3", log = dir / "log.sqlite3-wal";
+        std::error_code ec;
+        std::string e;
+        SqliteConnection writer;
+        CHECK(writer.open(plat::utf8_from_path(file)), writer.last_error());
+        CHECK(persistence::sqlite::apply_sqlite_configuration(writer, persistence::sqlite::SqliteDatabaseConfig::career(), nullptr, &e), e);
+        CHECK(writer.execute("CREATE TABLE t(id INTEGER PRIMARY KEY,v BLOB NOT NULL);"), writer.last_error());
+        persistence::sqlite::WalCheckpointer copier;
+        CHECK(copier.start(writer, plat::utf8_from_path(file), &e, 40, 160) && copier.running(), "the thread starts: " + e);
+        CHECK(scalar(writer, "PRAGMA wal_autocheckpoint;") == 0, "the writer no longer copies by itself");
+        std::uintmax_t largest = 0;
+        for (int i = 1; i <= 600; ++i)
+        {
+            CHECK(writer.execute("INSERT INTO t(v) VALUES(randomblob(20000));"), writer.last_error()); // five pages and more in each commit
+            if (i % 3 == 0) CHECK(writer.execute(("UPDATE t SET v=zeroblob(20000) WHERE id=" + n(i / 2) + ";").c_str()), writer.last_error());
+            largest = std::max(largest, fs::file_size(log, ec));
+            if (i % 150 != 0) continue;
+            // The power goes off now, perhaps in the middle of a copy: the files as they are hold every commit so far.
+            const fs::path lost = dir / ("lost" + n(i));
+            fs::create_directories(lost);
+            fs::copy_file(file, lost / "log.sqlite3", ec);
+            CHECK(!ec, "copy: " + ec.message());
+            fs::copy_file(log, lost / "log.sqlite3-wal", ec);
+            CHECK(!ec, "copy: " + ec.message());
+            SqliteConnection after;
+            CHECK(after.open(plat::utf8_from_path(lost / "log.sqlite3")), after.last_error());
+            CHECK(scalar(after, "SELECT count(*) FROM t;") == i && scalar(after, "SELECT max(id) FROM t;") == i, "all " + n(i) + " commits are there");
+            CHECK(text_scalar(after, "PRAGMA integrity_check;") == "ok", "and whole");
+        }
+        CHECK(copier.copies() > 0, "the thread made copies");
+        CHECK(largest > 40U * 4096U && largest < 400U * 4200U, "the log starts again: at most " + n(static_cast<std::int64_t>(largest / 1024U)) + " KB");
+        copier.stop();
+        CHECK(!copier.running(), "the thread ends");
+        copier.stop(); // twice does no harm
+        CHECK(writer.execute("PRAGMA wal_checkpoint(TRUNCATE);") && fs::file_size(log, ec) == 0U, "the last copy empties the log");
+        CHECK(scalar(writer, "SELECT count(*) FROM t;") == 600 && text_scalar(writer, "PRAGMA integrity_check;") == "ok", "nothing is lost");
+        writer.close();
+        persistence::sqlite::WalCheckpointer none;
+        CHECK(!none.start(writer, plat::utf8_from_path(file), &e) && !none.running() && !e.empty(), "without a writer it says so");
+        return true;
+    }
+
     bool cr031_connection(std::string& why)
     {
         ac::CareerService svc(fresh_dir("cr031"));
@@ -657,7 +707,8 @@ namespace
         int stable = 0;
         CHECK(sqlite3_db_config(c.handle(), SQLITE_DBCONFIG_ENABLE_QPSG, -1, &stable) == SQLITE_OK && stable == 1, "plans do not depend on the values bound to them");
         CHECK(text_scalar(c, "PRAGMA journal_mode;") == "wal" && scalar(c, "PRAGMA synchronous;") == 2 && scalar(c, "PRAGMA foreign_keys;") == 1, "every commit reaches the disk");
-        CHECK(scalar(c, "PRAGMA cache_size;") == -48'000 && scalar(c, "PRAGMA wal_autocheckpoint;") == 8'000, "room for a living world");
+        CHECK(scalar(c, "PRAGMA cache_size;") == -96'000, "room for a living world");
+        CHECK(scalar(c, "PRAGMA wal_autocheckpoint;") == 0, "the writer leaves copying its log to a thread of its own (CR-032)");
         const ac::CommandResult moved = svc.execute(advance_cmd("cr031-months", day_of(75)));
         CHECK(moved.ok, "two months: " + moved.error);
         std::int64_t kept = 0, again = 0;
@@ -1271,7 +1322,7 @@ namespace
         std::string e;
         CHECK(svc.export_career(u8(out), &e), "export: " + e);
         const pc::CareerFileCheck check = pc::validate_career_file(u8(out));
-        CHECK(check.ok && check.career_uuid == uuid && check.schema_version == 19, "export validates: " + check.error);
+        CHECK(check.ok && check.career_uuid == uuid && check.schema_version == 22, "export validates: " + check.error);
         CHECK(!fs::exists(plat::with_suffix(out, "-wal")), "export is a single self-contained file");
 
         {
@@ -1368,7 +1419,7 @@ namespace
             {"unrelated schema", foreign},
             {"missing file", work / "does_not_exist.sqlite3"},
             {"foreign key violation", variant("fk.sqlite3", "UPDATE person SET home_market_id=999 WHERE id=1;")},
-            {"newer schema version", variant("newer.sqlite3", "PRAGMA user_version=20;")},
+            {"newer schema version", variant("newer.sqlite3", "PRAGMA user_version=23;")},
             {"tampered schema", variant("schema.sqlite3", "CREATE TABLE smuggled(x INTEGER);")},
             {"tampered checksum", variant("checksum.sqlite3", "UPDATE migration_history SET checksum='0' WHERE version=1;")},
             {"unsafe identity", variant("uuid.sqlite3", "UPDATE career SET uuid='../../outside' WHERE id=1;")},
@@ -1880,6 +1931,7 @@ namespace
         {"CR-029", "real countries, continents and currencies; invented companies", cr029_real_places},
         {"CR-030", "real exchange rates, prices abroad and older careers without rates", cr030_exchange_rates},
         {"CR-031", "a career's connection: durable, statements found by their text and prepared once", cr031_connection},
+        {"CR-032", "the log is copied into the save on a thread of its own, and no commit is ever missing", cr032_log_thread},
     };
 }
 

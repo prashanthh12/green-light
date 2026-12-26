@@ -4,6 +4,7 @@
 - **Date:** 2026-12-23
 - **Rule version:** `t6-ancillary-1` (id 22), in `engine/src/application/career/ancillary_rights.h`. Migration `010_ancillary_rights.sql`.
 - **Names:** all networks, record labels, goods companies and executives are fictional. No trademark check has been done.
+- **Remakes were removed in T7.2 (2026-12-25) at the owner's request.** Nobody can buy or sell the right to film a story again, and no new remake can be started. Everything below about remakes is history. In older careers open talks about a remake are closed, a remake right bought earlier ends without a refund, and a remake that was already started or shown stays an ordinary film.
 - **Amounts in new careers since ADR 0019 (2026-12-24):** fees, advances, the smallest deal and the income of networks, labels and goods companies are 15 times as large. A remake costs 15 times the base price and at most 15 times the old maximum.
 
 ## Context
@@ -50,7 +51,7 @@ They do not touch the streaming licences of ADR 0012: a film can stream and be o
 
 A network cannot show a film sooner than 56 days after it opens in cinemas in that market, or after its first showing anywhere. A release plan that would break a signed television agreement is refused.
 
-### Remakes
+### Remakes (removed in T7.2)
 
 - Remake rights can be sold once audiences have seen the original, one language at a time.
 - The player can also **buy** them, for foreign films released in the past five years.
@@ -67,7 +68,7 @@ NPC studios sell and buy these rights with the same commands and checks. Each mo
 
 ### What the player sees
 
-- **Other Rights page:** Your Films, Remakes to Buy, On Television, Buyers, and Who Holds What.
+- **Other Rights page:** Your Films, On Television, Buyers, and Who Holds What (and Remakes to Buy until T7.2).
 - The offer dialog shows a likely range and says what stands in the way before anything is sent.
 - Who holds which right, and what was on television, is public. Fees, advances, royalties and sales are private to the two sides.
 

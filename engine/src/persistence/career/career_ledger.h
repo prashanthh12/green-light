@@ -43,10 +43,10 @@ namespace greenlight::persistence::career
     inline constexpr const char* kAccountSubscriptions = "4700";
     inline constexpr const char* kAccountContentLicences = "5700";
     inline constexpr const char* kAccountPlatformOperations = "5800";
-    // T6.2 television, music, remake and merchandise rights (ADR 0013)
+    // T6.2 television, music and merchandise rights (ADR 0013)
     inline constexpr const char* kAccountTelevisionRights = "4810";
     inline constexpr const char* kAccountMusicRights = "4820";
-    inline constexpr const char* kAccountRemakeRights = "4830";
+    // 4830 was "Remake rights" until T7.2; older books keep it
     inline constexpr const char* kAccountMerchandiseRights = "4840";
     inline constexpr const char* kAccountCrossovers = "4850"; // T6.3: characters lent to another studio
     // T6.10 visual effects (ADR 0024)
@@ -55,6 +55,19 @@ namespace greenlight::persistence::career
     inline constexpr const char* kAccountCompanySales = "4900";
     inline constexpr const char* kAccountRightsPurchases = "5900";
     inline constexpr const char* kAccountCompanyOperations = "5950";
+    // T7.2 the economy of a studio (ADR 0027)
+    inline constexpr const char* kAccountBankLoans = "2100";   // always what is still owed (loan.balance_minor)
+    inline constexpr const char* kAccountUnpaidBills = "2200"; // offices and staff of past months (studio_finance.unpaid_minor)
+    inline constexpr const char* kAccountOwners = "3100";      // profit the owners took out
+    inline constexpr const char* kAccountInterest = "5960";
+    inline constexpr const char* kAccountRunningCosts = "5970";
+    // T7.4 owned businesses (ADR 0029)
+    inline constexpr const char* kAccountOwnedCompanies = "1500";   // what they cost, with everything put in since
+    inline constexpr const char* kAccountSnacks = "4310";
+    inline constexpr const char* kAccountCompanyProfit = "4750";
+    inline constexpr const char* kAccountCompanyGainOnSale = "4760";
+    inline constexpr const char* kAccountCompanyLosses = "5980";    // paid by the owner
+    inline constexpr const char* kAccountCompanyLossOnSale = "5990";
 
     /** Returns the account id, creating a known chart-of-accounts code on first use. */
     bool ensure_account(sqlite::SqliteConnection& conn, std::int64_t company_id, const std::string& currency_code,

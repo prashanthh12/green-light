@@ -4,6 +4,7 @@
 #include "../../persistence/career/career_queries.h"
 #include "../../persistence/career/career_repository.h"
 #include "../../persistence/sqlite/sqlite_connection.h"
+#include "../../persistence/sqlite/wal_checkpointer.h"
 #include "career_calendar.h"
 #include "career_world_builder.h"
 #include "studio_operations.h"
@@ -27,6 +28,7 @@ namespace greenlight::application::career
         std::int64_t current_minute = 0;
         std::string current_date;
         std::int64_t modified_unix = 0; // last write to the save, Unix seconds (UTC)
+        std::int64_t size_bytes = 0;    // of the save's files
         bool readable = false;
         std::string error;
     };
@@ -153,6 +155,7 @@ namespace greenlight::application::career
         std::filesystem::path root_;
         std::string open_uuid_;
         persistence::sqlite::SqliteConnection writer_;
+        persistence::sqlite::WalCheckpointer checkpointer_; // runs while a career is open
         persistence::sqlite::SqliteConnection reader_;
         CareerCalendar calendar_;
     };

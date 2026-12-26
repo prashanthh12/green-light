@@ -184,10 +184,10 @@ Physical screens belong to cinemas, not movies. `screen_format` lists capabiliti
 **Implemented (T6.2, migration `010_ancillary_rights.sql`, provisional rules `t6-ancillary-1`, ADR 0013):**
 - `ancillary_buyer`: networks (one market each), record labels and goods companies, with their executive, tastes and reach. `company_role` gained `television`, `music` and `merchandise`.
 - `ancillary_talk`, `ancillary_offer`, `ancillary_offer_market`: the talks about one right. Offers are immutable. A film has at most one open talk per right and buyer.
-- `ancillary_grant`, `ancillary_market`: a signed agreement and its markets; a remake has a language instead. Like a streaming licence it is written as a draft, given its scope and signed, and cannot be changed or deleted afterwards. States: `signed`, `active`, `ended`, and `used` for a remake that was greenlit.
+- `ancillary_grant`, `ancillary_market`: a signed agreement and its markets. Like a streaming licence it is written as a draft, given its scope and signed, and cannot be changed or deleted afterwards. States: `signed`, `active`, `ended`. Rows of the kind `remake` (and the state `used`) only exist in careers from before T7.2 and have no effect any more.
 - `ancillary_payment`: both halves of the fee or advance and every royalty payment.
 - `ancillary_performance`, `ancillary_statement`, `tv_airing`: totals per agreement, and the immutable monthly statements and showings behind them.
-- `remake_project`: which agreement and which original a remake project uses. `project_plan.origin_kind` gained `remake`.
+- `remake_project`: unused since T7.2, when remakes were removed at the owner's request; it stays so that older careers open. A remake made before that is an ordinary film.
 - `audience_snapshot`: gained the source `soundtrack`.
 - Ledger accounts: `4810`, `4820`, `4830`, `4840`, `4900`, `5900` and `5950`.
 
@@ -345,7 +345,7 @@ Notation: `id` is INTEGER PK unless a composite key is shown. `->` denotes FK. A
 - A `rule_version` with id 30 marks a career whose countries have their real number of screens. Careers without it keep the cinemas, pay and taste they were made with.
 - Several markets may share a row of `currency`, and therefore one row of `exchange_rate` per month. Nothing identifies a market by its currency.
 - `is_player`, `visits` and `screens` in the read model `markets` are worked out from the tables above; nothing new is stored.
-- The career connection has settings of its own (`SqliteDatabaseConfig::career()`, ADR 0007): 48 MB of page cache, a checkpoint every 8,000 pages, and one query plan for each statement whatever its values. WAL and `synchronous=FULL` stay.
+- The career connection has settings of its own (`SqliteDatabaseConfig::career()`, ADR 0007): 96 MB of page cache, a log that is copied into the save on a thread of its own every 8,000 pages (`WalCheckpointer`, T7.1), and one query plan for each statement whatever its values. WAL and `synchronous=FULL` stay.
 
 **Implemented (T6.10, migration `018_crew_and_vfx.sql`, provisional rules `t6-crew-1`, ADR 0024):**
 - `project_role`, `movie_credit`, `person_profession`, `industry_base` and `industry_change` allow `cinematographer`, `composer` and `editor`; `award_category` allows `best_cinematography`, `best_music`, `best_editing` and `best_effects`; `company_role` allows `effects`. These tables were rebuilt to widen their checks; every row keeps its id.
@@ -396,7 +396,7 @@ The companion `schema_core.sql` is a fresh-database reference for T0–T4, not a
 | Valid version and release identity | Composite FK; engine checks approval, compatible screen, market certification |
 | Distributor terms belong to assigned run | Composite FK; engine checks role, signed/effective dates and sum of weights |
 | No exclusive OTT overlap | Engine transaction validation and the `rights_grant_no_overlap` trigger (T6.2) |
-| The same television, music, merchandise or remake right is not sold twice | Engine transaction validation and the `ancillary_grant_no_overlap` trigger (T6.2) |
+| The same television, music or merchandise right is not sold twice | Engine transaction validation and the `ancillary_grant_no_overlap` trigger (T6.2) |
 | No overlapping incompatible talent contracts | Engine transaction validation in future module |
 | Balanced journal | Core posting trigger; C++ checked arithmetic before posting |
 | Posted ledger immutable | Core triggers on entries and lines |
@@ -488,6 +488,31 @@ Use aggregates rather than a row per audience member or seat. Minute booking buc
 
 The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 screen records and one million financial records in a large-world test. Use incremental dataset sizes and fixed seeds. Measure median/p95 query latency, write throughput, database growth, peak memory, frame time and sustained Android battery/thermal behaviour. MVP targets from TDD: p95 search <=100 ms Windows / <=200 ms Android; career load <=3 s / <=5 s; peak memory aspirational <=1 GB / <=500 MB. These targets are not achieved measurements. Avoid one connection/thread per company; one writer, bounded readers. Batch writes and index only demonstrated access paths. Test real low/mid-range devices before committing maximum world size.
 
+**Implemented (T7.1, migration `020_archive.sql`, ADR 0026):** the retention rule this section asks for. Only details of rival companies older than a full calendar year are condensed; how long they stay is provisional.
+- `archive_rule`: one row. `keep_years` (1; 0 means for ever) and `detail_from`, the first minute whose details are complete. The line only moves forward.
+- `release_week`: one row for each run, country, week from Friday and format, with the sums of its days. Never changed or deleted.
+- `archived_run`, `archived_licence` (with the minute until which its weeks became one row for each country) and `closed_books` (company, currency, minute): what has been condensed. Triggers accept only what lies before `detail_from`, and never the player's studio.
+- The settlements of a contract become one with the source key `archive:<contract>`; the entries of a company become one closing entry a year in the group `archive`, dated the last minute of that year, with what is left on every account. A second entry (source key ending in `:result`) moves income, costs and the exchange of currencies to the owner's equity `3000`, so these accounts do not grow for a hundred years. A payment or audition that named one of them names the closing entry now.
+- The triggers that keep days, settlements, reports and entries from being deleted still do. They let a row go only when what it belongs to is marked as condensed, and `line_condensed` takes the line off `account_total`, so a balance is the sum of its lines at every moment.
+- New indexes answer "who points to this row" for the rows that are deleted (`journal_reversal`, `obligation_entry`, `audition_entry`, `inbox_event`, `extra_show_request_shows`) and questions about one film or buyer (`release_run_by_project`, `rights_grant_by_spending`, `ancillary_grant_by_spending`).
+- Freed pages are used again; the file does not shrink.
+
+**The economy of a studio (T7.2, migration `021_studio_economy.sql`, ADR 0027):**
+- `studio_finance`: at most one row for a studio: bills it could not pay (`unpaid_minor`, `unpaid_since`) and, for a rival, since when its owners are closing it (`closing_since`).
+- `loan`: amount, rate, dates and number of parts, all fixed when it is taken; what is still owed, what is late, the interest charged so far; `open`, `repaid` or `written_off`. Triggers keep the terms and the row itself.
+- `owner_payment`: profit taken out of a studio. Never changed or deleted.
+- New accounts: `2100` bank loans, `2200` unpaid bills, `3100` profit to the owners, `5960` interest, `5970` offices and staff. Entries belong to the group `money:<company>`. Source keys: `loan:<id>`, `loan:<id>:<year>-<month>`, `running:<company>:<year>-<month>`, `owners:<id>`, `closing:<company>:…`.
+- `industry_change.detail` says why a studio closed (`owners`) and which new one is `wealthy`.
+- New indexes for questions that read a whole career: `pitch_by_previous`, `offer_by_role`, `award_result_by_day`.
+
+**Companies the player founds (T7.4, migration `022_owned_businesses.sql`, ADR 0029):**
+- `business_year`: what every effects company, cinema chain and founded label took in a full year, in tickets, with its size in that year and without the films of its own owner. Three years of it make a usual year.
+- `music_label`: how many artists a founded label has. The large labels of the world have no row.
+- `ownership`: who founded a company when and for how much, what was spent on it since, what it sent and what its owner paid for it, up to which entry its books are settled, and its open bills. A company has at most one open ownership (`ownership_now`). Triggers keep the terms, make an ended ownership final, and never let a row go. A founded company is an ordinary `company` with its role, and with a row in `effects_house`, `cinema_circuit`, `music_label` and `ancillary_buyer`, or `platform_profile` and `platform_market`.
+- `business_month`: the statement of one company and one month, in its own currency and in that of its owner. It never changes and never goes.
+- New accounts: `1500` companies owned, `4310` snacks, drinks and records, `4750` profit of companies, `4760` and `5990` gain or loss when one is sold, `5980` losses of companies. What members of a founded platform pay goes to `4700` like that of all platforms. Entries belong to the group `business:<ownership>`. Source keys: `business:<ownership>:founded`, `:opening`, `:<minute>`, `:<minute>:owner`, `:grown:…`, `:trained:…`, `:sold`, `:lost`, `:bills`.
+- An older career gets its last full year from the books when it is opened.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |
@@ -521,7 +546,7 @@ The reference SQL has been smoke-tested in the local Python SQLite runtime for s
 | Tax, expense and fee ordering | Explicit policy snapshot and allocation trace | Financial settlement implementation |
 | OTT valuation | Versioned offers, grants and performance metrics | OTT implementation |
 | Award scoring | Versioned eligibility and persisted results | Awards implementation |
-| Maximum world size / archive policy | Indexed aggregate model; benchmark first | Production scale release |
+| Maximum world size / archive policy | Implemented with a provisional rule (T7.1, ADR 0026) | Owner approval of how long details stay; measurements on the Pixel 7 |
 | Brand names, UI, cloud sync | Separate assets/settings, no hardcoded brands | Relevant future modules |
 
 Do not store 70%/50% as defaults; no such final rule was approved. Future changes require GDD/TDD/DDD updates and migrations where necessary. The proposed shared-company model, singleton career, minor-unit amounts, allocation weights, separate correction records and consolidated SQL are technical design choices for review, not new confirmed gameplay mechanics.

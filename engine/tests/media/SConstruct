@@ -48,6 +48,10 @@ cpp_sources = [
     "../../src/application/career/cinebook.cpp",
     "../../src/application/career/crew.cpp",
     "../../src/application/career/publicity.cpp",
+    "../../src/application/career/studio_economy.cpp",
+    "../../src/application/career/businesses.cpp",
+    "../../src/application/career/finance_reports.cpp",
+    "../../src/application/career/archive.cpp",
     "../../src/application/career/career_runtime.cpp",
     "../../src/persistence/career/career_schema.cpp",
     "../../src/persistence/career/career_repository.cpp",
@@ -57,6 +61,7 @@ cpp_sources = [
     "../../src/persistence/sqlite/sqlite_statement.cpp",
     "../../src/persistence/sqlite/sqlite_transaction.cpp",
     "../../src/persistence/sqlite/sqlite_configuration.cpp",
+    "../../src/persistence/sqlite/wal_checkpointer.cpp",
 ]
 
 objects = [sqlite_obj] + [

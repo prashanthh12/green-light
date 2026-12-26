@@ -71,3 +71,20 @@ Seconds for one month of game time, one world at a time on a quiet computer:
 - **A single day** in the nineteen-country worlds: 95 of 100 take less than 0.49 s, the longest took 0.73 s. That is only just inside the budget of 0.5 s for 95 of 100 days.
 - **Why these settings,** measured in the world of an American studio, where a month takes 3.8 s: a page cache of 16 MB instead of 48 MB costs 0.5 s more. A log of 4,000 pages costs 0.2 s more than one of 8,000. One of 16,000 would save another 0.2 s, but copying it then takes longer than half a second at a time. Groups of 0.5 s cost 0.3 s more than groups of 1 s, and groups of 2 s save less than 0.1 s.
 - **The Pixel 7** has not been measured with nineteen countries. Its budget is 15 s a month and 1 s a day.
+
+## Amendment, 2026-12-25 (T7.1): a large world that is ten years old
+
+Careers of a hundred years were played for T7.1. In a world of nineteen countries a month took 6.2 to 6.8 s again after ten years. A profile showed that almost half of the time the game was waiting for the disk while the log was copied into the save.
+
+- **The log is copied on a thread of its own** (`WalCheckpointer`). The game goes on while the copy is made. A copy begins when the log holds 8,000 pages, as before. If the log reaches 32,000 pages, the game waits for the copy and starts the log again, so it stays near 130 MB (at most 150 MB were seen).
+- **As safe as before.** A commit still reaches the log on the disk before the game goes on. The copy only makes room. A career that was stopped by force in the middle of a year reopened in 0.25 to 0.34 s, whole and with balanced books. Test CR-032 takes the files away in the middle of the work and finds every commit.
+- **The page cache is 96 MB** instead of 48 MB. The busiest months read more pages than fitted.
+- **One statement for many rows.** Inside a minute's undo point every statement keeps its own copy of the pages it changes. The archive (ADR 0026) therefore deletes thousands of entries with one statement and not one by one.
+- **Leaving it to one thread** was measured too: a smaller limit of 12,000 or 16,000 pages costs 0.2 to 0.5 s a month, because the game waits more often. 24,000 pages cost 0.1 s.
+
+## Amendment, 2026-12-26 (T7.2): a large world with more films
+
+Rivals make about a quarter more films in a large world since T7.2, and every studio settles its costs and loans on the first of a month. Measured again, one world at a time on a quiet computer: 3.7 s a month after nine years, 4.5 s after twelve, 7.7 s after a hundred years (8.6 s in T7.1).
+
+- **Six questions no longer read the whole history.** They have indexes of their own, or look only at the recent part.
+- **Old streaming figures of rivals are condensed in one step,** not one licence at a time.

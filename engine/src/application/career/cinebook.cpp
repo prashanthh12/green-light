@@ -1,5 +1,7 @@
 #include "cinebook.h"
 
+#include "businesses.h"
+
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
 #include "../../persistence/career/career_ledger.h"
@@ -165,6 +167,7 @@ namespace greenlight::application::career
             std::int64_t id;
             std::int64_t circuit_id;
             std::int64_t halls_early; // most halls the chain opens early or late on one day
+            bool own;                 // it belongs to the studio that made the film (T7.4)
         };
 
         struct Outcome
@@ -194,7 +197,7 @@ namespace greenlight::application::career
         bool chain_answers(SqliteConnection& conn, const Agreement& a, std::int64_t run_id, std::int64_t reputation, const std::vector<ShowDay>& days,
                            std::int64_t request_id, HallsInUse& in_use, std::set<std::int64_t>& on_days, Outcome& out, std::string* e)
         {
-            const std::int64_t wanted = extra_shows_wanted_bp(chain_mood_bp(a.circuit_id, run_id), reputation);
+            const std::int64_t wanted = extra_shows_wanted_bp(a.own ? -kChainMoodBp : chain_mood_bp(a.circuit_id, run_id), reputation);
             for (const ShowDay& d : days)
             {
                 std::int64_t screens = 0, seats_a_show = 0;
@@ -314,10 +317,11 @@ namespace greenlight::application::career
                     if (!q.ok()) return q.fail_into(e);
                 }
                 Sql q(conn,
-                    "SELECT a.id,a.circuit_id,ci.screens FROM exhibition_agreement a JOIN cinema_circuit ci ON ci.id=a.circuit_id "
+                    "SELECT a.id,a.circuit_id,ci.screens,EXISTS(SELECT 1 FROM ownership o JOIN release_run r ON r.producer_id=o.owner_id WHERE o.company_id=ci.exhibitor_id AND o.ended_at IS NULL AND r.id=a.run_id) "
+                    "FROM exhibition_agreement a JOIN cinema_circuit ci ON ci.id=a.circuit_id "
                     "WHERE a.run_id=? AND a.contract_id=? AND a.status='active' ORDER BY a.circuit_id;");
                 q.i(answer.run_id).i(o.contract_id);
-                while (q.next()) chains.push_back(Agreement{q.col_i(0), q.col_i(1), std::max<std::int64_t>(1, q.col_i(2) * kExtraHallsPct / 100)});
+                while (q.next()) chains.push_back(Agreement{q.col_i(0), q.col_i(1), std::max<std::int64_t>(1, q.col_i(2) * kExtraHallsPct / 100), q.col_i(3) != 0});
                 if (!q.ok()) return q.fail_into(e);
             }
             for (const Agreement& a : chains)

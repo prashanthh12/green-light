@@ -317,7 +317,7 @@ Example test-only invariant: net receipts of 100 monetary units distributed as 4
 
 Premium formats: separate physical screen capabilities, movie masters, format category, technology partner and optional fees. Mastering jobs create approved versions with delivery requirements. A screen may show different formats at different times; never double count a premium screening under both standard and premium totals. Technology availability depends on the simulated era. Premium conversion is not a guaranteed return. Implemented in T6.1 (`premium_formats.{h,cpp}`, ADR 0011): demand is split between formats after it is computed, and licences are fixed fees until a settlement policy is approved.
 
-OTT: model offers, counteroffers, rights grants, content budgets, start/end dates, territories, languages, exclusivity and theatrical windows. Validate overlapping incompatible grants; scope rights by actual market/language sets and interval overlap. Streaming metrics and bonus obligations derive from qualified performance according to contract definitions. Fixed signed licenses do not reprice automatically. Renewals create new contracts. Other ancillary rights are separate rights types. Streaming is implemented in T6.2 (ADR 0012, `streaming_rights.h`), as are television, music, merchandise and remake rights (ADR 0013, `ancillary_rights.h`). Both read a film's public facts through `film_facts.h`.
+OTT: model offers, counteroffers, rights grants, content budgets, start/end dates, territories, languages, exclusivity and theatrical windows. Validate overlapping incompatible grants; scope rights by actual market/language sets and interval overlap. Streaming metrics and bonus obligations derive from qualified performance according to contract definitions. Fixed signed licenses do not reprice automatically. Renewals create new contracts. Other ancillary rights are separate rights types. Streaming is implemented in T6.2 (ADR 0012, `streaming_rights.h`), as are television, music and merchandise rights (ADR 0013, `ancillary_rights.h`). Both read a film's public facts through `film_facts.h`.
 
 Franchises: separate characters from performers; store film chronology and release chronology separately. Planned phases do not create spending until authorized. Crossovers require appropriate IP permissions. Track public announcements independently of internal plans. Implemented in T6.3 (`franchises.{h,cpp}`, ADR 0014): a franchise changes awareness and anticipation through audience snapshots of their own source, and never a film's quality. Fatigue is computed per market when bookings open.
 
@@ -346,9 +346,47 @@ This is an entity inventory, not final DDL. The database design document must de
 
 Save/restore: commit at event boundaries, on manual save and before safe exit. Use SQLite backup API or coordinated checkpoint/close for exports; do not copy only a live WAL database file. Store save format version, rules hash, world seed and current logical time. Validate imported saves, restrict paths, limit data size and run integrity checks. Back up before migrations; failed migration leaves original intact. Unsupported newer versions are rejected clearly. Keep a rotating backup policy (count TBD). Test interrupted writes, disk-full handling and process termination on Android. Never promise zero data loss beyond the last successful commit.
 
+**The archive (T7.1, `archive.{h,cpp}`, migration `020_archive.sql`, ADR 0026).** A career writes a row for every day, country and format of every film. `archive_month` runs at the end of the market review on the first of each month and condenses what rivals' films, licences and books had before the cut, `archive_rule.detail_from`: the first of January one full year back. It moves only in January, and by at most three years, so an older save catches up in steps. Each run, licence and company has its month (id modulo 12). The step uses no random numbers and adds no event, because both would change the world: a career with the archive and one without it are the same in everything that is not condensed (LC-002). It never touches the player's studio.
+
+Rules for new code:
+- A detail of a rival older than a full calendar year may be gone. Read totals (`release_market`, `film_result`, the cash in `account_total`) or weeks (`release_week`) instead. A rival's accounts of income and costs start again when a year is closed: its result goes to the owner's equity.
+- A payment stays in the books as long as a film may still ask for it: all of them until its first run is over, and advertising, formats and editions since its last run. New questions of this kind belong in `close_books`.
+- A query about one film, person or buyer needs an index that leads to its rows. Without one it reads everything a hundred years have left. For "the latest value of each", ask for the latest; do not read the whole history.
+- Many rows are changed or deleted with one statement (`IN(SELECT value FROM json_each(?))`), not one by one. Inside a minute's undo point every statement keeps its own copy of the pages it changes (ADR 0007).
+- Money is a 64-bit number of minor units. A total over many years or many companies in one currency has to be checked against a hundred years of rising prices (LC-011).
+
+**The economy of a studio (T7.2, `studio_economy.{h,cpp}`, migration `021_studio_economy.sql`, ADR 0027).** The step for the first of a month (`handle_generations`) first lets every studio pay offices, staff, interest and parts of loans (`studios_pay_their_month`), then closes studios that cannot go on. The step for the first of January ends with `owners_take_profit`. Rivals use the same functions as the player's commands `take_loan`, `repay_loan` and `pay_owners`.
+
+Rules for new code:
+- Free money is `available_cash`: what budgets have set aside is never used for bills or for the bank.
+- What cannot be paid is written down (`studio_finance.unpaid_minor`, `loan.overdue_minor`), never as negative cash.
+- What is owed equals the books at every moment: open loans the account `2100`, open bills `2200`, all payments to owners `3100` (EC tests).
+- A studio closes only through `close_studio`, which settles its debts first. The player's studio never does (ADR 0009).
+- Do not join `public_release` or `movie_market_run` to a list of films: SQLite then reads the views as a whole. Ask for the value of each film in a subquery.
+
+**Finance reports (T7.3, `finance_reports.{h,cpp}`, ADR 0028).** `FinanceBooks` keeps the bookings of the player's studio in memory and gives each of them one line of `kFinanceLineTable`. The runtime holds it beside the reading connection, reads only entries with a higher id than the last one, and empties it when another career is opened. `get_finance_report`, `get_film_finance` and `get_finance_forecast` answer from it; the tables `finance_films`, `finance_dues` and `finance_entries` go through `query_page` like all others. Nothing is written.
+
+Rules for new code:
+- A new kind of payment needs a line in `kFinanceLineTable` and a rule in `FinanceBooks::update`, or the FN tests find it under "Other".
+- A new kind of commitment needs a row in `finance_dues`: what is listed as set aside must equal `open_commitments`.
+- Foreign receipts are booked twice, in both currencies. Reports read only entries in the studio's own currency, where account `1900` is income from cinemas abroad.
+
+**Companies the player founds (T7.4, `businesses.{h,cpp}`, migration `022_owned_businesses.sql`, ADR 0029).** `load_businesses` gives every effects company, cinema chain, founded label and founded platform a usual year and a worth in tickets; with a `plan` it adds the company somebody thinks of founding, so that the quote and the real company follow the same rules. `founding_quote` makes the price in money. On 1 January `businesses_close_year` writes down what each of them took. On the first of every month `businesses_settle_month` settles all founded companies, before studios pay their own offices. The commands are `found_business`, `sell_business`, `grow_business` and `train_business`; `op_found_business` refuses everybody but the player. `get_businesses`, `get_founding_quote` and the table kind `business_months` answer the pages.
+
+The player's platform lives in `streaming_rights.{h,cpp}` like all others. `Platform.owner` marks it. `move_own_shares` moves its members every quarter with its films, `count_subscribers` lets the others share what is left, `budget_left` limits what its people spend, and `book_subscriptions` leaves its books to the monthly statement.
+
+Rules for new code:
+- A statement counts the entries of a company that came after the last one (`ownership.settled_entry`), never by time alone: two things can happen in the same minute.
+- What a company pays in any other way (the advance of a label, a film for the platform) is found by `spent_since` as long as it is booked on an expense account.
+- Income from films of the owner never counts for the price (`kOwnFilms`): otherwise a studio could pay its own company and sell it for more.
+- Whatever makes a company larger or better must cost at least what it adds to its price (`step_cost`, `train_cost`; BZ-008).
+- A letter to the player is unique for its event, company and kind. Collect what several companies have to say in one month (`Letters`).
+- What a rule of the game takes from a company nobody owns is not booked. Do not compare the cash of owned and other companies.
+- Charts are `money_chart.gd` (over time) and `share_bars.gd` (ranked parts). Money that comes is `ICE_PASS`, money that goes `BORDER_SOFT`; a loss is `CORAL_ERR`.
+
 ## 18. Threading and responsiveness
 
-Godot main thread owns scene tree, UI and audio. A dedicated simulation worker owns authoritative state and serialized database writes. Optional worker pool computes independent read-only proposals from immutable snapshots; merge outputs deterministically before committing. Never mutate scene nodes from native worker threads. Queue progress and completion events to the main thread using a safe polling/dispatch mechanism. Do not block rendering while advancing time.
+Godot main thread owns scene tree, UI and audio. A dedicated simulation worker owns authoritative state and serialized database writes. A third thread only copies the write-ahead log into the save while a career is open (`WalCheckpointer`, ADR 0007); it reads and writes no game state of its own. Optional worker pool computes independent read-only proposals from immutable snapshots; merge outputs deterministically before committing. Never mutate scene nodes from native worker threads. Queue progress and completion events to the main thread using a safe polling/dispatch mechanism. Do not block rendering while advancing time.
 
 Pause/cancel requests are cooperative at transaction boundaries. Disable conflicting player commands while simulation runs; permit read-only views from the last committed snapshot. Backpressure limits pending UI notifications. Batch bridge messages and coalesce noncritical progress updates. No uncontrolled thread-per-studio model. Profile before parallelizing; SQLite single-writer constraints and synchronization may dominate.
 

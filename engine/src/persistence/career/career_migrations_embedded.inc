@@ -3377,6 +3377,318 @@ BEGIN SELECT RAISE(ABORT,'what was shown to the public is kept'); END;
 )GLSQL",
 };
 
+static const char* const kMigration020Chunks[] = {
+    R"GLSQL(-- The Greenlight career database, migration 020: the archive (T7.1, ADR 0026).
+-- A film of a rival studio writes a row for every day, country and format it
+-- plays, and every payment is an entry in the books. After some years nobody
+-- asks for a single day any more, so the monthly review condenses it: days
+-- become weeks, the payments of a year become one closing entry, and every
+-- total stays exactly what it was. What belongs to the player is never touched,
+-- and no page shows a rival film's single days once its run is over.
+-- Nothing is condensed by this migration itself.
+
+CREATE TABLE archive_rule(
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  keep_years INTEGER NOT NULL CHECK(keep_years BETWEEN 0 AND 100), -- full calendar years rivals' details stay; 0: always
+  detail_from INTEGER NOT NULL DEFAULT 0,                          -- only what ended before this minute may be condensed; it never goes back
+  fame_until INTEGER NOT NULL DEFAULT 0                            -- before this minute one value a year is left of everybody's fame
+);
+INSERT INTO archive_rule(id,keep_years) VALUES(1,1);
+CREATE TRIGGER archive_rule_forward BEFORE UPDATE ON archive_rule
+WHEN NEW.detail_from<OLD.detail_from OR NEW.fame_until<OLD.fame_until OR NEW.fame_until>NEW.detail_from
+BEGIN SELECT RAISE(ABORT,'the archive only moves forward'); END;
+CREATE TRIGGER archive_rule_kept BEFORE DELETE ON archive_rule
+BEGIN SELECT RAISE(ABORT,'the archive needs its rule'); END;
+
+-- ------------------------------------------------------------ what was condensed
+
+-- A run in cinemas whose days became weeks.
+CREATE TABLE archived_run(
+  run_id INTEGER PRIMARY KEY REFERENCES release_run(id),
+  at_minute INTEGER NOT NULL
+);
+CREATE TRIGGER archived_run_allowed BEFORE INSERT ON archived_run
+WHEN NOT EXISTS(SELECT 1 FROM release_run r,archive_rule a WHERE r.id=NEW.run_id AND r.status='completed' AND r.ended_at<a.detail_from)
+  OR EXISTS(SELECT 1 FROM release_run r,career c WHERE r.id=NEW.run_id AND r.producer_id=c.player_company_id)
+BEGIN SELECT RAISE(ABORT,'this run keeps its days'); END;
+CREATE TRIGGER archived_run_final BEFORE UPDATE ON archived_run
+BEGIN SELECT RAISE(ABORT,'what was condensed stays condensed'); END;
+CREATE TRIGGER archived_run_kept BEFORE DELETE ON archived_run
+BEGIN SELECT RAISE(ABORT,'what was condensed stays condensed'); END;
+
+-- Until when the weekly figures of a streaming licence became one.
+CREATE TABLE archived_licence(
+  grant_id INTEGER PRIMARY KEY REFERENCES rights_grant(id),
+  until_minute INTEGER NOT NULL
+);
+CREATE TRIGGER archived_licence_allowed BEFORE INSERT ON archived_licence
+WHEN NEW.until_minute>(SELECT detail_from FROM archive_rule WHERE id=1)
+  OR EXISTS(SELECT 1 FROM rights_grant g,career c WHERE g.id=NEW.grant_id AND c.player_company_id IN(g.grantor_id,g.grantee_id))
+BEGIN SELECT RAISE(ABORT,'this licence keeps its weeks'); END;
+CREATE TRIGGER archived_licence_forward BEFORE UPDATE ON archived_licence
+WHEN NEW.until_minute<=OLD.until_minute OR NEW.until_minute>(SELECT detail_from FROM archive_rule WHERE id=1) OR NEW.grant_id<>OLD.grant_id
+BEGIN SELECT RAISE(ABORT,'this licence keeps its weeks'); END;
+CREATE TRIGGER archived_licence_kept BEFORE DELETE ON archived_licence
+BEGIN SELECT RAISE(ABORT,'what was condensed stays condensed'); END;
+
+-- Until when a company's books are closed: its entries before that became one entry a year.
+CREATE TABLE closed_books(
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  until_minute INTEGER NOT NULL,
+  PRIMARY KEY(company_id,currency_code)
+) WITHOUT ROWID;
+CREATE TRIGGER closed_books_allowed BEFORE INSERT ON closed_books
+WHEN NEW.until_minute>(SELECT detail_from FROM archive_rule WHERE id=1) OR NEW.company_id=(SELECT player_company_id FROM career WHERE id=1)
+BEGIN SELECT RAISE(ABORT,'these books stay open'); END;
+CREATE TRIGGER closed_books_forward BEFORE UPDATE ON closed_books
+WHEN NEW.until_minute<=OLD.until_minute OR NEW.until_minute>(SELECT detail_from FROM archive_rule WHERE id=1)
+  OR NEW.company_id<>OLD.company_id OR NEW.currency_code<>OLD.currency_code
+BEGIN SELECT RAISE(ABORT,'these books stay open'); END;
+CREATE TRIGGER closed_books_kept BEFORE DELETE ON closed_books
+BEGIN SELECT RAISE(ABORT,'closed books stay closed'); END;
+
+-- ------------------------------------------------------------ the weeks of a run
+
+-- One row for each week (Friday to Thursday), country and format of a condensed run: the exact sum of its show days.
+CREATE TABLE release_week(
+  run_id INTEGER NOT NULL REFERENCES archived_run(run_id),
+  market_id INTEGER NOT NULL REFERENCES market(id),
+  week_start INTEGER NOT NULL,
+  format TEXT NOT NULL REFERENCES screen_format(code),
+  days INTEGER NOT NULL CHECK(days BETWEEN 1 AND 7),
+  shows INTEGER NOT NULL CHECK(shows>=0),
+  capacity INTEGER NOT NULL CHECK(capacity>=0),
+  sold INTEGER NOT NULL CHECK(sold BETWEEN 0 AND capacity),
+  cancelled INTEGER NOT NULL CHECK(cancelled>=0),
+  gross_minor INTEGER NOT NULL CHECK(gross_minor>=0),
+  refunded_minor INTEGER NOT NULL CHECK(refunded_minor>=0),
+  sold_out_shows INTEGER NOT NULL CHECK(sold_out_shows BETWEEN 0 AND shows),
+  admissions INTEGER NOT NULL CHECK(admissions BETWEEN 0 AND sold),
+  tax_minor INTEGER NOT NULL CHECK(tax_minor>=0),
+  net_minor INTEGER NOT NULL CHECK(net_minor>=0),
+  CHECK(tax_minor+net_minor=gross_minor),
+  PRIMARY KEY(run_id,market_id,week_start,format)
+) WITHOUT ROWID;
+CREATE TRIGGER release_week_final BEFORE UPDATE ON release_week
+BEGIN SELECT RAISE(ABORT,'the weeks of a run never change'); END;
+CREATE TRIGGER release_week_kept BEFORE DELETE ON release_week
+BEGIN SELECT RAISE(ABORT,'the weeks of a run never change'); END;
+
+-- ------------------------------------------------------------ protections that make room for it
+
+-- Still nobody can delete a day, a settlement, a report or an entry, unless it belongs to something that was condensed.
+DROP TRIGGER show_day_recognized_kept;
+)GLSQL",
+    R"GLSQL(CREATE TRIGGER show_day_recognized_kept BEFORE DELETE ON show_day
+WHEN (OLD.recognized_at IS NOT NULL OR OLD.sold>0) AND NOT EXISTS(SELECT 1 FROM archived_run a WHERE a.run_id=OLD.run_id)
+BEGIN SELECT RAISE(ABORT,'show days with bookings or receipts cannot be deleted'); END;
+
+DROP TRIGGER settlement_no_delete;
+CREATE TRIGGER settlement_no_delete BEFORE DELETE ON settlement
+WHEN NOT EXISTS(SELECT 1 FROM distribution_contract k JOIN archived_run a ON a.run_id=k.run_id WHERE k.id=OLD.contract_id)
+BEGIN SELECT RAISE(ABORT,'settlements are immutable'); END;
+DROP TRIGGER settlement_line_no_delete;
+CREATE TRIGGER settlement_line_no_delete BEFORE DELETE ON settlement_line
+WHEN NOT EXISTS(SELECT 1 FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id JOIN archived_run a ON a.run_id=k.run_id WHERE s.id=OLD.settlement_id)
+BEGIN SELECT RAISE(ABORT,'settlement lines are immutable'); END;
+DROP TRIGGER settlement_format_no_delete;
+CREATE TRIGGER settlement_format_no_delete BEFORE DELETE ON settlement_format
+WHEN NOT EXISTS(SELECT 1 FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id JOIN archived_run a ON a.run_id=k.run_id WHERE s.id=OLD.settlement_id)
+BEGIN SELECT RAISE(ABORT,'settlements are immutable'); END;
+
+DROP TRIGGER streaming_report_no_delete;
+CREATE TRIGGER streaming_report_no_delete BEFORE DELETE ON streaming_report
+WHEN NOT EXISTS(SELECT 1 FROM archived_licence a WHERE a.grant_id=OLD.grant_id AND a.until_minute>=OLD.period_end)
+BEGIN SELECT RAISE(ABORT,'streaming reports are immutable'); END;
+
+DROP TRIGGER journal_immutable_delete;
+CREATE TRIGGER journal_immutable_delete BEFORE DELETE ON journal_entry
+WHEN OLD.state='posted' AND NOT EXISTS(SELECT 1 FROM closed_books b WHERE b.company_id=OLD.company_id AND b.currency_code=OLD.currency_code AND b.until_minute>OLD.at_minute)
+BEGIN SELECT RAISE(ABORT,'posted journal immutable'); END;
+DROP TRIGGER line_immutable_delete;
+CREATE TRIGGER line_immutable_delete BEFORE DELETE ON journal_line
+WHEN EXISTS(SELECT 1 FROM journal_entry e WHERE e.id=OLD.entry_id AND e.state='posted' AND NOT EXISTS(
+  SELECT 1 FROM closed_books b WHERE b.company_id=e.company_id AND b.currency_code=e.currency_code AND b.until_minute>e.at_minute))
+BEGIN SELECT RAISE(ABORT,'posted lines immutable'); END;
+-- A balance is the sum of the posted lines at every moment, also while a year is being closed.
+CREATE TRIGGER line_condensed AFTER DELETE ON journal_line WHEN EXISTS(SELECT 1 FROM journal_entry e WHERE e.id=OLD.entry_id AND e.state='posted')
+BEGIN
+  UPDATE account_total SET balance_minor=balance_minor-(OLD.debit_minor-OLD.credit_minor) WHERE account_id=OLD.account_id;
+END;
+
+-- Deleting a row asks who still points to it; these answer without reading a whole table.
+CREATE INDEX journal_reversal ON journal_entry(reversal_of) WHERE reversal_of IS NOT NULL;
+CREATE INDEX obligation_entry ON payment_obligation(journal_entry_id) WHERE journal_entry_id IS NOT NULL;
+CREATE INDEX audition_entry ON audition(journal_entry_id);
+CREATE INDEX inbox_event ON inbox_item(source_event_id) WHERE source_event_id IS NOT NULL;
+CREATE INDEX extra_show_request_shows ON extra_show(request_id);
+
+-- Questions about one film or one buyer must not read everything a hundred years have left.
+CREATE INDEX release_run_by_project ON release_run(project_id,status);
+CREATE INDEX rights_grant_by_spending ON rights_grant(grantee_id,signed_at);
+CREATE INDEX ancillary_grant_by_spending ON ancillary_grant(grantee_id,signed_at);
+)GLSQL",
+};
+
+static const char* const kMigration021Chunks[] = {
+    R"GLSQL(-- The Greenlight career database, migration 021: the economy of a studio
+-- (T7.2, ADR 0027). Offices and staff cost money every month, a bank lends,
+-- and the owners of a studio may take profit out of it. The amounts themselves
+-- are entries in the books as everything else; these tables only keep what a
+-- studio still owes. Nothing is charged by this migration itself.
+
+-- What the money of a studio has come to: bills it could not pay yet, and owners who have had enough of it.
+CREATE TABLE studio_finance(
+  company_id INTEGER PRIMARY KEY REFERENCES company(id),
+  unpaid_minor INTEGER NOT NULL DEFAULT 0 CHECK(unpaid_minor>=0), -- offices and staff of past months, in the studio's own currency
+  unpaid_since INTEGER,
+  closing_since INTEGER,                                          -- it begins nothing new and closes once its last film is done
+  CHECK((unpaid_minor>0)=(unpaid_since IS NOT NULL))
+);
+
+-- A loan of the studio's bank. In the first year only interest is paid, then equal monthly parts.
+CREATE TABLE loan(
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  amount_minor INTEGER NOT NULL CHECK(amount_minor>0),
+  balance_minor INTEGER NOT NULL CHECK(balance_minor>=0),         -- still owed, with interest that could not be paid
+  rate_bp INTEGER NOT NULL CHECK(rate_bp BETWEEN 1 AND 20000),    -- a year, fixed when it was taken
+  taken_at INTEGER NOT NULL,
+  first_part_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,                                       -- the day of the last part
+  parts INTEGER NOT NULL CHECK(parts BETWEEN 1 AND 120),
+  interest_until INTEGER NOT NULL,                                -- interest is charged up to this minute
+  interest_minor INTEGER NOT NULL DEFAULT 0 CHECK(interest_minor>=0), -- charged so far
+  overdue_minor INTEGER NOT NULL DEFAULT 0 CHECK(overdue_minor BETWEEN 0 AND balance_minor),
+  overdue_since INTEGER,
+  payments INTEGER NOT NULL DEFAULT 0 CHECK(payments>=0),
+  status TEXT NOT NULL CHECK(status IN('open','repaid','written_off')),
+  closed_at INTEGER,
+  written_off_minor INTEGER NOT NULL DEFAULT 0 CHECK(written_off_minor>=0),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK((status='open')=(closed_at IS NULL)),
+  CHECK(status='open' OR balance_minor=0),
+  CHECK((status='written_off')=(written_off_minor>0)),
+  CHECK((overdue_minor>0)=(overdue_since IS NOT NULL)),
+  CHECK(taken_at<first_part_at AND first_part_at<=ends_at)
+);
+CREATE INDEX loan_open ON loan(company_id) WHERE status='open';
+CREATE INDEX loan_by_company ON loan(company_id,taken_at);
+CREATE TRIGGER loan_final BEFORE UPDATE ON loan WHEN OLD.status<>'open'
+  OR NEW.company_id<>OLD.company_id OR NEW.currency_code<>OLD.currency_code OR NEW.amount_minor<>OLD.amount_minor OR NEW.rate_bp<>OLD.rate_bp
+  OR NEW.taken_at<>OLD.taken_at OR NEW.first_part_at<>OLD.first_part_at OR NEW.ends_at<>OLD.ends_at OR NEW.parts<>OLD.parts
+BEGIN SELECT RAISE(ABORT,'the terms of a loan never change'); END;
+CREATE TRIGGER loan_kept BEFORE DELETE ON loan
+BEGIN SELECT RAISE(ABORT,'loans stay on record'); END;
+
+-- Profit the owners took out of a studio.
+CREATE TABLE owner_payment(
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  amount_minor INTEGER NOT NULL CHECK(amount_minor>0),
+  at_minute INTEGER NOT NULL,
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id)
+);
+CREATE INDEX owner_payment_by_company ON owner_payment(company_id,at_minute);
+CREATE TRIGGER owner_payment_final BEFORE UPDATE ON owner_payment
+BEGIN SELECT RAISE(ABORT,'what the owners took is final'); END;
+CREATE TRIGGER owner_payment_kept BEFORE DELETE ON owner_payment
+BEGIN SELECT RAISE(ABORT,'what the owners took is final'); END;
+
+-- Questions that read every pitch, offer or award of a long career.
+CREATE INDEX pitch_by_previous ON project_pitch(previous_pitch_id) WHERE previous_pitch_id IS NOT NULL;
+CREATE INDEX offer_by_role ON talent_offer(project_role_id,status);
+CREATE INDEX award_result_by_day ON award_result(finalized_at);
+)GLSQL",
+};
+
+static const char* const kMigration022Chunks[] = {
+    R"GLSQL(-- The Greenlight career database, migration 022: owned businesses (T7.4,
+-- ADR 0029). The player's studio may found companies that make visual effects,
+-- run cinemas, sell music or stream films. They are companies with books of
+-- their own; these tables keep who owns them, what each year brought, and a
+-- statement for every month they were owned. Nothing is founded or charged by
+-- this migration itself.
+
+-- What a company of this kind took in one full calendar year, in tickets at the price of its country, so that rising prices do not matter.
+-- Without what its owner's films brought it: nobody pays for work a studio gave its own company.
+CREATE TABLE business_year(
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  year INTEGER NOT NULL,
+  size INTEGER NOT NULL CHECK(size>0),                            -- teams, screens or artists
+  income_tickets INTEGER NOT NULL CHECK(income_tickets>=0),
+  PRIMARY KEY(company_id,year)
+) WITHOUT ROWID;
+
+-- Labels a studio founded. The large labels of the world have no artists here: nobody owns them.
+CREATE TABLE music_label(
+  company_id INTEGER PRIMARY KEY REFERENCES company(id),
+  artists INTEGER NOT NULL CHECK(artists BETWEEN 1 AND 100)
+);
+
+CREATE TABLE ownership(
+  id INTEGER PRIMARY KEY,
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  owner_id INTEGER NOT NULL REFERENCES company(id),
+  kind TEXT NOT NULL CHECK(kind IN('effects','exhibitor','music','ott')),
+  founded_at INTEGER NOT NULL,
+  currency_code TEXT NOT NULL REFERENCES currency(code),          -- of the owner: what founding it cost, what was put in and what came out
+  cost_minor INTEGER NOT NULL CHECK(cost_minor>0),
+  invested_minor INTEGER NOT NULL DEFAULT 0 CHECK(invested_minor>=0), -- what made it larger or better since then
+  covered_minor INTEGER NOT NULL DEFAULT 0 CHECK(covered_minor>=0),   -- losses the owner paid for
+  received_minor INTEGER NOT NULL DEFAULT 0 CHECK(received_minor>=0), -- profit it sent
+  settled_at INTEGER NOT NULL,                                    -- its last statement, and the newest entry of the books then
+  settled_entry INTEGER NOT NULL CHECK(settled_entry>=0),
+  unpaid_minor INTEGER NOT NULL DEFAULT 0 CHECK(unpaid_minor>=0), -- bills nobody could pay, in its own currency
+  unpaid_since INTEGER,
+  grown_at INTEGER,
+  trained_at INTEGER,
+  ended_at INTEGER,
+  end_reason TEXT CHECK(end_reason IN('sold','lost')),
+  sold_minor INTEGER NOT NULL DEFAULT 0 CHECK(sold_minor>=0),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK(company_id<>owner_id),
+  CHECK((unpaid_minor>0)=(unpaid_since IS NOT NULL)),
+  CHECK((ended_at IS NULL)=(end_reason IS NULL)),
+  CHECK(ended_at IS NULL OR unpaid_minor=0),
+  CHECK((sold_minor>0)=(end_reason IS NOT NULL AND end_reason='sold'))
+);
+CREATE UNIQUE INDEX ownership_now ON ownership(company_id) WHERE ended_at IS NULL;
+CREATE INDEX ownership_by_owner ON ownership(owner_id,founded_at);
+CREATE INDEX ownership_by_company ON ownership(company_id,founded_at);
+CREATE TRIGGER ownership_final BEFORE UPDATE ON ownership WHEN OLD.ended_at IS NOT NULL OR NEW.company_id<>OLD.company_id OR NEW.owner_id<>OLD.owner_id
+  OR NEW.founded_at<>OLD.founded_at OR NEW.cost_minor<>OLD.cost_minor OR NEW.currency_code<>OLD.currency_code
+BEGIN SELECT RAISE(ABORT,'who owned a company stays on record'); END;
+CREATE TRIGGER ownership_kept BEFORE DELETE ON ownership
+BEGIN SELECT RAISE(ABORT,'who owned a company stays on record'); END;
+
+-- A statement for each month a company was owned, in its own currency; the last three amounts are in the owner's.
+CREATE TABLE business_month(
+  ownership_id INTEGER NOT NULL REFERENCES ownership(id),
+  until_minute INTEGER NOT NULL,                                  -- the end of the month, or the day it was sold
+  size INTEGER NOT NULL CHECK(size>0),
+  work_minor INTEGER NOT NULL CHECK(work_minor>=0),               -- contracts, its share of tickets, or soundtracks; nothing for a platform
+  own_minor INTEGER NOT NULL CHECK(own_minor BETWEEN 0 AND work_minor), -- of it, for films of its owner
+  extra_minor INTEGER NOT NULL CHECK(extra_minor>=0),             -- snacks and drinks, the records of its artists, or what members pay
+  fixed_minor INTEGER NOT NULL CHECK(fixed_minor>=0),             -- rent and the people it always has
+  running_minor INTEGER NOT NULL CHECK(running_minor>=0),         -- what the work itself costs, and rights to music and films
+  sent_minor INTEGER NOT NULL CHECK(sent_minor>=0),
+  covered_minor INTEGER NOT NULL CHECK(covered_minor>=0),
+  profit_home_minor INTEGER NOT NULL,
+  sent_home_minor INTEGER NOT NULL CHECK(sent_home_minor>=0),
+  covered_home_minor INTEGER NOT NULL CHECK(covered_home_minor>=0),
+  PRIMARY KEY(ownership_id,until_minute)
+) WITHOUT ROWID;
+CREATE TRIGGER business_month_final BEFORE UPDATE ON business_month
+BEGIN SELECT RAISE(ABORT,'a statement is final'); END;
+CREATE TRIGGER business_month_kept BEFORE DELETE ON business_month
+BEGIN SELECT RAISE(ABORT,'a statement is final'); END;
+)GLSQL",
+};
+
 static const EmbeddedMigration kEmbeddedMigrations[] = {
     {1, "career_core", "1cd2a77f85c9df9f", kMigration001Chunks, 2U},
     {2, "finance_ledger", "18a71b9d8e692a15", kMigration002Chunks, 1U},
@@ -3397,4 +3709,7 @@ static const EmbeddedMigration kEmbeddedMigrations[] = {
     {17, "cinebook", "d635b3bed437f4e3", kMigration017Chunks, 1U},
     {18, "crew_and_vfx", "33aae46499ae7f84", kMigration018Chunks, 2U},
     {19, "publicity", "f34035ef9eb8dbb0", kMigration019Chunks, 1U},
+    {20, "archive", "1cdbf538de241c8c", kMigration020Chunks, 2U},
+    {21, "studio_economy", "9f9b5d652ef84790", kMigration021Chunks, 1U},
+    {22, "owned_businesses", "17de9b8a8acefea4", kMigration022Chunks, 1U},
 };

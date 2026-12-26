@@ -20,6 +20,9 @@
  * And before T6.11 a film had one trailer and nothing else to show:
  * remove_publicity takes the rest out. What it cost stays paid, and people
  * who know a film because of it still know it.
+ * And before T7.4 no studio owned another company: remove_businesses.
+ * And before T7.2 studios paid no offices and borrowed nothing: remove_economy
+ * gives the owners what is left of it, so that every studio keeps its cash.
  */
 namespace older_saves
 {
@@ -105,10 +108,91 @@ namespace older_saves
         }
     }
 
+    /** Takes owned businesses out of a closed career, which is one of schema 21 then. What they cost and brought stays, against the owners' equity. */
+    template <class Connection>
+    bool remove_businesses(Connection& c, std::string* why)
+    {
+        const std::string own = "('1500','4310','4750','4760','5980','5990')";
+        // Companies that are no studios have costs, bills and owners' profit only because somebody owned them.
+        const auto gone = [&](const std::string& a) {
+            return "(" + a + "code IN" + own + " OR (" + a + "code IN('2200','3100','5970') AND " + a + "company_id NOT IN(SELECT company_id FROM studio_profile)))";
+        };
+        for (const std::string& sql : std::vector<std::string>{
+                 "PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE business_month;", "DROP TABLE ownership;", "DROP TABLE business_year;", "DROP TABLE music_label;", "DELETE FROM rule_version WHERE id=34;",
+                 "DELETE FROM migration_history WHERE version=22;", "PRAGMA user_version=21;", "COMMIT;"})
+        {
+            if (c.execute(sql.c_str())) continue;
+            *why = "remove businesses: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        std::vector<std::string> triggers;
+        if (!c.execute("BEGIN IMMEDIATE;") || !take_triggers(c, triggers)) { *why = "remove businesses: triggers"; return false; }
+        std::vector<std::string> steps = {
+            // A company that never had an account for its owners' money needs one now.
+            "INSERT OR IGNORE INTO account(company_id,currency_code,code,name,kind) SELECT DISTINCT company_id,currency_code,'3000','Owner equity','equity' FROM account WHERE " + gone("") + ";",
+            "INSERT OR IGNORE INTO account_total(account_id,balance_minor) SELECT q.id,0 FROM account q JOIN account a ON a.company_id=q.company_id AND a.currency_code=q.currency_code AND " + gone("a.") + " WHERE q.code='3000';",
+            "UPDATE account_total SET balance_minor=balance_minor+COALESCE((SELECT sum(t.balance_minor) FROM account q JOIN account a ON a.company_id=q.company_id AND a.currency_code=q.currency_code "
+            "AND " + gone("a.") + " JOIN account_total t ON t.account_id=a.id WHERE q.id=account_total.account_id AND q.code='3000'),0);",
+            "DELETE FROM account_total WHERE account_id IN(SELECT id FROM account WHERE " + gone("") + ");",
+            "UPDATE journal_line SET account_id=(SELECT q.id FROM account q JOIN account a ON a.id=journal_line.account_id WHERE q.company_id=a.company_id AND q.currency_code=a.currency_code AND q.code='3000') "
+            "WHERE account_id IN(SELECT id FROM account WHERE " + gone("") + ");",
+            "DELETE FROM account WHERE " + gone("") + ";",
+            "UPDATE journal_entry SET source_key='gone:'||source_key WHERE business_group LIKE 'business:%';",
+            "DELETE FROM inbox_item WHERE kind LIKE 'business.%';",
+        };
+        steps.insert(steps.end(), triggers.begin(), triggers.end());
+        steps.insert(steps.end(), {"COMMIT;", "PRAGMA foreign_keys=ON;"});
+        for (const std::string& sql : steps)
+        {
+            if (c.execute(sql.c_str())) continue;
+            *why = "remove businesses: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        std::int64_t lost = -1;
+        c.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", lost);
+        if (lost != 0) *why = "remove businesses: " + std::to_string(lost) + " rows still point at them";
+        return lost == 0;
+    }
+
+    /** Takes running costs, loans and owners' profit out of a closed career. The entries stay, against the owners' equity. */
+    template <class Connection>
+    bool remove_economy(Connection& c, std::string* why)
+    {
+        if (!remove_businesses(c, why)) return false; // whatever has no loans has no companies of its own either
+        std::vector<std::string> steps = {
+            "PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;",
+            "DELETE FROM loan;", "DELETE FROM studio_finance;", "DELETE FROM owner_payment;",
+            "UPDATE account_total SET balance_minor=balance_minor+COALESCE((SELECT sum(t.balance_minor) FROM account q JOIN account a ON a.company_id=q.company_id AND a.currency_code=q.currency_code "
+            "AND a.code IN('2100','2200','3100','5960','5970') JOIN account_total t ON t.account_id=a.id WHERE q.id=account_total.account_id AND q.code='3000'),0);",
+            "DELETE FROM account_total WHERE account_id IN(SELECT id FROM account WHERE code IN('2100','2200','3100','5960','5970'));",
+            "UPDATE journal_line SET account_id=(SELECT q.id FROM account q JOIN account a ON a.id=journal_line.account_id WHERE q.company_id=a.company_id AND q.currency_code=a.currency_code AND q.code='3000') "
+            "WHERE account_id IN(SELECT id FROM account WHERE code IN('2100','2200','3100','5960','5970'));",
+            "DELETE FROM account WHERE code IN('2100','2200','3100','5960','5970');",
+            "UPDATE journal_entry SET source_key='gone:'||source_key WHERE business_group LIKE 'money:%';",
+            "DELETE FROM inbox_item WHERE kind LIKE 'money.%';",
+            "DELETE FROM rule_version WHERE id=33;",
+        };
+        std::vector<std::string> triggers;
+        if (!take_triggers(c, triggers)) { *why = "remove economy: triggers"; return false; }
+        steps.insert(steps.end(), triggers.begin(), triggers.end());
+        steps.insert(steps.end(), {"COMMIT;", "PRAGMA foreign_keys=ON;"});
+        for (const std::string& sql : steps)
+        {
+            if (c.execute(sql.c_str())) continue;
+            *why = "remove economy: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        std::int64_t lost = -1;
+        c.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", lost);
+        if (lost != 0) *why = "remove economy: " + std::to_string(lost) + " rows still point at it";
+        return lost == 0;
+    }
+
     /** Takes posters, teasers, songs and planned trailers out of a closed career. */
     template <class Connection>
     bool remove_publicity(Connection& c, std::string* why)
     {
+        if (!remove_economy(c, why)) return false; // whatever has no publicity has no loans either
         std::vector<std::string> steps = {
             "PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;",
             "DELETE FROM publicity_item;",

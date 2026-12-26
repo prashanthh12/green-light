@@ -56,7 +56,7 @@ Proposed cadence: hourly booking and live release updates; daily project progres
 
 Each market has population, cinema demand, income, inflation, ticket prices, screen capacity, exchange rates, taxes, OTT adoption and technology availability. Markets evolve over time. Studio accounts track cash, committed costs, receivables, liabilities, production spending, marketing and contractual revenues. Separate cash received, accrued earnings, gross revenue and profit. Model local currency settlements and conversion consistently.
 
-Implemented in T6.7 with provisional rules (ADR 0021): population grows at a rate for each country, cinema-going grows, holds or shrinks for some years at a time within limits, inflation and demand return to the country's own level, and cinemas build or close screens. Income, taxes and technology availability are not modelled.
+Implemented in T6.7 with provisional rules (ADR 0021): population grows at a rate for each country, cinema-going grows, holds or shrinks for some years at a time within limits, inflation and demand return to the country's own level, that level of inflation slowly nears 3% (T7.1, provisional), and cinemas build or close screens. Income, taxes and technology availability are not modelled.
 
 Implemented in T6.9 with provisional rules (ADR 0023): a normal world has nineteen countries with their real number of cinema screens, 198,168 of about 220,000 in the world. No single film gets all of them: at most half of a chain's standard screens. People ask for what the cinemas of their country can pay, and countries differ in how much they like films from abroad.
 
@@ -70,7 +70,7 @@ Auditions, screen tests and chemistry reports help evaluate candidates without r
 
 ## 7. Movie development and greenlight
 
-Projects originate from studio concepts, writer scripts, director narrations, actor proposals, adaptations, sequels, remakes or commissioned originals. Directors may independently develop a screenplay and approach multiple studios. The player can request a narration, review a script, negotiate terms, request revisions, approve development or decline. A declined project can succeed elsewhere.
+Projects originate from studio concepts, writer scripts, director narrations, actor proposals, adaptations, sequels or commissioned originals. Remakes are not part of the game (owner's decision, T7.2). Directors may independently develop a screenplay and approach multiple studios. The player can request a narration, review a script, negotiate terms, request revisions, approve development or decline. A declined project can succeed elsewhere.
 
 Project record: working title, concept, genre, language, intended audience, script status, director, roles, estimated budget, schedule, rights and creative goals. Script quality is uncertain; reports represent estimates, not guaranteed outcomes. Greenlight commits approved funds and moves the project toward pre-production.
 
@@ -134,7 +134,7 @@ No arbitrary ₹2,000 crore or $3 billion ceiling. High collections must emerge 
 
 Independent streaming platforms have subscribers, markets, content budgets, preferences and acquisition executives. Fictional equivalents inspired by Netflix, Prime Video and Hotstar are proposed. Players initiate or receive offers before or after theatrical release, arrange screenings and negotiate licensing fees, duration, territory, languages, exclusivity, theatrical windows, payment timing and optional performance bonuses. Signed fixed fees remain binding after unexpected theatrical success.
 
-Streaming performance includes views, viewing hours, completion and rankings where data is available. Track country-level popularity and contract-specific bonuses. A theatrical flop can become a streaming success. Contracts expire and may be renewed or sold to other platforms when rights permit. Prevent overlapping incompatible exclusive grants. OTT original commissions are proposed; series and player-owned platforms remain optional. Satellite, music, remake, merchandising and other ancillary rights are possible later systems, separate from theatrical distribution.
+Streaming performance includes views, viewing hours, completion and rankings where data is available. Track country-level popularity and contract-specific bonuses. A theatrical flop can become a streaming success. Contracts expire and may be renewed or sold to other platforms when rights permit. Prevent overlapping incompatible exclusive grants. OTT original commissions are proposed; series and player-owned platforms remain optional. Satellite, music, merchandising and other ancillary rights are possible later systems, separate from theatrical distribution.
 
 ## 15. Franchises and cinematic universes
 
@@ -166,7 +166,7 @@ Implemented in T6.5 with provisional rules (ADR 0015). A return to cinemas is a 
 
 ## 20. Studio management and progression
 
-Track studio reputation, balance, active projects, partnerships, catalogue and achievements. Hire creative, casting, production, finance, legal, marketing and distribution staff (proposed). Delegation can automate routine approvals within limits while preserving player control over key decisions. New business opportunities include rights auctions, film markets and co-productions. Owning cinemas, distribution companies, VFX firms or OTT platforms is a possible future expansion, not a confirmed launch feature.
+Track studio reputation, balance, active projects, partnerships, catalogue and achievements. Hire creative, casting, production, finance, legal, marketing and distribution staff (proposed). Delegation can automate routine approvals within limits while preserving player control over key decisions. New business opportunities include rights auctions, film markets and co-productions. The player can found visual effects companies, a music label, cinema chains and a streaming platform (asked for by the owner; implemented in T7.4 with provisional rules, ADR 0029): they earn on their own, cost money when they do not, and help the player's films. For every film the player chooses between the own company and others. Rivals cannot found companies; the independent companies of the world work for everybody. Distributors, television channels, film libraries or other studios are a possible future expansion.
 
 ## 21. Interface and presentation
 
@@ -202,7 +202,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Share-based multi-distributor partnerships; no outright or state-wise rights sale | Confirmed |
 | Exact distribution/exhibition settlement and sleeper protection | Deferred / unresolved |
 | Streaming licences | Implemented with provisional rules (T6.2, ADR 0012); numbers await approval |
-| Television (satellite), music, merchandise and remake rights | Implemented with provisional rules (T6.2, ADR 0013); numbers await approval |
+| Television (satellite), music and merchandise rights | Implemented with provisional rules (T6.2, ADR 0013); numbers await approval |
 | Franchises, characters and crossovers | Implemented with provisional rules (T6.3, ADR 0014); numbers await approval |
 | Re-releases, restored prints, director's cuts, dubs and marathons | Implemented with provisional rules (T6.5, ADR 0015); numbers await approval |
 | News, reviews, rumours, talk, showcases, records and milestones | Implemented with provisional rules (T6.6, ADR 0016); numbers await approval |
@@ -211,6 +211,12 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Nineteen countries with real cinema screens; a film never gets all screens | Confirmed by the owner (T6.9, ADR 0023); pay, taste and taxes of each country are provisional |
 | DOP, music director and editor hired like the cast; visual effects by contract from companies | Implemented with provisional rules (T6.10, ADR 0024); numbers await approval |
 | First look poster, teaser, songs and two trailers, each on a day the studio chooses | Approved by the owner; implemented with provisional numbers (T6.11, ADR 0025) |
+| Careers of a hundred years: rivals' old details become weekly and yearly sums, the player's studio keeps everything | Implemented with a provisional rule (T7.1, ADR 0026); how long details stay awaits approval |
+| Offices and staff every month, bank loans, profit for the owners; rivals borrow, make films of all sizes and close | Asked for by the owner; implemented with provisional numbers (T7.2, ADR 0027) |
+| Finances in ten sections: overview, income, expenses, film finances, cash flow, commitments, subsidiaries, transactions, forecast, bank | Asked for by the owner; implemented (T7.3, ADR 0028); the forecast's numbers are provisional |
+| Founding a visual effects company, a music label, a cinema chain and a streaming platform; for every film the player chooses between the own company and others | Asked for by the owner; implemented with provisional numbers (T7.4, ADR 0029). Distributors, television channels, libraries and whole studios: open |
+| Only the player founds companies; rivals do not | Confirmed by the owner (2026-12-26), as an exception to equal rules for rivals |
+| Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |
 | Godot + GDScript + C++ + SQLite | Selected candidate; benchmark pending |

@@ -185,6 +185,8 @@ namespace greenlight::application::career
         bool screened = false;
         std::int64_t screening_minor = 0;
         std::int64_t open_negotiation_id = 0;
+        bool own = false;                 // the studio's own platform: it signs at once
+        std::int64_t can_pay_minor = 0;   // and this is all the money it has
     };
     bool license_quote(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t movie_id, std::int64_t platform_id,
                        const LicenseTerms& terms, std::int64_t now, LicenseQuote& out, std::string* error_message);
@@ -211,6 +213,31 @@ namespace greenlight::application::career
     bool handle_platform_review(EventContext& ctx, std::string* error_message);
     bool handle_streaming_week(EventContext& ctx, std::string* error_message);
     void register_streaming_handlers(CareerCalendar& calendar);
+
+    // ------------------------------------------------------------ a platform of the player's own (T7.4, ADR 0029; its rules are in businesses.h)
+    struct StreamingCountry
+    {
+        std::int64_t market_id = 0;
+        std::string name;
+        std::int64_t members = 0;    // of all platforms in this world together, today
+        std::int64_t grown = 0;      // and once everybody has streaming who ever will
+        std::int64_t year = 0, grown_year = 0; // what they pay in a year, in tickets of `base` at the career's size of money
+    };
+    /** Every country, the one with the largest `grown_year` first. */
+    bool streaming_countries(persistence::sqlite::SqliteConnection& conn, std::int64_t now, std::int64_t base, std::vector<StreamingCountry>& out, std::string* error_message);
+
+    struct PlatformAudience
+    {
+        std::int64_t members = 0;
+        std::int64_t year = 0;       // what they pay in a year, in tickets of its home
+        std::int64_t titles = 0, own_titles = 0; // films it shows now; of them, films of its owner
+        std::vector<std::int64_t> markets;
+    };
+    bool platform_audience(persistence::sqlite::SqliteConnection& conn, std::int64_t platform_id, PlatformAudience& out, std::string* error_message);
+
+    /** Makes a company of the role "ott" a platform that can be watched in these countries from today, with its first members. */
+    bool open_platform(StudioContext& ctx, std::int64_t company_id, std::int64_t home_market_id, const std::vector<std::int64_t>& markets, std::string* error_message);
+    bool open_platform_in(StudioContext& ctx, std::int64_t platform_id, std::int64_t market_id, std::string* error_message);
 
     /** Share (bp) of a market's people who subscribe to streaming in a year. */
     std::int64_t streaming_adoption_bp(std::int64_t mature_bp, std::int32_t year) noexcept;

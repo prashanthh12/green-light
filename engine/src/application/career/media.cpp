@@ -1107,31 +1107,6 @@ namespace greenlight::application::career
                 s.body = "The film by " + x.studio + " can be watched from " + date_text(x.from_day) + " until " + date_text(x.until) + ", in " + x.where + ". Neither side names the price.";
                 if (!d.publish(s, e)) return false;
             }
-            deals.clear();
-            {
-                Sql q(d.conn,
-                    "SELECT g.id,g.movie_id,mv.project_id,g.grantor_id,g.starts_at,g.ends_at,mv.title,co.name,b.name,l.name FROM ancillary_grant g JOIN movie mv ON mv.id=g.movie_id JOIN company co ON co.id=g.grantor_id "
-                    "JOIN company b ON b.id=g.grantee_id JOIN language l ON l.code=g.language_code WHERE g.signed_at BETWEEN ? AND ? AND g.kind='remake' AND g.state<>'draft' ORDER BY g.id;");
-                q.i(d.from).i(d.now);
-                while (q.next()) deals.push_back(Deal{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4), q.col_i(5), q.col_t(6), q.col_t(7), q.col_t(8), q.col_t(9), ""});
-                if (!q.ok()) return q.fail_into(e);
-            }
-            for (const Deal& x : deals)
-            {
-                Story s;
-                s.topic = "deal";
-                s.reliability = "official";
-                s.key = "deal.remake";
-                s.source = "ancillary_grant";
-                s.source_id = x.id;
-                s.weight = 35;
-                s.company = x.owner;
-                s.project = x.project;
-                s.movie = x.movie;
-                s.headline = x.partner + " may remake " + quoted(x.title);
-                s.body = x.studio + " sells the right to tell the story again in " + x.language + ". It keeps its own film.";
-                if (!d.publish(s, e)) return false;
-            }
             return true;
         }
 
@@ -1323,6 +1298,7 @@ namespace greenlight::application::career
                     s.weight = 40;
                     s.headline = x.person != 0 ? x.name + " founds " + x.studio : x.studio + " opens in " + x.where;
                     s.body = x.person != 0 ? std::string("The ") + role_words(x.craft) + " has started a film studio in " + x.where + ". " + x.studio + " is looking for its first project." : "A new film studio has started work in " + x.where + " and is looking for its first project.";
+                    if (x.detail == "wealthy") s.body += " It has far more money behind it than most newcomers.";
                 }
                 else if (x.kind == "effects_founded")
                 {
@@ -1344,7 +1320,7 @@ namespace greenlight::application::career
                     s.weight = 50;
                     const std::int64_t years = (d.now - x.founded) / 525'949;
                     s.headline = x.studio + " closes";
-                    s.body = "The studio from " + x.where + " has run out of money after " + (years < 1 ? std::string("less than a year") : (years == 1 ? std::string("one year") : num(years) + " years")) +
+                    s.body = "The studio from " + x.where + (x.detail == "owners" ? " closes after too many films that failed: its owners give up after " : " has run out of money after ") + (years < 1 ? std::string("less than a year") : (years == 1 ? std::string("one year") : num(years) + " years")) +
                              (x.value > 0 ? " and " + films(x.value) + ". Its films stay in its name, and deals already signed run to their end." : ". It never showed a film.");
                 }
                 s.weight = std::min<std::int64_t>(80, s.weight);
@@ -1829,7 +1805,7 @@ namespace greenlight::application::career
                 r.claim = "casting";
                 // An offer that is still open, or a contract for a film nobody knows of yet.
                 if (!pick_id(d,
-                             "SELECT o.id FROM talent_offer o JOIN project_role ro ON ro.id=o.project_role_id JOIN project p ON p.id=ro.project_id JOIN project_plan pl ON pl.project_id=p.id WHERE ro.role_kind IN('director','lead_actor') AND p.stage='development' "
+                             "SELECT o.id FROM project p CROSS JOIN project_plan pl ON pl.project_id=p.id CROSS JOIN project_role ro ON ro.project_id=p.id CROSS JOIN talent_offer o ON o.project_role_id=ro.id WHERE ro.role_kind IN('director','lead_actor') AND p.stage='development' "
                              "AND (o.status='pending' OR (o.status='accepted' AND NOT " + kPublicProject + ")) AND (SELECT pp.rating FROM person_popularity pp JOIN company co ON co.home_market_id=pp.market_id WHERE pp.person_id=o.person_id "
                              "AND co.id=o.company_id ORDER BY pp.at_minute DESC LIMIT 1)>=? ORDER BY o.id;",
                              kRumourMinPopularity, 0, 1, id, e))

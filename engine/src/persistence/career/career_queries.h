@@ -41,6 +41,8 @@ namespace greenlight::persistence::career
                                     // T6.8: cinebook_films, cinebook_countries, cinebook_days, cinebook_chains, cinebook_requests, cinebook_daily,
                                     // cinebook_records, cinebook_milestones
                                     // T6.10: effects_bids, effects_contracts, effects_films
+                                    // T7.4: businesses (application/career/businesses.h, from the runtime), business_months (entity_id: ownership)
+                                    // T7.3: finance_films, finance_dues, finance_entries (application/career/finance_reports.h, from the runtime)
                                     // T6.1: formats, format_networks, box_office_formats, movie_versions, mastering_jobs
         std::int64_t offset = 0;
         std::int32_t limit = 50;    // 1..500
