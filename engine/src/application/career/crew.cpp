@@ -4,6 +4,7 @@
 #include "exchange_rates.h"
 #include "film_facts.h"
 #include "long_term.h"
+#include "people_traits.h"
 #include "world_data_pack.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -381,19 +382,29 @@ namespace greenlight::application::career
     bool load_crew_work(SqliteConnection& conn, std::int64_t project_id, CrewWork& out, std::string* e)
     {
         out = CrewWork{};
+        struct Work
+        {
+            std::string kind, genre, second;
+            std::int64_t craft = 0, person = 0;
+        };
+        std::vector<Work> team;
         {
             Sql q(conn,
-                "SELECT r.role_kind,(SELECT a.value FROM person_attribute a WHERE a.person_id=k.person_id AND a.attribute_key='craft' ORDER BY a.at_minute DESC LIMIT 1) "
-                "FROM project_role r LEFT JOIN talent_contract k ON k.project_role_id=r.id AND k.status<>'terminated' WHERE r.project_id=? AND r.role_kind IN('cinematographer','composer','editor');");
+                "SELECT r.role_kind,(SELECT a.value FROM person_attribute a WHERE a.person_id=k.person_id AND a.attribute_key='craft' ORDER BY a.at_minute DESC LIMIT 1),k.person_id,p.genre_code,COALESCE(p.second_genre_code,'') "
+                "FROM project_role r JOIN project p ON p.id=r.project_id LEFT JOIN talent_contract k ON k.project_role_id=r.id AND k.status<>'terminated' WHERE r.project_id=? AND r.role_kind IN('cinematographer','composer','editor');");
             q.i(project_id);
             while (q.next())
             {
                 out.applies = true;
                 if (q.col_null(1)) continue;
-                const std::string kind = q.col_t(0);
-                (kind == "cinematographer" ? out.cinematography : (kind == "composer" ? out.music : out.editing)) = q.col_i(1);
+                team.push_back(Work{q.col_t(0), q.col_t(3), q.col_t(4), q.col_i(1), q.col_i(2)});
             }
             if (!q.ok()) return q.fail_into(e);
+        }
+        for (Work& w : team)
+        {
+            if (!fit_craft_to_film(conn, w.person, w.genre, w.second, w.craft, e)) return false;
+            (w.kind == "cinematographer" ? out.cinematography : (w.kind == "composer" ? out.music : out.editing)) = w.craft;
         }
         Sql q(conn, "SELECT level,work_score FROM effects_contract WHERE project_id=? AND status='delivered';");
         q.i(project_id);

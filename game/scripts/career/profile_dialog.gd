@@ -18,7 +18,8 @@ const RightsPage = preload("res://scripts/career/rights_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
 const PublicitySection = preload("res://scripts/career/publicity_section.gd")
-const TalentPage = preload("res://scripts/career/talent_page.gd")
+const WishlistPage = preload("res://scripts/career/wishlist_page.gd")
+const Words = preload("res://scripts/career/film_words.gd")
 
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting",
 	"cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
@@ -359,7 +360,7 @@ func _render_person(person_id: int) -> void:
 	for code in String(p.get("professions", "")).split(",", false):
 		professions.append(String(PROFESSION_LABELS.get(code, code.capitalize())))
 	var status := String(p.get("status", ""))
-	var about := _header(_monogram(String(p.get("name", "")), 92), String(p.get("name", "")), "%s from %s, %s%s" % [" / ".join(professions), CareerTheme.place(p.get("market_name")),
+	var about := _header(_monogram(String(p.get("name", "")), 92), String(p.get("name", "")), "%s from %s, %s, %s%s" % [" / ".join(professions), CareerTheme.place(p.get("market_name")), Words.gender_word(p.get("gender")).to_lower(),
 		"retired at %d" % int(p.get("age", 0)) if status == "retired" else "age %d" % int(p.get("age", 0)),
 		", debut %s" % String(p.get("debut_at_date", "")).substr(0, 4) if p.get("debut_at") != null else ""])
 	var story := life_text(p)
@@ -409,9 +410,11 @@ func _render_person(person_id: int) -> void:
 	if int(p.get("active_contracts", 0)) > 0:
 		_body.add_child(CareerTheme.muted("Currently under contract on %d project(s)." % int(p.get("active_contracts", 0)), 13))
 
+	_specialities(person_id)
+
 	if status != "retired" and not client.native.get_wish_parts(person_id).get("parts", []).is_empty():
 		_body.add_child(CareerTheme.heading("Parts in your films", 18))
-		TalentPage.offer_rows(hq, _body, person_id, func() -> void:
+		WishlistPage.offer_rows(hq, _body, person_id, func() -> void:
 			hide()
 			_clear_stack())
 
@@ -442,6 +445,20 @@ func _render_person(person_id: int) -> void:
 			{"key": "change", "title": "Last change", "fmt": "rating", "width": 100},
 			{"key": "changed_at", "title": "Since", "fmt": "date", "width": 105, "expand": false},
 		], "rating", false, 150)
+
+
+# The kinds of film somebody is at home in, with what the public has seen of them there.
+func _specialities(person_id: int) -> void:
+	var known: Array = client.query({"kind": "person_specialities", "entity_id": person_id, "limit": 10}).get("rows", [])
+	if known.is_empty():
+		return
+	_body.add_child(CareerTheme.heading("Specialises in", 18))
+	var grid := _cards(3)
+	for s in known:
+		var films := int(s.get("films", 0))
+		_card(grid, "Known for this first" if int(s.get("place", 1)) == 1 else "And for this", String(s.get("genre_name", "")),
+			"No film of this kind yet" if films == 0 else "%d film%s, audiences %d of 100" % [films, "" if films == 1 else "s", int(s.get("avg_score", 0))])
+	_body.add_child(CareerTheme.muted("In a film of such a kind people work a little better than elsewhere. Good films of another kind can teach them that too.", 12))
 
 
 # Where somebody came from and when they stop, in a sentence or two.

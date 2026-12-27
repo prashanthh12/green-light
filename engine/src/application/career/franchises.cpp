@@ -4,6 +4,7 @@
 #include "film_facts.h"
 #include "film_plan.h"
 #include "franchise_phases.h"
+#include "people_traits.h"
 #include "world_data_pack.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -270,7 +271,11 @@ namespace greenlight::application::career
         {
             Sql ins(conn, "INSERT INTO character_appearance(movie_id,character_id,person_id,role_kind,billing_order) VALUES(?,?,?,?,?);");
             ins.i(movie_id).i(character_id).i(person_id).t(role_kind).i(billing);
-            return ins.exec(e);
+            if (!ins.exec(e)) return false;
+            // Whoever is seen first as a character decides whether that is a woman or a man.
+            Sql u(conn, "UPDATE story_character SET gender=(SELECT gender FROM person WHERE id=?1) WHERE id=?2 AND gender IS NULL AND (SELECT count(*) FROM character_appearance WHERE character_id=?2)=1;");
+            u.i(person_id).i(character_id);
+            return u.exec(e);
         }
 
         struct Performer
@@ -1163,7 +1168,7 @@ namespace greenlight::application::career
         if (!r.ok) return r;
         Sql u(conn, "UPDATE franchise_film SET project_id=? WHERE id=?;");
         u.i(r.entity_id).i(film_id);
-        if (!u.exec(&e) || !first_parts(conn, x, r.entity_id, &e)) return from_error(e);
+        if (!u.exec(&e) || !first_parts(conn, x, r.entity_id, &e) || !parts_follow_characters(conn, r.entity_id, 0, &e)) return from_error(e);
         return r;
     }
 
@@ -1227,6 +1232,9 @@ namespace greenlight::application::career
             if (q.next()) of = q.col_i(0);
             if (!q.ok()) return from_error(q.error());
             if (of == 0 || (of != x->franchise_id && of != x->partner)) return OpResult::error("invalid_command", "This character belongs to another franchise.");
+            std::string problem;
+            if (!character_problem(conn, role_id, character_id, problem, &e)) return from_error(e);
+            if (!problem.empty()) return OpResult::error("invalid_command", problem);
         }
         Sql del(conn, "DELETE FROM project_character WHERE project_role_id=? OR (project_id=? AND character_id=?);");
         del.i(role_id).i(project).i(character_id);
@@ -1235,7 +1243,7 @@ namespace greenlight::application::career
         {
             Sql ins(conn, "INSERT INTO project_character(project_role_id,project_id,character_id) VALUES(?,?,?);");
             ins.i(role_id).i(project).i(character_id);
-            if (!ins.exec(&e)) return from_error(e);
+            if (!ins.exec(&e) || !parts_follow_characters(conn, project, role_id, &e)) return from_error(e);
         }
         return OpResult::success(role_id);
     }
@@ -2004,7 +2012,14 @@ namespace greenlight::application::career
         a.movie_id = hit.first;
         a.title = series_name(ctx.rng(), hit.second);
         if (!free_name(conn, a.title, e)) return false;
-        a.hero = make_person_name(ctx.rng(), name_style_of_market(conn, c.home_market_id));
+        Gender star = Gender::Any;
+        {
+            Sql q(conn, "SELECT p.gender FROM movie_credit mc JOIN person p ON p.id=mc.person_id WHERE mc.movie_id=? AND mc.role_kind='lead_actor' AND mc.billing_order=1 AND p.gender IS NOT NULL LIMIT 1;");
+            q.i(hit.first);
+            if (q.next()) parse_gender(q.col_t(0), star);
+            if (!q.ok()) return q.fail_into(e);
+        }
+        a.hero = make_person_name(ctx.rng(), name_style_of_market(conn, c.home_market_id), star);
         const OpResult r = apply_studio_action(ctx, company_id, StudioAction::CreateFranchise, a);
         if (!r.ok) return r.code == "failed" ? fail(e, r.message) : true;
         Series fresh;
@@ -2173,6 +2188,7 @@ namespace greenlight::application::career
         {
             std::int64_t movie, project, studio, market, released, score, lead;
             std::string title, genre;
+            Gender star = Gender::Any; // whoever led it
         };
         std::map<std::pair<std::int64_t, std::string>, std::vector<Old>> shelves;
         std::int64_t films = 0;
@@ -2188,6 +2204,23 @@ namespace greenlight::application::career
                 if (o.score >= kHistoryMinScore && o.genre != "documentary" && o.lead != 0) shelves[{o.studio, o.genre}].push_back(std::move(o));
             }
             if (!q.ok()) return abort(q.error());
+        }
+        for (auto& [key, shelf] : shelves)
+        {
+            for (Old& o : shelf)
+            {
+                std::string name;
+                std::int64_t home = 0;
+                Sql q(conn, "SELECT name,home_market_id FROM person WHERE id=?;");
+                q.i(o.lead);
+                if (q.next())
+                {
+                    name = q.col_t(0);
+                    home = q.col_i(1);
+                }
+                if (!q.ok()) return abort(q.error());
+                o.star = gender_of(state.seed, o.lead, name, name_style_of_market(conn, home)); // what everybody is given later in the setup
+            }
         }
         std::vector<std::vector<Old>> runs;
         for (auto& [key, shelf] : shelves)
@@ -2215,7 +2248,7 @@ namespace greenlight::application::career
             const Old& first = run.front();
             std::string name = series_name(rng, first.title);
             if (!free_name(conn, name, &e)) return abort(e);
-            const std::string hero = make_person_name(rng, name_style_of_market(conn, first.market));
+            const std::string hero = make_person_name(rng, name_style_of_market(conn, first.market), first.star);
             Sql ins(conn, "INSERT INTO franchise(name,theme,owner_id,origin,created_at,standing,rule_version_id) VALUES(?,'',?,'generated_history',?,NULL,?);");
             ins.t(name).i(first.studio).i(first.released).i(kRuleFranchise);
             if (!ins.exec(&e)) return abort(e);
@@ -2242,7 +2275,8 @@ namespace greenlight::application::career
                 if (!film.exec(&e)) return abort(e);
                 before = pc::last_insert_id(conn);
                 std::string note;
-                if (!add_appearance(conn, o.movie, character, o.lead, "lead_actor", 1, &e) || !franchise_judged(conn, o.movie, o.score * 100, o.released, note, &e)) return abort(e);
+                // A film led by a woman was not about the man of the first one, nor the other way round.
+                if ((o.star == first.star && !add_appearance(conn, o.movie, character, o.lead, "lead_actor", 1, &e)) || !franchise_judged(conn, o.movie, o.score * 100, o.released, note, &e)) return abort(e);
             }
         }
         if (!conn.execute("COMMIT;")) return abort(conn.last_error());

@@ -341,7 +341,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 26, "migration 024 is the latest");
+            CHECK(pc::latest_career_schema_version() == 27, "migration 024 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -383,7 +383,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 26, "upgraded to schema 24");
+        CHECK(scalar(c, "PRAGMA user_version;") == 27, "upgraded to schema 24");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");
@@ -615,9 +615,23 @@ namespace
         CHECK(!npc_offer.ok && npc_offer.code == "schedule_conflict", "NPC cannot double-book either (" + npc_offer.code + ")");
 
         // Two studios court one free actor for overlapping dates: whoever answers first wins, the other is declined.
-        const std::int64_t actor = free_person(c, "actor");
-        CHECK(offer(svc, a, "lead_actor", 1, actor).ok, "player offers the lead");
+        // The rival has written its part for a woman or for a man: only they can be asked (T7.11).
         no.role_id = role_of(c, npc_project.entity_id, "lead_actor", 1);
+        const std::string written = text_scalar(c, "SELECT COALESCE(part_gender,'') FROM project_role WHERE id=" + n(no.role_id) + ";");
+        std::int64_t actor = 0, other = 0;
+        for (int skip = 0; skip < 40 && (actor == 0 || other == 0); ++skip)
+        {
+            const std::int64_t who = free_person(c, "actor", skip);
+            if (who <= 0) break;
+            const bool fits = written.empty() || text_scalar(c, "SELECT gender FROM person WHERE id=" + n(who) + ";") == written;
+            std::int64_t& place = fits ? actor : other;
+            if (place == 0) place = who;
+        }
+        CHECK(actor > 0 && !written.empty() && other > 0, "an actor for the part, and one it is not for");
+        no.person_id = other;
+        no.amount_minor = quote(svc, other, npc, "lead_actor") * 2;
+        CHECK(!svc.apply_studio_as(npc, ac::StudioAction::MakeOffer, no).ok, "a rival cannot ask everybody either");
+        CHECK(offer(svc, a, "lead_actor", 1, actor).ok, "player offers the lead");
         no.person_id = actor;
         no.amount_minor = quote(svc, actor, npc, "lead_actor") * 2;
         const ac::OpResult rival = svc.apply_studio_as(npc, ac::StudioAction::MakeOffer, no);

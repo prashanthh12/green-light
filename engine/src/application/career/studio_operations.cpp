@@ -7,6 +7,7 @@
 #include "exchange_rates.h"
 #include "film_facts.h"
 #include "film_plan.h"
+#include "people_traits.h"
 
 #include "franchise_phases.h"
 #include "franchises.h"
@@ -875,6 +876,9 @@ namespace greenlight::application::career
         if (flag) return OpResult::error("invalid_command", name + " is retiring and takes no new work.");
         if (!person_on_project(conn, person_id, project_id, flag, &e)) return from_error(e);
         if (flag) return OpResult::error("invalid_command", name + " is already attached to this project.");
+        std::string other;
+        if (!part_problem(conn, role_id, person_id, other, &e)) return from_error(e);
+        if (!other.empty()) return OpResult::error("invalid_command", other + ".");
         if (fee_minor < kMinFeeMinor || fee_minor > 10'000'000'000'000LL)
         {
             return OpResult::error("invalid_command", "The fee is outside the allowed range.");
@@ -1255,7 +1259,7 @@ namespace greenlight::application::career
         }
         if (writer == 0) return true;
         std::int64_t craft = 0;
-        if (!person_attr(conn, writer, "craft", craft, error_message)) return false;
+        if (!person_attr(conn, writer, "craft", craft, error_message) || !fit_craft_to_film(conn, writer, p.genre, p.second_genre, craft, error_message)) return false;
 
         std::int64_t revision_no = 1;
         std::optional<std::int64_t> previous;
@@ -1367,6 +1371,9 @@ namespace greenlight::application::career
         bool stopping = false;
         if (!takes_no_new_work(conn, person_id, ctx.now(), stopping, &e)) return from_error(e);
         if (stopping) return OpResult::error("invalid_command", name + " is retiring and takes no new work.");
+        std::string other;
+        if (!part_problem(conn, role_id, person_id, other, &e)) return from_error(e);
+        if (!other.empty()) return OpResult::error("invalid_command", other + ".");
         {
             Sql q(conn, "SELECT 1 FROM audition WHERE project_role_id=? AND person_id=?;");
             q.i(role_id).i(person_id);
@@ -1386,6 +1393,7 @@ namespace greenlight::application::career
         {
             return from_error(e);
         }
+        if (!fit_craft_to_film(conn, person_id, p.genre, p.second_genre, craft, &e)) return from_error(e);
         const std::int64_t suitability = (craft * 60 + presence * 40) / 100;
         std::int64_t low = 0, high = 0;
         estimate_band(ctx.rng(), suitability, kAuditionReadNoise, kAuditionHalfWidth, low, high);
@@ -1603,11 +1611,11 @@ namespace greenlight::application::career
 
     namespace
     {
-        /** What one of its people gives to a film. */
-        bool add_person(SqliteConnection& conn, const ContractRow& k, QualityInputs& in, std::string* e)
+        /** What one of its people gives to a film: a little more to one they are at home in (ADR 0036). */
+        bool add_person(SqliteConnection& conn, const ProjectInfo& p, const ContractRow& k, QualityInputs& in, std::string* e)
         {
             std::int64_t craft = 0;
-            if (!person_attr(conn, k.person_id, "craft", craft, e)) return false;
+            if (!person_attr(conn, k.person_id, "craft", craft, e) || !fit_craft_to_film(conn, k.person_id, p.genre, p.second_genre, craft, e)) return false;
             if (k.role_kind == "director")
             {
                 // Two directors count as their average (ADR 0031).
@@ -1689,7 +1697,7 @@ namespace greenlight::application::career
             {
                 Sql cr(conn, "INSERT INTO movie_credit(movie_id,person_id,role_kind,billing_order) VALUES(?,?,?,?);");
                 cr.i(movie_id).i(k.person_id).t(k.role_kind).i(k.billing);
-                if (!cr.exec(e) || !add_person(conn, k, in, e)) return false;
+                if (!cr.exec(e) || !add_person(conn, p, k, in, e)) return false;
             }
             {
                 Sql names(conn,
@@ -1985,7 +1993,7 @@ namespace greenlight::application::career
         if (!active_contracts(conn, p.id, contracts, e)) return false;
         for (const ContractRow& k : contracts)
         {
-            if (!add_person(conn, k, in, e)) return false;
+            if (!add_person(conn, p, k, in, e)) return false;
         }
         if (!add_film(conn, p, in, e) || !money_scale(conn, scale, e) || !load_crew_work(conn, p.id, crew, e)) return false;
         out = judge(p, in, crew, scale).film.overall;
@@ -2491,6 +2499,7 @@ namespace greenlight::application::career
             {StudioAction::AddPart, "add_part"}, {StudioAction::DropPart, "drop_part"}, {StudioAction::AnswerCounter, "answer_counter"},
             {StudioAction::PlanShoot, "plan_shoot"}, {StudioAction::NameCharacter, "name_character"},
             {StudioAction::AddWish, "add_wish"}, {StudioAction::RemoveWish, "remove_wish"}, {StudioAction::ChangePlan, "change_plan"}, {StudioAction::AnnouncePhase, "announce_phase"},
+            {StudioAction::SetPartGender, "set_part_gender"},
         };
     }
 
@@ -2578,6 +2587,11 @@ namespace greenlight::application::career
                 s += "|n" + num(static_cast<std::int64_t>(a.second_genre.size())) + ":" + a.second_genre + ":" + num(a.directors) + ":" + num(a.leads) + ":" + num(a.supporting);
                 for (const std::string& name : a.characters) s += "|" + num(static_cast<std::int64_t>(name.size())) + ":" + name;
             }
+            if (!a.genders.empty())
+            {
+                s += "|g";
+                for (const std::string& g : a.genders) s += "|" + num(static_cast<std::int64_t>(g.size())) + ":" + g;
+            }
             if (a.days != 0) s += "|d" + num(a.crew_level) + ":" + num(a.sets_level) + ":" + num(a.places_level) + ":" + num(a.days);
             if (!a.answer.empty()) s += "|aw" + num(static_cast<std::int64_t>(a.answer.size())) + ":" + a.answer;
             if (!a.business_role.empty()) s += "|f" + num(static_cast<std::int64_t>(a.business_role.size())) + ":" + a.business_role + ":" + num(a.business_size) + ":" + num(a.market_id) + ":" + num(static_cast<std::int64_t>(a.title.size())) + ":" + a.title;
@@ -2616,6 +2630,7 @@ namespace greenlight::application::career
         case StudioAction::CreateProject: r = op_new_film(ctx, actor, a); break;
         case StudioAction::PlanShoot: r = op_plan_shoot(ctx, actor, a.project_id, ShootPlan{{a.crew_level, a.sets_level, a.places_level}, a.days}); break;
         case StudioAction::NameCharacter: r = op_name_character(ctx, actor, a.role_id, a.title); break;
+        case StudioAction::SetPartGender: r = op_set_part_gender(ctx, actor, a.role_id, a.genders.empty() ? "" : a.genders.front()); break;
         case StudioAction::AcceptPitch: r = op_accept_pitch(ctx, actor, a.pitch_id); break;
         case StudioAction::DeclinePitch: r = op_decline_pitch(ctx, actor, a.pitch_id); break;
         case StudioAction::MakeOffer: {

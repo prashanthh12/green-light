@@ -17,6 +17,9 @@ namespace greenlight::application::career
         {
             std::array<const char*, 16> given_a;
             std::array<const char*, 16> given_b;
+            // Who is called so, one letter for each syllable: f a woman, m a man, b both. The end of a name decides, and its beginning where that fits both.
+            const char* begins;
+            const char* ends;
             std::array<const char*, 16> family_a;
             std::array<const char*, 12> family_b;
         };
@@ -26,76 +29,91 @@ namespace greenlight::application::career
             // 0: India
             {{"A", "Ra", "Vi", "Ka", "Su", "Ma", "Pra", "Di", "Ne", "Sha", "Ar", "Ish", "Kav", "Ro", "Ta", "Mee"},
              {"run", "vin", "ya", "ni", "dhan", "esh", "ita", "an", "ika", "raj", "ini", "ash", "ira", "ul", "eep", "ana"},
+             "bbbbbbbbbbbbbbbb", "mmffmmfmfmfmfmbf",
              {"Var", "Kes", "Mal", "Rav", "Desh", "Sen", "Pad", "Nai", "Ach", "Bhat", "Kul", "Sar", "Iyen", "Meh", "Rang", "Tal"},
              {"ma", "an", "ar", "ikar", "alan", "esh", "ani", "dev", "nath", "ur", "aya", "ekar"}},
             // 1: United States, United Kingdom, Australia, Canada
             {{"Ja", "Mar", "El", "Cal", "Na", "Ro", "Ev", "Jul", "Ben", "Ad", "Lu", "Har", "Ma", "Ow", "Tes", "Gra"},
              {"son", "a", "en", "ie", "ly", "ver", "den", "ian", "ra", "ett", "on", "ah", "lyn", "ry", "el", "na"},
+             "bffmfmffmbbmfmfm", "mfbffmmmfmmffbbf",
              {"Hal", "Brook", "Whit", "Ash", "Pem", "Rad", "Fair", "Cal", "Thorn", "Wes", "Mor", "Lang", "Kes", "Har", "Stan", "Dun"},
              {"ford", "wood", "ley", "ton", "by", "well", "more", "field", "worth", "sby", "er", "ham"}},
             // 2: Japan
             {{"Ha", "Ki", "Ri", "Yu", "Ta", "Ma", "So", "Ai", "Ke", "Mi", "Na", "Ka", "Ren", "Shi", "Ao", "Ko"},
              {"ru", "ko", "to", "na", "ki", "mi", "ji", "ya", "ra", "shi", "ta", "no", "ka", "e", "ro", "ma"},
+             "bbfbmfbfmffbmbfm", "bfmfbfmmbmmfffmm",
              {"Ta", "Mo", "Ka", "Shi", "Hi", "Ya", "Mi", "No", "Sa", "Fu", "Ku", "O", "Ae", "Na", "Ise", "Wa"},
              {"kada", "rimoto", "sawa", "nobe", "rata", "mazaki", "yashi", "guchi", "kura", "tani", "shima", "bara"}},
             // 3: Germany
             {{"An", "El", "Lu", "Ma", "Ste", "Jo", "Al", "Cla", "Ri", "Fe", "Ka", "Ise", "Leo", "Mar", "Os", "Vi"},
              {"na", "ien", "kas", "rie", "fan", "sef", "ina", "ra", "ko", "lix", "mille", "lde", "nor", "thias", "ka", "tor"},
+             "bbbbbbbbbbbbbbbb", "fbmfmmffmmfffmfm",
              {"Wald", "Dell", "Mor", "Berg", "Kess", "Lind", "Roh", "Vall", "Hall", "Strand", "Feld", "Ost", "Brun", "Sell", "Torn", "Wend"},
              {"meier", "auer", "strom", "enkamp", "hoven", "hardt", "ler", "stein", "ow", "quist", "en", "ner"}},
             // 4: Brazil
             {{"Ma", "Lu", "Ca", "Ra", "Al", "Va", "Se", "Di", "Ga", "Ti", "Ni", "Ro", "Ju", "Pa", "Is", "Le"},
              {"teus", "cia", "rlos", "fael", "ma", "lentina", "bastiano", "ego", "briela", "go", "colau", "drigo", "liano", "blo", "adora", "na"},
+             "bbbbbbbbbbbbbbbb", "mfmmffmmfmmmmmff",
              {"Al", "Fer", "Mon", "Cas", "Var", "Ri", "Gu", "Es", "Sal", "Mar", "Ve", "Or", "Qui", "Bel", "Ro", "Sol"},
              {"vares", "nandes", "teiro", "telo", "jas", "beira", "marim", "trela", "danha", "ques", "ga", "tim"}},
             // 5: Nigeria
             {{"Ade", "Chi", "Olu", "Ngo", "Ife", "Tun", "Emi", "Oba", "Kele", "Fola", "Uche", "Ama", "Eze", "Yemi", "Dami", "Obi"},
              {"ola", "nedu", "seun", "zi", "oma", "de", "ka", "femi", "chi", "ke", "na", "tobi", "lola", "bunmi", "dayo", "tan"},
+             "bbbffmbmbfbfmbbm", "bmbffmbmbffmffmm",
              {"Ade", "Oko", "Nwa", "Ola", "Eze", "Baba", "Ogun", "Aki", "Oje", "Umo", "Oni", "Igwe", "Ala", "Ebi", "Ojo", "Usa"},
              {"yemi", "ro", "chukwu", "tunde", "leye", "kwe", "dele", "bi", "sanya", "ma", "wale", "diran"}},
             // 6: China
             {{"Wei", "Xiao", "Jia", "Ming", "Yu", "Zi", "Hao", "Li", "Chen", "Jun", "Mei", "Yi", "Shu", "Rui", "An", "Bo"},
              {"lin", "wen", "hua", "ning", "jie", "yang", "fei", "ling", "tao", "xin", "yan", "rong", "qing", "hui", "an", "long"},
+             "mffmfbmfbmfbfbfm", "bbbbbmbfmbffbfbm",
              {"Zh", "Sh", "L", "W", "Ch", "Y", "H", "X", "G", "T", "F", "D", "M", "S", "Q", "J"},
              {"ang", "ao", "en", "ei", "ou", "ing", "u", "an", "uo", "ai", "i", "eng"}},
             // 7: South Korea
             {{"Min", "Ji", "Seo", "Ha", "Do", "Eun", "Joon", "Soo", "Tae", "Hye", "Yoo", "Kyu", "Sang", "Bo", "Dae", "Na"},
              {"ho", "yeon", "hyun", "ra", "jin", "kyung", "ah", "seok", "woo", "mi", "hee", "sik", "ri", "young", "bin", "won"},
+             "bbbfmfmfmfbmmfmf", "mfbfbbfmmffmfbbm",
              {"K", "P", "Ch", "J", "S", "H", "Y", "L", "N", "B", "G", "R", "M", "D", "T", "Sh"},
              {"in", "ang", "oh", "eo", "ung", "an", "un", "oi", "eon", "wak", "yun", "om"}},
             // 8: Mexico, Spain
             {{"Ma", "Lu", "Ca", "Ra", "Al", "Va", "Se", "Di", "Ga", "Ti", "Ni", "Ro", "Ju", "Pa", "Is", "Le"},
              {"teo", "cia", "rlos", "fael", "ma", "lentina", "bastian", "ego", "briela", "go", "colas", "drigo", "lian", "blo", "abel", "na"},
+             "bbbbbbbbbbbbbbbb", "mfmmffmmfmmmmmff",
              {"Al", "Fer", "Mon", "Cas", "Var", "Ri", "Gu", "Es", "Sal", "Mar", "Ve", "Or", "Qui", "Bel", "Ro", "Sol"},
              {"varez", "nandez", "tero", "tillo", "gas", "vera", "zman", "trada", "azar", "ques", "ga", "tiz"}},
             // 9: Egypt
             {{"Kar", "Sa", "Ha", "Ya", "Lay", "Nad", "Sam", "Far", "Ma", "Ra", "Om", "Tar", "Jam", "Ami", "Di", "Ib"},
              {"im", "mir", "na", "ssin", "la", "ia", "ir", "ida", "lek", "nia", "ar", "ek", "al", "ra", "een", "rahim"},
+             "bbbbbbbbbbbbbbbb", "mmfmffmfmfmmmffm",
              {"Man", "Has", "Sal", "Far", "Mah", "Naz", "Rag", "Sab", "Shar", "Tah", "Zak", "Hel", "Kam", "Bad", "Az", "Fay"},
              {"sour", "san", "eh", "ouk", "mi", "ari", "ab", "ry", "awi", "er", "i", "oub"}},
             // 10: France
             {{"Ma", "Lu", "Cla", "An", "Ju", "Lo", "Ga", "Ca", "Si", "El", "Jo", "Vi", "No", "Ba", "Ce", "Re"},
              {"rine", "cien", "ra", "toine", "lien", "ise", "briel", "mille", "mone", "odie", "celin", "viane", "emie", "stien", "line", "mi"},
+             "bbbbbbbbbbbbbbbm", "fmfmmfmfffmffmfb",
              {"Du", "La", "Mo", "Be", "Ro", "Ga", "Le", "Cha", "Fo", "De", "Vi", "Mar", "Pe", "Bou", "Gi", "Re"},
              {"boisel", "randier", "reaux", "nard", "chonnet", "gnier", "montel", "villard", "ssard", "lorme", "tiers", "vaut"}},
             // 11: Italy
             {{"Ma", "Lu", "Gi", "Al", "Fe", "Sa", "Ro", "An", "Vi", "Lo", "Bea", "Da", "Ste", "Ni", "Eli", "Ca"},
              {"ria", "ca", "anna", "essio", "derica", "ndro", "berto", "tonio", "ola", "renzo", "trice", "vide", "fano", "cola", "sa", "milla"},
+             "bbbbbbbbbbbbbbbb", "fmfmfmmmfmfmmmff",
              {"Ros", "Bian", "Fer", "Mor", "Ricc", "Gal", "Bar", "Con", "Mar", "Val", "Pel", "San", "Bel", "Tes", "Cor", "Fon"},
              {"setti", "chini", "rante", "ellari", "ardini", "luzzi", "tonelli", "tadini", "chetti", "entini", "lazzi", "doro"}},
             // 12: Russia (women take the ending of their family name, see make_person_name)
             {{"A", "Ni", "Se", "Da", "Vla", "Ol", "Ta", "Ye", "Mi", "Va", "Ka", "Na", "Ma", "Yu", "So", "Le"},
              {"leks", "kolai", "rgei", "niil", "dim", "ya", "tyana", "lena", "khail", "sily", "rina", "stasya", "ksim", "ri", "fya", "onid"},
+             "bbbbbbbbbbbbbbbb", "mmmmmfffmmffmmfm",
              {"Vor", "Sav", "Mol", "Kir", "Pav", "Ost", "Bel", "Gur", "Lub", "Zel", "Zor", "Tar", "Ryd", "Kov", "Nov", "Ser"},
              {"antsev", "olin", "arov", "ishin", "nikov", "insky", "elov", "ushev", "yagin", "ovsky", "edin", "akov"}},
             // 13: Indonesia
             {{"Bu", "De", "Sri", "Ar", "Wi", "Ra", "Di", "Su", "In", "Ag", "Ye", "Pu", "Ha", "Ri", "Lan", "Ci"},
              {"di", "wi", "yanto", "ya", "ra", "tri", "ana", "narto", "dah", "us", "ni", "tu", "san", "ko", "dra", "lia"},
+             "bbbbbbbbbbbbbbbb", "mfmffbfmfmfbmmmf",
              {"Su", "Wi", "Ha", "Pra", "San", "Ku", "Ga", "Se", "Nu", "Ra", "Ma", "Har", "Kar", "Wira", "Ta", "Sa"},
              {"santo", "jaya", "kusuma", "tama", "toso", "suma", "nawan", "tiawan", "groho", "hardja", "himawan", "dinata"}},
             // 14: Turkey
             {{"Ay", "Me", "Em", "Se", "Ha", "Ke", "De", "Ze", "Mu", "El", "Ca", "Bu", "Er", "Ne", "Yi", "As"},
              {"se", "hmet", "re", "lin", "kan", "mal", "niz", "ynep", "rat", "if", "ner", "rak", "dem", "sli", "git", "lya"},
+             "bbbbbbbbbbbbbbbb", "fmmfmmbfmfmmmfmf",
              {"Yil", "De", "Ka", "Ay", "Oz", "Do", "Kar", "Er", "Ars", "Kor", "Tas", "Gun", "Ak", "Sa", "Bay", "Ce"},
              {"diz", "mirel", "ya", "doglu", "gun", "gan", "tas", "oglu", "lan", "kmaz", "er", "kut"}},
         }};
@@ -328,6 +346,54 @@ namespace greenlight::application::career
         const std::string a = pick(rng, s.family_a);
         const std::string b = pick(rng, s.family_b);
         return a + b;
+    }
+
+    const char* gender_code(Gender gender) noexcept { return gender == Gender::Female ? "female" : (gender == Gender::Male ? "male" : ""); }
+
+    bool parse_gender(const std::string& code, Gender& out) noexcept
+    {
+        for (const Gender g : {Gender::Any, Gender::Female, Gender::Male})
+        {
+            if (code != gender_code(g)) continue;
+            out = g;
+            return true;
+        }
+        return false;
+    }
+
+    Gender name_gender(const std::string& person_name, std::uint32_t style)
+    {
+        const NameStyle& s = kNameStyles[style % kNameStyleCount];
+        const std::string given = person_name.substr(0U, person_name.find(' '));
+        const auto of = [](char sign) { return sign == 'f' ? Gender::Female : (sign == 'm' ? Gender::Male : Gender::Any); };
+        Gender found = Gender::Any;
+        bool any = false;
+        for (std::size_t a = 0; a < s.given_a.size(); ++a)
+        {
+            const std::string begin = s.given_a[a];
+            if (given.compare(0U, begin.size(), begin) != 0) continue;
+            for (std::size_t b = 0; b < s.given_b.size(); ++b)
+            {
+                if (given.compare(begin.size(), std::string::npos, s.given_b[b]) != 0) continue;
+                const Gender here = s.ends[b] != 'b' ? of(s.ends[b]) : of(s.begins[a]);
+                if (any && here != found) return Gender::Any; // put together in two ways that say different things
+                found = here;
+                any = true;
+            }
+        }
+        return found;
+    }
+
+    std::string make_person_name(core::random::RandomEngine& rng, std::uint32_t style, Gender gender)
+    {
+        std::string name = make_person_name(rng, style);
+        for (int again = 0; again < 60; ++again)
+        {
+            const Gender says = name_gender(name, style);
+            if (gender == Gender::Any || says == Gender::Any || says == gender) break;
+            name = make_person_name(rng, style);
+        }
+        return name;
     }
 
     std::string make_person_name(core::random::RandomEngine& rng, std::uint32_t style)

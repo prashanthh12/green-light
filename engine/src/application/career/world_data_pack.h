@@ -107,6 +107,21 @@ namespace greenlight::application::career
     std::uint32_t uniform_index(core::random::RandomEngine& rng, std::size_t count);
 
     std::string make_person_name(core::random::RandomEngine& rng, std::uint32_t style);
+
+    /** Of somebody, or of whom a part is written for; Any: not said, or both. */
+    enum class Gender : std::uint8_t
+    {
+        Any = 0,
+        Female = 1,
+        Male = 2
+    };
+    /** "female", "male", or nothing for Any. */
+    const char* gender_code(Gender gender) noexcept;
+    bool parse_gender(const std::string& code, Gender& out) noexcept;
+    /** Who is called so in this pool; Any for a first name that women and men have, and for one from elsewhere. */
+    Gender name_gender(const std::string& person_name, std::uint32_t style);
+    /** A name that somebody of this gender could have. */
+    std::string make_person_name(core::random::RandomEngine& rng, std::uint32_t style, Gender gender);
     std::string make_family_name(core::random::RandomEngine& rng, std::uint32_t style);
 
     enum class CompanyKind : std::uint8_t

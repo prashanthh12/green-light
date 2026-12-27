@@ -243,7 +243,7 @@ namespace greenlight::application::career
         return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t now, std::string* e) { return casting_desk(c, player, now, search, out, e); }, error);
     }
 
-    bool CareerRuntime::character_ideas_for_player(std::uint32_t seed, std::size_t count, std::vector<std::string>& out, std::string& error)
+    bool CareerRuntime::character_ideas_for_player(std::uint32_t seed, Gender wanted, std::size_t count, std::vector<CharacterIdea>& out, std::string& error)
     {
         std::lock_guard<std::mutex> lock(reader_mutex_);
         return read_for_player_locked(
@@ -251,7 +251,7 @@ namespace greenlight::application::career
             {
                 studio_detail::CompanyInfo studio;
                 if (!studio_detail::load_company(c, player, studio, e)) return false;
-                out = character_ideas(seed, name_style_of_market(c, studio.home_market_id), count);
+                out = character_ideas(seed, name_style_of_market(c, studio.home_market_id), count, wanted);
                 return true;
             },
             error);

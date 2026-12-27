@@ -271,7 +271,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_talent_quote", "person_id", "role_kind"), &GreenlightCareer::get_talent_quote);
     ClassDB::bind_method(D_METHOD("get_team_fame", "project_id"), &GreenlightCareer::get_team_fame);
     ClassDB::bind_method(D_METHOD("get_genre_outlook", "genre", "second_genre"), &GreenlightCareer::get_genre_outlook);
-    ClassDB::bind_method(D_METHOD("get_character_ideas", "seed", "count"), &GreenlightCareer::get_character_ideas);
+    ClassDB::bind_method(D_METHOD("get_character_ideas", "seed", "count", "gender"), &GreenlightCareer::get_character_ideas);
     ClassDB::bind_method(D_METHOD("get_shoot_plan", "project_id"), &GreenlightCareer::get_shoot_plan);
     ClassDB::bind_method(D_METHOD("get_shoot_quote", "project_id", "crew", "sets", "places", "days"), &GreenlightCareer::get_shoot_quote);
     ClassDB::bind_method(D_METHOD("get_casting", "role_id", "options"), &GreenlightCareer::get_casting);
@@ -652,6 +652,9 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     a.supporting = int64_t(args.get("supporting", int64_t(-1)));
     const Array characters = args.get("characters", Array());
     for (int64_t i = 0; i < characters.size(); ++i) a.characters.push_back(to_std(String(characters[i])));
+    // T7.11: whom the parts of a new film are written for, beside the characters; for set_part_gender one, with role_id.
+    const Array genders = args.get("genders", Array());
+    for (int64_t i = 0; i < genders.size(); ++i) a.genders.push_back(to_std(String(genders[i])));
     a.crew_level = int64_t(args.get("crew", int64_t(0)));
     a.sets_level = int64_t(args.get("sets", int64_t(0)));
     a.places_level = int64_t(args.get("places", int64_t(0)));
@@ -792,14 +795,21 @@ Dictionary GreenlightCareer::get_genre_outlook(const String &genre, const String
     return d;
 }
 
-PackedStringArray GreenlightCareer::get_character_ideas(int64_t seed, int64_t count)
+Array GreenlightCareer::get_character_ideas(int64_t seed, int64_t count, const String &gender)
 {
-    PackedStringArray out;
+    Array out;
     if (!runtime_) return out;
-    std::vector<std::string> names;
+    std::vector<ac::CharacterIdea> ideas;
     std::string error;
-    if (!runtime_->character_ideas_for_player(static_cast<std::uint32_t>(seed), static_cast<std::size_t>(std::clamp<int64_t>(count, 0, 40)), names, error)) return out;
-    for (const std::string &n : names) out.push_back(to_godot(n));
+    ac::Gender wanted = ac::Gender::Any;
+    if (!ac::parse_gender(to_std(gender), wanted) || !runtime_->character_ideas_for_player(static_cast<std::uint32_t>(seed), wanted, static_cast<std::size_t>(std::clamp<int64_t>(count, 0, 40)), ideas, error)) return out;
+    for (const ac::CharacterIdea &i : ideas)
+    {
+        Dictionary d;
+        d["name"] = to_godot(i.name);
+        d["gender"] = String(ac::gender_code(i.gender));
+        out.push_back(d);
+    }
     return out;
 }
 
@@ -852,6 +862,8 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
     s.market_id = int64_t(options.get("market_id", int64_t(0)));
     s.most_fee_minor = int64_t(options.get("most_fee_minor", int64_t(0)));
     s.also_busy = bool(options.get("also_busy", false));
+    ac::parse_gender(to_std(String(options.get("gender", ""))), s.gender);
+    s.only_at_home = bool(options.get("only_at_home", false));
     s.only_wished = bool(options.get("only_wished", false));
     s.count = int64_t(options.get("count", int64_t(24)));
     ac::CastingDesk c;
@@ -862,6 +874,7 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
     d["project_id"] = c.project_id;
     d["role_kind"] = to_godot(c.role_kind);
     d["character"] = to_godot(c.character);
+    d["part_gender"] = String(ac::gender_code(c.part));
     d["from"] = c.from;
     d["until"] = c.until;
     d["available_minor"] = c.available_minor;
@@ -881,6 +894,9 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
         p["name"] = to_godot(x.name);
         p["market_code"] = to_godot(x.market_code);
         p["market_name"] = to_godot(x.market_name);
+        p["gender"] = String(ac::gender_code(x.gender));
+        p["specialities"] = to_godot(x.specialities);
+        p["home_bp"] = x.home_bp;
         p["age"] = x.age;
         p["fame"] = x.fame;
         p["asks_minor"] = x.asks_minor;
@@ -1174,6 +1190,9 @@ Dictionary GreenlightCareer::get_wishes()
         p["market_name"] = to_godot(x.market_name);
         p["profession"] = to_godot(x.profession);
         p["professions"] = to_godot(x.professions);
+        p["gender"] = String(ac::gender_code(x.gender));
+        p["genres"] = to_godot(x.genres);
+        p["specialities"] = to_godot(x.specialities);
         p["age"] = x.age;
         p["fame"] = x.fame;
         p["fame_then"] = x.fame_then;
@@ -1212,6 +1231,8 @@ Dictionary GreenlightCareer::get_wish_parts(int64_t person_id)
         p["character"] = to_godot(x.character);
         p["number"] = x.number;
         p["of_kind"] = x.of_kind;
+        p["part_gender"] = String(ac::gender_code(x.part));
+        p["home_bp"] = x.home_bp;
         p["from"] = x.from;
         p["until"] = x.until;
         p["asks_minor"] = x.asks_minor;
@@ -2325,6 +2346,8 @@ Dictionary GreenlightCareer::query_page(const Dictionary &request)
     r.entity_id = int64_t(request.get("entity_id", int64_t(0)));
     r.format = to_std(String(request.get("format", "")));
     r.language = to_std(String(request.get("language", "")));
+    r.gender = to_std(String(request.get("gender", "")));
+    r.genre = to_std(String(request.get("genre", "")));
 
     const pc::QueryPage page = runtime_->page(r);
     d["ok"] = page.ok;

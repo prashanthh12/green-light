@@ -679,7 +679,7 @@ namespace
         ac::CareerService svc(fresh_dir("bz001"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 26 && scalar(c, "PRAGMA user_version;") == 26, "migration 024 is the latest");
+        CHECK(pc::latest_career_schema_version() == 27 && scalar(c, "PRAGMA user_version;") == 27, "migration 024 is the latest");
         CHECK(text_scalar(c, "SELECT module||'/'||version||'/'||status FROM rule_version WHERE id=34;") == "businesses/t7-business-1/provisional", "the rule is there and provisional");
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM ownership)+(SELECT count(*) FROM business_year)+(SELECT count(*) FROM business_month)+(SELECT count(*) FROM music_label);") == 0, "nobody owns anything on the first day");
         const std::vector<ac::Business> all = companies(svc);
@@ -1420,7 +1420,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=34;") == 1, "upgraded to schema 24");
+        CHECK(scalar(c, "PRAGMA user_version;") == 27 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=34;") == 1, "upgraded to schema 24");
         CHECK(scalar(c, "SELECT count(*) FROM business_year WHERE year=2027;") >= 14 && scalar(c, "SELECT count(*) FROM business_year WHERE year<>2027;") == 0, "the last full year is known from the books");
         CHECK(scalar(c, "SELECT count(*) FROM business_year WHERE income_tickets>0;") >= 10, "and not empty");
         const std::int64_t rows = scalar(c, "SELECT count(*) FROM business_year;");

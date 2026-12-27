@@ -2,6 +2,7 @@
 #define GREENLIGHT_APPLICATION_CAREER_CASTING_DESK_H
 
 #include "studio_operations.h"
+#include "world_data_pack.h"
 
 #include <array>
 #include <cstdint>
@@ -24,7 +25,7 @@ namespace greenlight::application::career
         BestFit = 0, // fame, films of this kind, audience scores, and a fee that suits the film
         MostFamous = 1,
         LowestFee = 2,
-        KnowsTheKind = 3 // most films of these genres
+        KnowsTheKind = 3 // at home in these genres, then most films of them
     };
     const char* casting_order_code(CastingOrder order) noexcept;
     bool parse_casting_order(const std::string& code, CastingOrder& out) noexcept;
@@ -41,6 +42,8 @@ namespace greenlight::application::career
         std::int64_t most_fee_minor = 0; // 0: any fee
         bool only_wished = false;        // people from the studio's wishlist, also those who cannot come (T7.10)
         bool also_busy = false;          // people who cannot come, with the reason
+        Gender gender = Gender::Any;     // T7.11: only women or only men, for a job or a part that anybody can do
+        bool only_at_home = false;       // T7.11: people who are at home in a genre of this film
         std::int64_t count = 24;
     };
 
@@ -48,6 +51,9 @@ namespace greenlight::application::career
     {
         std::int64_t person_id = 0;
         std::string name, market_code, market_name;
+        Gender gender = Gender::Any;
+        std::string specialities;    // the genres they are at home in, as people read them (T7.11)
+        std::int64_t home_bp = 0;    // how much of this film they know from home
         std::int64_t age = 0;
         std::int64_t fame = 0;       // 0..10000 at home
         std::int64_t asks_minor = 0; // without a share
@@ -70,6 +76,7 @@ namespace greenlight::application::career
     {
         std::int64_t role_id = 0, project_id = 0;
         std::string role_kind, character;
+        Gender part = Gender::Any;        // whom it is written for (T7.11)
         std::int64_t from = 0, until = 0; // when they are needed
         std::int64_t available_minor = 0;
         std::int64_t making_minor = 0;    // what the film costs without its people

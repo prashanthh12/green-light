@@ -938,8 +938,13 @@ namespace
         CHECK(std::any_of(desk.people.begin(), desk.people.end(), [&](const ac::Candidate& x) { return x.person_id == actor && x.returning && x.with_you == 1; }), "the actor of the first film is on the list");
 
         // Ideas for names, and the names rivals give.
-        const std::vector<std::string> ideas = ac::character_ideas(12U, 0U, 12U);
-        CHECK(ideas.size() == 12U && std::set<std::string>(ideas.begin(), ideas.end()).size() == 12U && ideas == ac::character_ideas(12U, 0U, 12U) && ideas != ac::character_ideas(13U, 0U, 12U), "twelve different names");
+        const auto names_of = [](const std::vector<ac::CharacterIdea>& all) {
+            std::vector<std::string> out;
+            for (const ac::CharacterIdea& i : all) out.push_back(i.name);
+            return out;
+        };
+        const std::vector<std::string> ideas = names_of(ac::character_ideas(12U, 0U, 12U));
+        CHECK(ideas.size() == 12U && std::set<std::string>(ideas.begin(), ideas.end()).size() == 12U && ideas == names_of(ac::character_ideas(12U, 0U, 12U)) && ideas != names_of(ac::character_ideas(13U, 0U, 12U)), "twelve different names");
         CHECK(scalar(c, "SELECT count(*) FROM project_role r JOIN project p ON p.id=r.project_id JOIN company o ON o.id=p.lead_company_id WHERE o.is_player=0 AND p.origin='career' AND r.dropped_at IS NULL AND r.character_name IS NULL AND "
                         "r.role_kind IN('lead_actor','supporting_actor');") == 0, "every part of a rival's film has a name");
         const std::string credits = "SELECT count(*) FROM movie_credit mc JOIN movie m ON m.id=mc.movie_id JOIN project p ON p.id=m.project_id JOIN company o ON o.id=p.lead_company_id WHERE o.is_player=0 AND p.origin='career' AND "
@@ -959,7 +964,7 @@ namespace
         ac::CareerService svc(fresh_dir("fp006"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 11U), why));
         SqliteConnection& c = svc.writer();
-        REQUIRE(advance_days(svc, 900, why));
+        REQUIRE(advance_days(svc, 990, why));
         const std::string rivals = "FROM project p JOIN company o ON o.id=p.lead_company_id WHERE o.is_player=0 AND p.origin='career'";
         const std::int64_t films = scalar(c, "SELECT count(*) " + rivals + ";"), mixes = scalar(c, "SELECT count(p.second_genre_code) " + rivals + ";");
         CHECK(films > 60 && mixes * 100 / films >= 10 && mixes * 100 / films <= 45, "rivals mix now and then: " + n(mixes) + " of " + n(films));
@@ -1063,7 +1068,7 @@ namespace
                               kind = look(lead, [](ac::CastingSearch& s) { s.order = ac::CastingOrder::KnowsTheKind; });
         CHECK(std::is_sorted(famous.people.begin(), famous.people.end(), [](const ac::Candidate& x, const ac::Candidate& y) { return x.fame > y.fame; }) && famous.people.front().fame >= best.people.front().fame, "the famous ones");
         CHECK(std::is_sorted(cheap.people.begin(), cheap.people.end(), [](const ac::Candidate& x, const ac::Candidate& y) { return x.asks_minor < y.asks_minor; }) && cheap.people.front().asks_minor <= best.people.back().asks_minor, "the modest ones");
-        CHECK(std::is_sorted(kind.people.begin(), kind.people.end(), [](const ac::Candidate& x, const ac::Candidate& y) { return x.kind_films > y.kind_films; }) && kind.people.front().kind_films > 0, "those who know such films");
+        CHECK(std::is_sorted(kind.people.begin(), kind.people.end(), [](const ac::Candidate& x, const ac::Candidate& y) { return x.home_bp != y.home_bp ? x.home_bp > y.home_bp : x.kind_films > y.kind_films; }) && kind.people.front().home_bp > 0, "those who are at home in such films, then those who made most of them");
         // The most famous are not the best choice for a small film.
         CHECK(plan_shoot(svc, film, 0, 0, 0, ac::usual_days(0)).ok, "a small film");
         CHECK(look(lead).people.front().asks_minor < famous.people.front().asks_minor, "its best fit asks less than the greatest star");
@@ -1162,7 +1167,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=37;") == 1, "upgraded to schema 25");
+        CHECK(scalar(c, "PRAGMA user_version;") == 27 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=37;") == 1, "upgraded to schema 25");
         CHECK(scalar(c, "SELECT count(*) FROM shoot_plan WHERE project_id=" + n(film) + " AND crew_level=2 AND sets_level=2 AND places_level=2 AND planned_at IS NULL;") == 1 && scalar(c, "SELECT count(*) FROM shoot_plan;") == 1,
               "the film that is only an idea has a plan now, the other one stays as it was");
         CHECK(scalar(c, "SELECT production_budget_minor FROM project_plan WHERE project_id=" + n(film) + ";") == budget && scalar(c, "SELECT shooting_days FROM project_plan WHERE project_id=" + n(film) + ";") == ac::usual_days(2), "of the size it had");

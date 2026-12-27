@@ -9,6 +9,7 @@
 #include "exchange_rates.h"
 #include "franchise_phases.h"
 #include "franchises.h"
+#include "people_traits.h"
 #include "career_outcomes.h"
 #include "cast_size.h"
 #include "film_shares.h"
@@ -1126,7 +1127,8 @@ namespace greenlight::application::career
                     }
                     std::string body;
                     for (const Note& n : list) body += (body.empty() ? "" : "\n") + n.body;
-                    if (!ectx.notify(key.first, key.second, num(static_cast<std::int64_t>(list.size())) + " releases: " + list[0].title + " and more",
+                    const std::string title = key.second == "wish.speciality" ? "Your wishlist: " + list[0].title + ", and more" : num(static_cast<std::int64_t>(list.size())) + " releases: " + list[0].title + " and more";
+                    if (!ectx.notify(key.first, key.second, title,
                                      body, list[0].payload, {}, false, e))
                     {
                         return false;
@@ -2196,6 +2198,19 @@ namespace greenlight::application::career
                 // T5: the result goes on the public record and moves reputation and talent popularity.
                 ReleaseOutcome outcome;
                 if (!apply_release_outcome(t.conn, run_id, verdict, t.today, outcome, e)) return false;
+                {
+                    std::int64_t movie = 0;
+                    std::vector<Learned> learned;
+                    Sql m(t.conn, "SELECT movie_id FROM release_run WHERE id=?;");
+                    m.i(run_id);
+                    if (!m.one(movie, e) || !learn_from_film(t.conn, movie, t.today, t.ectx.state().player_company_id, learned, e)) return false;
+                    for (const Learned& l : learned)
+                    {
+                        if (!l.wished) continue;
+                        t.notify(t.ectx.state().player_company_id, "wish.speciality", l.name + " is now at home in " + l.genre_name + " films",
+                                 "Audiences liked several " + l.genre_name + " films with " + l.name + ", who is on your wishlist. In such a film they now work a little better than elsewhere.", "{\"person_id\":" + num(l.person_id) + "}");
+                    }
+                }
                 std::string standing; // T6.3: what the film did to its franchise
                 {
                     std::int64_t movie = 0;

@@ -2,6 +2,7 @@
 #define GREENLIGHT_APPLICATION_CAREER_TALENT_WISHES_H
 
 #include "studio_operations.h"
+#include "world_data_pack.h"
 
 #include <cstdint>
 #include <optional>
@@ -33,6 +34,8 @@ namespace greenlight::application::career
         std::string name, market_code, market_name;
         std::string profession;               // what they are known for
         std::string professions;              // everything they do, separated by commas
+        Gender gender = Gender::Any;          // T7.11
+        std::string genres, specialities;     // what they are at home in: codes separated by commas, and as people read it (T7.11)
         std::int64_t age = 0;
         std::int64_t fame = 0, fame_then = 0; // 0..10000 at home: today, and on the day they were added
         std::int64_t added_at = 0;
@@ -53,6 +56,8 @@ namespace greenlight::application::career
         std::string title, role_kind, character;
         std::int64_t number = 1;           // the second lead has number 2
         std::int64_t of_kind = 1;          // how many such parts the film has
+        Gender part = Gender::Any;         // whom it is written for (T7.11)
+        std::int64_t home_bp = 0;          // how much of the film they know from home (T7.11)
         std::int64_t from = 0, until = 0;  // when they are needed
         std::int64_t asks_minor = 0;
         std::string problem;               // why they cannot be asked now

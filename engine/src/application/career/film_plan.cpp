@@ -5,6 +5,7 @@
 #include "film_facts.h"
 #include "film_shares.h"
 #include "franchises.h"
+#include "people_traits.h"
 #include "release_operations.h"
 #include "studio_economy.h"
 #include "world_data_pack.h"
@@ -373,7 +374,7 @@ namespace greenlight::application::career
             }
             if (i > 0) actors += wanted[i] >= 0 ? wanted[i] : range.usual;
         }
-        if (static_cast<std::int64_t>(a.characters.size()) > actors) return OpResult::error("invalid_command", "There are more characters than parts.");
+        if (static_cast<std::int64_t>(std::max(a.characters.size(), a.genders.size())) > actors) return OpResult::error("invalid_command", "There are more characters than parts.");
         OpResult made = create_project(ctx, actor, film);
         if (!made.ok) return made;
         for (std::size_t i = 0; i < kPartRanges.size(); ++i)
@@ -388,7 +389,7 @@ namespace greenlight::application::career
             gone.i(ctx.now()).i(made.entity_id).t(range.role_kind).i(wanted[i]);
             if (!gone.exec(&e)) return OpResult::error("failed", e);
         }
-        if (a.characters.empty()) return made;
+        if (a.characters.empty() && a.genders.empty()) return made;
         std::vector<std::int64_t> parts;
         {
             Sql q(conn, "SELECT id FROM project_role WHERE project_id=? AND role_kind IN('lead_actor','supporting_actor') AND dropped_at IS NULL ORDER BY role_kind,billing_order;");
@@ -400,6 +401,12 @@ namespace greenlight::application::career
         {
             const OpResult named = op_name_character(ctx, actor, parts[i], a.characters[i]);
             if (!named.ok) return named;
+        }
+        for (std::size_t i = 0; i < a.genders.size() && i < parts.size(); ++i)
+        {
+            if (a.genders[i].empty()) continue;
+            const OpResult written = op_set_part_gender(ctx, actor, parts[i], a.genders[i]);
+            if (!written.ok) return written;
         }
         return made;
     }
@@ -473,14 +480,17 @@ namespace greenlight::application::career
         return OpResult::success(role_id);
     }
 
-    std::vector<std::string> character_ideas(std::uint32_t seed, std::uint32_t name_style, std::size_t count)
+    std::vector<CharacterIdea> character_ideas(std::uint32_t seed, std::uint32_t name_style, std::size_t count, Gender wanted)
     {
         static const char* const titles[] = {"Inspector", "Doctor", "Captain", "Professor", "Judge", "Colonel", "Aunt", "Uncle"};
         core::random::RandomEngine rng(seed);
-        std::vector<std::string> out;
+        std::vector<CharacterIdea> out;
         for (int guard = 0; out.size() < count && guard < 400; ++guard)
         {
-            const std::string whole = make_person_name(rng, name_style);
+            const std::string whole = make_person_name(rng, name_style, wanted);
+            const bool woman = uniform_i64(rng, 0, 1) == 0; // where the name fits both
+            Gender gender = wanted != Gender::Any ? wanted : name_gender(whole, name_style);
+            if (gender == Gender::Any) gender = woman ? Gender::Female : Gender::Male;
             const std::size_t gap = whole.find(' ');
             const std::string given = whole.substr(0, gap), family = gap == std::string::npos ? whole : whole.substr(gap + 1);
             const std::int64_t roll = uniform_i64(rng, 0, 99);
@@ -489,9 +499,9 @@ namespace greenlight::application::career
             else if (roll < 45)
             {
                 const std::uint32_t t = uniform_index(rng, 8U);
-                name = std::string(titles[t]) + " " + (t >= 6U ? given : family);
+                name = t >= 6U ? std::string(gender == Gender::Female ? titles[6] : titles[7]) + " " + given : std::string(titles[t]) + " " + family;
             }
-            if (std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+            if (std::none_of(out.begin(), out.end(), [&](const CharacterIdea& i) { return i.name == name; })) out.push_back({name, gender});
         }
         return out;
     }
@@ -506,12 +516,12 @@ namespace greenlight::application::career
             while (q.next()) parts.push_back(q.col_i(0));
             if (!q.ok()) return q.fail_into(e);
         }
-        const std::vector<std::string> names =
+        const std::vector<CharacterIdea> ideas =
             character_ideas(core::hash::derive_seed32(ctx.state().seed, "t7.characters", static_cast<std::uint64_t>(project_id)), name_style_of_market(conn, home_market_id), parts.size());
-        for (std::size_t i = 0; i < parts.size() && i < names.size(); ++i)
+        for (std::size_t i = 0; i < parts.size() && i < ideas.size(); ++i)
         {
-            Sql u(conn, "UPDATE project_role SET character_name=? WHERE id=?;");
-            u.t(names[i]).i(parts[i]);
+            Sql u(conn, "UPDATE project_role SET character_name=?,part_gender=? WHERE id=?;");
+            u.t(ideas[i].name).t(gender_code(ideas[i].gender)).i(parts[i]);
             if (!u.exec(e)) return false;
         }
         return true;

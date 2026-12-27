@@ -463,7 +463,7 @@ namespace
         ac::CareerService svc(fresh_dir("ec001"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 26 && scalar(c, "PRAGMA user_version;") == 26, "migration 024 is the latest");
+        CHECK(pc::latest_career_schema_version() == 27 && scalar(c, "PRAGMA user_version;") == 27, "migration 024 is the latest");
         CHECK(text_scalar(c, "SELECT module||'/'||version||'/'||status FROM rule_version WHERE id=33;") == "studio_economy/t7-economy-1/provisional", "the rule is there and provisional");
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM loan)+(SELECT count(*) FROM studio_finance)+(SELECT count(*) FROM owner_payment);") == 0, "nobody owes anything on the first day");
         const std::uint64_t before = fingerprint_of(svc);
@@ -844,7 +844,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=33;") == 1, "upgraded to schema 24");
+        CHECK(scalar(c, "PRAGMA user_version;") == 27 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=33;") == 1, "upgraded to schema 24");
         const std::int64_t me = player_of(svc), cash = balance(c, me, "1000");
         CHECK(money_of(svc).costs.total() > 0 && balance(c, me, "5970") == 0 && money_of(svc).bank.problem.empty(), "nothing is charged for the past");
         REQUIRE(advance_to(svc, month_start(2027, 4U), why));

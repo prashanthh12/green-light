@@ -134,7 +134,7 @@ namespace greenlight::application::career
         bool wishes_for_player(std::vector<Wish>& out, std::string& error);
         bool wish_parts_for_player(std::int64_t person_id, std::vector<WishPart>& out, std::string& error);
         bool phase_choices_for_player(std::int64_t phase_id, std::vector<PhaseFilm>& out, std::int64_t& now, std::string& error);
-        bool character_ideas_for_player(std::uint32_t seed, std::size_t count, std::vector<std::string>& out, std::string& error);
+        bool character_ideas_for_player(std::uint32_t seed, Gender wanted, std::size_t count, std::vector<CharacterIdea>& out, std::string& error);
         /** What a film of each budget class costs the player to make (read connection). Classes this career does not have are left out. */
         bool budgets_for_player(std::vector<std::pair<std::string, std::int64_t>>& out, std::string& error);
         /** Whether a distributor would take the player's film in a market, from public forecasts (read connection). */

@@ -7,6 +7,7 @@ extends Node
 
 signal job_finished(result: Dictionary)
 signal snapshot_changed(snapshot: Dictionary)
+signal unheard(result: Dictionary) # the answer to a page that is gone
 
 const CAREERS_DIR := "user://careers"
 const EXPORTS_DIR := "user://exports"
@@ -136,7 +137,7 @@ func shutdown() -> void:
 func _track(job_id: int, callback: Callable) -> bool:
 	if job_id <= 0:
 		return false
-	_callbacks[job_id] = callback
+	_callbacks[job_id] = [callback, callback.get_object_id()]
 	_refresh_snapshot(true)
 	return true
 
@@ -145,10 +146,14 @@ func _process(_delta: float) -> void:
 	var results: Array = native.poll_completed_jobs(16)
 	for r in results:
 		var id: int = int(r.get("job_id", 0))
-		var cb: Callable = _callbacks.get(id, Callable())
+		var asked: Array = _callbacks.get(id, [Callable(), 0])
+		var cb: Callable = asked[0]
 		_callbacks.erase(id)
 		_refresh_snapshot(true)
-		if cb.is_valid():
+		# The page that asked can be gone by now: its answer must not run on it, and a refusal is still told.
+		if int(asked[1]) != 0 and not is_instance_id_valid(int(asked[1])):
+			unheard.emit(r)
+		elif cb.is_valid():
 			cb.call(r)
 		job_finished.emit(r)
 	var now := Time.get_ticks_msec()

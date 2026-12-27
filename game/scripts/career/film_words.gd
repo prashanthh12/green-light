@@ -17,6 +17,30 @@ const PARTS := [
 ]
 
 
+# T7.11: who somebody is, and whom a part in front of the camera is written for.
+const GENDERS := {"female": "Female", "male": "Male"}
+const GENDER_FILTER := [["Women and men", ""], ["Women", "female"], ["Men", "male"]]
+const PART_FOR := [["Anyone", ""], ["A woman", "female"], ["A man", "male"]]
+
+
+static func gender_word(code) -> String:
+	return String(GENDERS.get(String(code), "")) if code != null else ""
+
+
+## "for a woman", "for a man", or nothing for a part that anybody can play.
+static func part_for(code) -> String:
+	return {"female": "for a woman", "male": "for a man"}.get(String(code) if code != null else "", "")
+
+
+## How much of a film somebody knows from home, in words; nothing when it is all new to them.
+static func home_words(bp: int) -> String:
+	if bp >= 10000:
+		return "At home in this kind of film"
+	if bp >= 5000:
+		return "At home in the main genre of this film"
+	return "At home in the second genre of this film" if bp > 0 else ""
+
+
 static func size_word(code) -> String:
 	return String(SIZES.get(String(code), "")) if code != null else ""
 

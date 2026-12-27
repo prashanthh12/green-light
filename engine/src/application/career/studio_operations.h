@@ -170,7 +170,9 @@ namespace greenlight::application::career
         AddWish = 64,
         RemoveWish = 65,
         ChangePlan = 66,
-        AnnouncePhase = 67
+        AnnouncePhase = 67,
+        // T7.11 whom a part is written for (ADR 0036)
+        SetPartGender = 68
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -258,6 +260,7 @@ namespace greenlight::application::career
         std::int64_t leads = -1;
         std::int64_t supporting = -1;
         std::vector<std::string> characters;
+        std::vector<std::string> genders; // T7.11, beside the characters: "female", "male" or empty for anybody. For one part (role_id): the first.
         std::int64_t crew_level = 0;
         std::int64_t sets_level = 0;
         std::int64_t places_level = 0;

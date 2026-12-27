@@ -21,10 +21,12 @@ var second: OptionButton
 var logline: LineEdit
 var steppers := {}      # role kind -> Stepper
 var name_edits: Array = [] # one LineEdit for each lead, then for each supporting part
+var part_picks: Array = [] # beside each of them: whom the part is written for
 var create_btn: Button
 var outlook: Dictionary = {}
 
 var _names: Array = []  # what was typed, also for parts that are gone for the moment
+var _written: Array = [] # and whom each part is for: [code, whether the player chose it]
 var _columns: GridContainer
 var _pairs: HFlowContainer
 var _poster: CenterContainer
@@ -166,7 +168,7 @@ func _build_cast(v: VBoxContainer) -> void:
 	var ideas := Button.new()
 	ideas.text = "Suggest Names"
 	ideas.name = "SuggestNames"
-	ideas.tooltip_text = "Names every character that has no name yet. Press again for other ideas."
+	ideas.tooltip_text = "Names every character that has no name yet, women and men. Press again for other ideas."
 	ideas.pressed.connect(suggest_names)
 	top.add_child(ideas)
 	var row := HFlowContainer.new()
@@ -294,11 +296,13 @@ func _cast_changed() -> void:
 		_cast_names.remove_child(c)
 		c.queue_free()
 	name_edits = []
+	part_picks = []
 	for kind in ["lead_actor", "supporting_actor"]:
 		for i in int(steppers[kind].value):
 			var at := i if kind == "lead_actor" else 4 + i
 			while _names.size() <= at:
 				_names.append("")
+				_written.append(["", false])
 			var spoken := "%s %d" % ["Lead" if kind == "lead_actor" else "Supporting", i + 1]
 			var l := CareerTheme.muted(spoken, 13)
 			l.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -312,8 +316,29 @@ func _cast_changed() -> void:
 			e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			e.text = String(_names[at])
 			e.set_meta("at", at)
-			_cast_names.add_child(e)
+			var cell := HBoxContainer.new()
+			cell.add_theme_constant_override("separation", 6)
+			cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_cast_names.add_child(cell)
+			cell.add_child(e)
 			name_edits.append(e)
+			var o := OptionButton.new()
+			o.custom_minimum_size.x = 104
+			o.accessibility_name = "%s is for" % spoken
+			o.tooltip_text = "Whom the part is written for. Only they can be asked to play it. You can change it when you cast the film."
+			for p in Words.PART_FOR:
+				o.add_item(String(p[0]))
+				o.set_item_metadata(o.item_count - 1, p[1])
+			_choose_for(o, String(_written[at][0]))
+			o.item_selected.connect(func(i: int) -> void: _written[at] = [String(o.get_item_metadata(i)), true])
+			cell.add_child(o)
+			part_picks.append(o)
+
+
+func _choose_for(o: OptionButton, code: String) -> void:
+	for i in o.item_count:
+		if String(o.get_item_metadata(i)) == code:
+			o.select(i)
 
 
 func _keep_names() -> void:
@@ -321,33 +346,47 @@ func _keep_names() -> void:
 		_names[int(e.get_meta("at"))] = e.text
 
 
-## Fills the names that are empty or were suggested before; what somebody typed stays.
+## Fills the names that are empty or were suggested before; what somebody typed stays. A suggested
+## name also says whom the part is for, unless the player chose that: then the name follows.
 func suggest_names() -> void:
 	_ideas_seed += 1
-	var ideas: PackedStringArray = page.client.native.get_character_ideas(_ideas_seed, name_edits.size())
+	var ideas := {}
+	for code in ["", "female", "male"]:
+		ideas[code] = page.client.native.get_character_ideas(_ideas_seed, name_edits.size() * 2, code)
 	var taken := {}
 	for e in name_edits:
 		if e.text.strip_edges() != "" and not e.get_meta("suggested", "") == e.text:
 			taken[e.text.strip_edges().to_lower()] = true
-	var i := 0
-	for e in name_edits:
+	for k in name_edits.size():
+		var e: LineEdit = name_edits[k]
 		if e.text.strip_edges() != "" and not e.get_meta("suggested", "") == e.text:
 			continue
-		while i < ideas.size() and taken.has(ideas[i].to_lower()):
-			i += 1
-		if i >= ideas.size():
+		var at := int(e.get_meta("at"))
+		var wanted := String(_written[at][0]) if bool(_written[at][1]) else ""
+		for idea in ideas[wanted]:
+			var given := String(idea.get("name", ""))
+			if taken.has(given.to_lower()):
+				continue
+			taken[given.to_lower()] = true
+			e.text = given
+			e.set_meta("suggested", given)
+			if not bool(_written[at][1]):
+				_written[at] = [String(idea.get("gender", "")), false]
+				_choose_for(part_picks[k], String(_written[at][0]))
 			break
-		e.text = ideas[i]
-		e.set_meta("suggested", ideas[i])
-		i += 1
 
 
 func args() -> Dictionary:
 	var characters: Array = []
 	for e in name_edits:
 		characters.append(e.text.strip_edges())
+	var genders: Array = []
+	for o in part_picks:
+		genders.append(String(o.get_selected_metadata()))
+	if not genders.any(func(g: String) -> bool: return g != ""):
+		genders = []
 	return {"title": title_edit.text.strip_edges(), "genre": main_genre(), "second_genre": second_genre(), "logline": logline.text.strip_edges(),
-		"directors": steppers["director"].value, "leads": steppers["lead_actor"].value, "supporting": steppers["supporting_actor"].value, "characters": characters}
+		"directors": steppers["director"].value, "leads": steppers["lead_actor"].value, "supporting": steppers["supporting_actor"].value, "characters": characters, "genders": genders}
 
 
 func create() -> void:

@@ -3,6 +3,7 @@
 #include "crew.h"
 #include "film_facts.h"
 #include "long_term.h"
+#include "people_traits.h"
 
 #include "../../persistence/career/sql_query.h"
 
@@ -134,7 +135,7 @@ namespace greenlight::application::career
             const bool one = free.size() == 1U;
             if (!ctx.notify_player(company, "wish.free", (one ? free.front() + " is" : num(static_cast<std::int64_t>(free.size())) + " people are") + " free again",
                                    joined(free) + (one ? " has" : " have") + " finished the last film and can take new work. You put " + (one ? "this person" : "them") +
-                                       " on your wishlist: open the Talent page to offer a part.",
+                                       " on your wishlist: open the Wishlist page to offer a part.",
                                    "{\"person_id\":" + num(first_free) + "}", error_message))
             {
                 return false;
@@ -155,6 +156,7 @@ namespace greenlight::application::career
         {
             WishPart part;
             bool waits = false; // an offer for it waits for an answer
+            std::string genre, second;
         };
 
         /** Every part of the studio's films that nobody has signed for and somebody still could. */
@@ -166,7 +168,7 @@ namespace greenlight::application::career
                     "SELECT r.id,r.project_id,p.working_title,r.role_kind,COALESCE(s.name,r.character_name,''),"
                     "(SELECT count(*) FROM project_role o WHERE o.project_id=r.project_id AND o.role_kind=r.role_kind AND o.dropped_at IS NULL AND o.billing_order<=r.billing_order),"
                     "(SELECT count(*) FROM project_role o WHERE o.project_id=r.project_id AND o.role_kind=r.role_kind AND o.dropped_at IS NULL),"
-                    "EXISTS(SELECT 1 FROM talent_offer o WHERE o.project_role_id=r.id AND o.status='pending'),p.stage "
+                    "EXISTS(SELECT 1 FROM talent_offer o WHERE o.project_role_id=r.id AND o.status='pending'),p.stage,COALESCE(r.part_gender,''),p.genre_code,COALESCE(p.second_genre_code,'') "
                     "FROM project_role r JOIN project p ON p.id=r.project_id LEFT JOIN project_character pc ON pc.project_role_id=r.id LEFT JOIN story_character s ON s.id=pc.character_id "
                     "WHERE p.lead_company_id=? AND p.stage IN('development','preproduction','shooting') AND r.dropped_at IS NULL "
                     "AND NOT EXISTS(SELECT 1 FROM talent_contract k WHERE k.project_role_id=r.id AND k.status<>'terminated') ORDER BY p.id DESC,r.id;");
@@ -182,6 +184,9 @@ namespace greenlight::application::career
                     o.part.number = q.col_i(5);
                     o.part.of_kind = q.col_i(6);
                     o.waits = q.col_i(7) != 0;
+                    parse_gender(q.col_t(9), o.part.part);
+                    o.genre = q.col_t(10);
+                    o.second = q.col_t(11);
                     if (role_can_be_filled(q.col_t(8), o.part.role_kind)) out.push_back(std::move(o));
                 }
                 if (!q.ok()) return q.fail_into(e);
@@ -196,7 +201,7 @@ namespace greenlight::application::career
         }
 
         /** Why this person cannot be asked for this part now; the same reasons an offer would be refused for. */
-        bool problem_with(SqliteConnection& conn, std::int64_t person_id, bool leaves, const OpenPart& o, std::string& out, std::string* e)
+        bool problem_with(SqliteConnection& conn, std::int64_t person_id, Gender gender, bool leaves, const OpenPart& o, std::string& out, std::string* e)
         {
             out.clear();
             bool flag = false;
@@ -207,6 +212,7 @@ namespace greenlight::application::career
             }
             if (!person_on_project(conn, person_id, o.part.project_id, flag, e)) return false;
             if (flag) out = "Already part of this film";
+            else if (o.part.part != Gender::Any && o.part.part != gender) out = part_problem(o.part.part, gender);
             else if (o.waits) out = "An offer for this part waits for an answer";
             if (!out.empty()) return true;
             if (o.part.role_kind == "composer")
@@ -226,20 +232,16 @@ namespace greenlight::application::career
 
         std::set<std::string> split(const std::string& list)
         {
-            std::set<std::string> out;
-            for (std::size_t from = 0; from <= list.size();)
-            {
-                const std::size_t to = std::min(list.find(',', from), list.size());
-                if (to > from) out.insert(list.substr(from, to - from));
-                from = to + 1;
-            }
-            return out;
+            const std::vector<std::string> all = split_codes(list);
+            return {all.begin(), all.end()};
         }
 
         /** The work somebody is asked for first when nothing else is said. */
         std::string first_role(const std::string& profession) { return profession == "actor" ? "lead_actor" : profession; }
 
         constexpr const char* kProfessions = "(SELECT group_concat(f.profession, ',' ORDER BY f.is_primary DESC,f.profession) FROM person_profession f WHERE f.person_id=p.id)";
+        constexpr const char* kGenres = "COALESCE((SELECT group_concat(s.genre_code, ',' ORDER BY s.place) FROM person_speciality s WHERE s.person_id=p.id),'')";
+        constexpr const char* kSpecialities = "COALESCE((SELECT group_concat(g.name, ', ' ORDER BY s.place) FROM person_speciality s JOIN genre g ON g.code=s.genre_code WHERE s.person_id=p.id),'')";
     }
 
     bool wish_list(SqliteConnection& conn, std::int64_t company_id, std::int64_t now, std::vector<Wish>& out, std::string* e)
@@ -251,8 +253,8 @@ namespace greenlight::application::career
             Sql q(conn, (std::string("SELECT p.id,p.name,mk.code,mk.name,") + kProfessions + ",(COALESCE(p.retired_at,?1)-p.born_at)/525949,w.fame_then,w.added_at," + kBusyUntil +
                          ",COALESCE(p.stops_at,0),p.status<>'active',(SELECT count(DISTINCT mc.movie_id) FROM movie_credit mc JOIN public_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=p.id),"
                          "(SELECT CAST(round(avg(h.audience_score)) AS INTEGER) FROM movie_credit mc JOIN public_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=p.id),"
-                         "(SELECT count(DISTINCT mv.id) FROM movie_credit mc JOIN movie mv ON mv.id=mc.movie_id JOIN project pr ON pr.id=mv.project_id WHERE mc.person_id=p.id AND pr.lead_company_id=?2) "
-                         "FROM talent_wish w JOIN person p ON p.id=w.person_id JOIN market mk ON mk.id=p.home_market_id WHERE w.company_id=?2 ORDER BY w.added_at DESC,p.id;").c_str());
+                         "(SELECT count(DISTINCT mv.id) FROM movie_credit mc JOIN movie mv ON mv.id=mc.movie_id JOIN project pr ON pr.id=mv.project_id WHERE mc.person_id=p.id AND pr.lead_company_id=?2),COALESCE(p.gender,'')," + kGenres + "," + kSpecialities +
+                         " FROM talent_wish w JOIN person p ON p.id=w.person_id JOIN market mk ON mk.id=p.home_market_id WHERE w.company_id=?2 ORDER BY w.added_at DESC,p.id;").c_str());
             q.i(now).i(company_id);
             while (q.next())
             {
@@ -272,6 +274,9 @@ namespace greenlight::application::career
                 w.films = q.col_i(11);
                 if (!q.col_null(12)) w.score = q.col_i(12);
                 w.with_you = q.col_i(13);
+                parse_gender(q.col_t(14), w.gender);
+                w.genres = q.col_t(15);
+                w.specialities = q.col_t(16);
                 out.push_back(std::move(w));
             }
             if (!q.ok()) return q.fail_into(e);
@@ -288,7 +293,7 @@ namespace greenlight::application::career
             {
                 if (can.count(role_profession(o.part.role_kind)) == 0U) continue;
                 std::string problem;
-                if (!problem_with(conn, w.person_id, w.leaves_at != 0 && w.leaves_at <= now, o, problem, e)) return false;
+                if (!problem_with(conn, w.person_id, w.gender, w.leaves_at != 0 && w.leaves_at <= now, o, problem, e)) return false;
                 if (problem.empty()) ++w.parts;
             }
         }
@@ -298,15 +303,18 @@ namespace greenlight::application::career
     bool wish_parts(SqliteConnection& conn, std::int64_t company_id, std::int64_t now, std::int64_t person_id, std::vector<WishPart>& out, std::string* e)
     {
         out.clear();
-        std::string professions;
+        std::string professions, genres;
+        Gender gender = Gender::Any;
         bool leaves = false;
         {
-            Sql q(conn, (std::string("SELECT ") + kProfessions + ",p.status<>'active' OR COALESCE(p.stops_at<=?1,0) FROM person p WHERE p.id=?2;").c_str());
+            Sql q(conn, (std::string("SELECT ") + kProfessions + ",p.status<>'active' OR COALESCE(p.stops_at<=?1,0),COALESCE(p.gender,'')," + kGenres + " FROM person p WHERE p.id=?2;").c_str());
             q.i(now).i(person_id);
             if (q.next())
             {
                 professions = q.col_t(0);
                 leaves = q.col_i(1) != 0;
+                parse_gender(q.col_t(2), gender);
+                genres = q.col_t(3);
             }
             if (!q.ok()) return q.fail_into(e);
         }
@@ -317,7 +325,8 @@ namespace greenlight::application::career
         for (OpenPart& o : parts)
         {
             if (can.count(role_profession(o.part.role_kind)) == 0U) continue;
-            if (!problem_with(conn, person_id, leaves, o, o.part.problem, e) || !talent_quote(conn, person_id, company_id, o.part.role_kind, o.part.asks_minor, e)) return false;
+            if (!problem_with(conn, person_id, gender, leaves, o, o.part.problem, e) || !talent_quote(conn, person_id, company_id, o.part.role_kind, o.part.asks_minor, e)) return false;
+            o.part.home_bp = at_home_bp(split_codes(genres), o.genre, o.second);
             out.push_back(std::move(o.part));
         }
         // What can be offered now comes first.

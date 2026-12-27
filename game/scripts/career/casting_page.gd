@@ -13,7 +13,7 @@ const Words = preload("res://scripts/career/film_words.gd")
 
 const WIDE := 820.0
 const ORDERS := [["fit", "Best Fit", "Known, liked, at home in this kind of film, and not far too expensive for it."], ["famous", "Most Famous", "Whom people at home know best."],
-	["cheap", "Lowest Fee", "Whoever asks least."], ["kind", "Knows the Genre", "Whoever made most films of this kind."]]
+	["cheap", "Lowest Fee", "Whoever asks least."], ["kind", "Knows the Genre", "Whoever is at home in this kind of film, and made most of them."]]
 const PRESETS := [90, 100, 115, 130]
 const FEE_STEPS := [10, 20, 40] # percent of what the film costs to make
 
@@ -34,6 +34,9 @@ var country: OptionButton
 var fees: OptionButton
 var busy_check: CheckBox
 var wish_check: CheckBox
+var who_pick: OptionButton  # only women or only men, for work that anybody can do
+var home_check: CheckBox    # only people who are at home in this kind of film
+var part_pick: OptionButton = null # whom the part is written for
 
 var _order := "fit"
 var _heard := {} # person -> what the studio thought of an audition
@@ -157,6 +160,15 @@ func _build_tools(parent: Control) -> void:
 	fees = _choice(row, "Fee", 150)
 	fees.add_item("Any fee")
 	fees.set_item_metadata(0, 0)
+	who_pick = _choice(row, "Women and men", 150)
+	for g in Words.GENDER_FILTER:
+		who_pick.add_item(g[0])
+		who_pick.set_item_metadata(who_pick.item_count - 1, g[1])
+	home_check = CheckBox.new()
+	home_check.text = "Specialists only"
+	home_check.tooltip_text = "People who are at home in a genre of this film. They work a little better in it than others of their skill."
+	home_check.toggled.connect(func(_on: bool) -> void: _restart())
+	row.add_child(home_check)
 	busy_check = CheckBox.new()
 	busy_check.text = "Show who is busy"
 	busy_check.toggled.connect(func(_on: bool) -> void: _restart())
@@ -303,9 +315,10 @@ static func part_state(r: Dictionary) -> Array:
 		return ["%s names other terms" % r.get("offer_person_name", ""), "warning"]
 	if r.get("offer_id") != null:
 		return ["%s is thinking" % r.get("offer_person_name", ""), "handshake"]
+	var written: String = Words.part_for(r.get("part_gender"))
 	if int(r.get("required", 0)) == 1:
-		return ["Open, needed first", "plus"]
-	return ["Open" if int(r.get("can_fill", 0)) == 1 else "Stays open", "plus" if int(r.get("can_fill", 0)) == 1 else ""]
+		return ["Needed first" if written == "" else "F" + written.substr(1) + ", needed first", "plus"]
+	return ["Open" + (", " + written if written != "" else "") if int(r.get("can_fill", 0)) == 1 else "Stays open", "plus" if int(r.get("can_fill", 0)) == 1 else ""]
 
 
 func _render_add() -> void:
@@ -338,6 +351,7 @@ func _render_top() -> void:
 		_top.remove_child(c)
 		c.queue_free()
 	name_edit = null
+	part_pick = null
 	var r := _role()
 	if r.is_empty():
 		_top.add_child(CareerTheme.muted("This film has no parts to fill.", 13))
@@ -401,11 +415,24 @@ func _render_character(r: Dictionary) -> void:
 	idea.tooltip_text = "Another idea for a name."
 	idea.disabled = not name_edit.editable
 	idea.pressed.connect(func() -> void:
-		var ideas: PackedStringArray = page.client.native.get_character_ideas(Time.get_ticks_msec() + role_id, 1)
+		var ideas: Array = page.client.native.get_character_ideas(Time.get_ticks_msec() + role_id, 1, String(r.get("part_gender", "")) if r.get("part_gender") != null else "")
 		if not ideas.is_empty():
-			name_edit.text = ideas[0]
+			name_edit.text = String(ideas[0].get("name", ""))
 			keep.disabled = false)
 	row.add_child(idea)
+	if _is_open(r):
+		part_pick = OptionButton.new()
+		part_pick.accessibility_name = "Whom the part is for"
+		part_pick.tooltip_text = "Whom the part is written for. Only they can be asked to play it."
+		for p in Words.PART_FOR:
+			part_pick.add_item("For %s" % String(p[0]).to_lower())
+			part_pick.set_item_metadata(part_pick.item_count - 1, p[1])
+			if r.get("part_gender") != null and String(r.get("part_gender")) == p[1]:
+				part_pick.select(part_pick.item_count - 1)
+		if part_pick.selected < 0:
+			part_pick.select(0)
+		part_pick.item_selected.connect(func(_i: int) -> void: write_part_for(String(part_pick.get_selected_metadata())))
+		row.add_child(part_pick)
 	if project.get("franchise_id") != null and String(project.get("stage", "")) == "development":
 		var known := OptionButton.new()
 		known.custom_minimum_size = Vector2(170, 0)
@@ -420,6 +447,12 @@ func _render_character(r: Dictionary) -> void:
 				name_edit.text = known.get_item_text(i)
 				keep_name())
 		row.add_child(known)
+
+
+## Whom the part is written for: "female", "male" or nothing for anybody.
+func write_part_for(gender: String) -> void:
+	chosen = 0
+	page._submit("set_part_gender", {"role_id": role_id, "genders": [gender]}, "Part %s" % (Words.part_for(gender) if gender != "" else "for anyone"))
 
 
 func keep_name() -> void:
@@ -487,12 +520,14 @@ func _load_people() -> void:
 	var r := _role()
 	desk = {}
 	_tools.visible = not r.is_empty() and _is_open(r)
+	who_pick.visible = r.get("part_gender") == null
 	if not _tools.visible:
 		if not r.is_empty() and r.get("contract_id") == null and r.get("offer_id") == null:
 			_cards.add_child(CareerTheme.muted("It is too late to fill this part. Your studio's own people do the work." if page.CREW_WORK.has(String(r.get("role_kind", ""))) else "The film is made without this part.", 13))
 		return
 	desk = page.client.native.get_casting(role_id, {"order": _order, "name": search.text.strip_edges(), "market_id": int(country.get_selected_metadata()) if country.selected >= 0 else 0,
-		"most_fee_minor": int(fees.get_selected_metadata()) if fees.selected >= 0 else 0, "also_busy": busy_check.button_pressed, "only_wished": wish_check.button_pressed, "count": _count})
+		"most_fee_minor": int(fees.get_selected_metadata()) if fees.selected >= 0 else 0, "also_busy": busy_check.button_pressed, "only_wished": wish_check.button_pressed,
+		"gender": String(who_pick.get_selected_metadata()) if who_pick.visible and who_pick.selected >= 0 else "", "only_at_home": home_check.button_pressed, "count": _count})
 	if not bool(desk.get("ok", false)):
 		_cards.add_child(CareerTheme.muted(String(desk.get("error", "Nobody can be asked now.")), 13))
 		return
@@ -500,7 +535,7 @@ func _load_people() -> void:
 	_cards.add_child(CareerTheme.muted("Needed from %s to %s. %s is free to spend." % [_date(int(desk.get("from", 0))), _date(int(desk.get("until", 0))), page.hq.home_money_short(int(desk.get("available_minor", 0)))], 12))
 	var people: Array = desk.get("people", [])
 	if people.is_empty():
-		_cards.add_child(CareerTheme.muted("Nobody on your wishlist could take this part." if wish_check.button_pressed and search.text.strip_edges() == "" else "Nobody fits this search. Try another country, a higher fee, or also show who is busy.", 13))
+		_cards.add_child(CareerTheme.muted("No specialist fits this search. Take the tick away to see everybody." if home_check.button_pressed and search.text.strip_edges() == "" else "Nobody on your wishlist could take this part." if wish_check.button_pressed and search.text.strip_edges() == "" else "Nobody fits this search. Try another country, a higher fee, or also show who is busy.", 13))
 	for x in people:
 		_card(x)
 	if bool(desk.get("more", false)) and _count < 96:
@@ -554,6 +589,12 @@ func _card(x: Dictionary) -> void:
 	CareerTheme.one_line(who)
 	about.add_child(who)
 	about.add_child(CareerTheme.muted(facts(x), 12))
+	var home: String = Words.home_words(int(x.get("home_bp", 0)))
+	var special := CareerTheme.muted("%s, specialises in %s.%s" % [Words.gender_word(x.get("gender")), x.get("specialities", ""), " %s." % home if home != "" else ""], 12)
+	special.name = "Specialities"
+	if home != "":
+		special.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
+	about.add_child(special)
 	var notes := tags(x)
 	if not notes.is_empty():
 		var t := CareerTheme.muted(". ".join(notes) + ".", 12)
@@ -606,7 +647,7 @@ func _card(x: Dictionary) -> void:
 		_render_offer(box, x)
 
 
-## "Known by 81 of 100. Age 41, India. 19 films, audiences 71 of 100; 5 of this kind, 74."
+## "Fame 81, age 41, India. 19 films, audiences 71 of 100; 5 of this kind, 74."
 static func facts(x: Dictionary) -> String:
 	var text := "Fame %d, age %d, %s." % [int(x.get("fame", 0)) / 100, int(x.get("age", 0)), x.get("market_name", "")]
 	var films := int(x.get("films", 0))

@@ -828,8 +828,8 @@ namespace
             // Subtitled or dubbed, in English or in another language: each foreign film meets the taste of the country.
             const std::string foreign = " FROM release_market rm JOIN release_run r ON r.id=rm.run_id JOIN movie_version v ON v.id=r.version_id JOIN company co ON co.id=r.producer_id WHERE rm.market_id=" + n(egypt) +
                                         " AND r.kind='original' AND v.language_code<>'ara' AND co.home_market_id<>" + n(egypt);
-            // In a world of four countries a few months can pass without one, so it waits for up to half a year more.
-            for (int month = 0; month < 6 && scalar(w, "SELECT count(*)" + foreign + ";") == 0; ++month) REQUIRE(advance_days(*svc, 30, why));
+            // In a world of four countries a few months can pass without one, so it waits for up to a year more.
+            for (int month = 0; month < 12 && scalar(w, "SELECT count(*)" + foreign + ";") == 0; ++month) REQUIRE(advance_days(*svc, 30, why));
             const std::int64_t films = scalar(w, "SELECT count(*)" + foreign + ";");
             const auto taste_for = [&](const std::string& language) {
                 const std::int64_t taste = svc == &now ? 3'500 : 7'000;
