@@ -4,7 +4,9 @@
 #include "publicity.h"
 
 #include "film_facts.h"
+#include "franchise_phases.h"
 #include "long_term.h"
+#include "talent_wishes.h"
 #include "world_data_pack.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -1118,6 +1120,7 @@ namespace greenlight::application::career
                 Sql q(d.conn,
                     "SELECT x.id,f.owner_id,x.title,x.relation,f.name,co.name," GREENLIGHT_GENRE_NAMES("x", " and ") ",0 FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN company co ON co.id=f.owner_id JOIN genre g ON g.code=x.genre_code "
                     "WHERE x.announced_at BETWEEN ?1 AND ?2 AND x.project_id IS NULL AND x.dropped_at IS NULL "
+                    "AND NOT EXISTS(SELECT 1 FROM franchise_phase h WHERE h.id=x.phase_id AND h.announced_at=x.announced_at) " // one story for the whole phase
                     "AND NOT EXISTS(SELECT 1 FROM showcase_item si JOIN showcase sh ON sh.id=si.showcase_id WHERE si.film_id=x.id AND si.outcome='shown' AND sh.held_at=x.announced_at) "
                     "UNION ALL SELECT x.id,f.owner_id,x.title,x.relation,f.name,co.name," GREENLIGHT_GENRE_NAMES("x", " and ") ",1 FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN company co ON co.id=f.owner_id JOIN genre g ON g.code=x.genre_code "
                     "WHERE x.dropped_at BETWEEN ?1 AND ?2 AND x.announced_at IS NOT NULL ORDER BY 1;");
@@ -1165,6 +1168,76 @@ namespace greenlight::application::career
                 s.headline = "Suddenly everybody talks about " + quoted(r.title);
                 s.body = cause + " " + r.studio + " made the film years ago.";
                 if (!d.publish(s, e)) return false;
+            }
+            return true;
+        }
+
+        /** T7.10: phases of a franchise that were announced or are over, and a letter about the player's own. */
+        bool cover_phases(Desk& d, std::string* e)
+        {
+            struct Phase
+            {
+                std::int64_t id, company, franchise, ordinal, total;
+                std::string name, series, studio, outcome, currency;
+                bool over;
+            };
+            std::vector<Phase> phases;
+            {
+                Sql q(d.conn,
+                    "SELECT h.id,f.owner_id,f.id,h.ordinal,h.name,f.name,co.name,COALESCE(h.outcome,''),o.over,"
+                    "(SELECT COALESCE(sum(k.total_minor),0) FROM franchise_film x JOIN movie mv ON mv.project_id=x.project_id JOIN run_collection k ON k.movie_id=mv.id WHERE x.phase_id=h.id),"
+                    "(SELECT m.currency_code FROM career k JOIN company c ON c.id=k.player_company_id JOIN market m ON m.id=c.home_market_id WHERE k.id=1) "
+                    "FROM (SELECT id,0 AS over FROM franchise_phase WHERE announced_at BETWEEN ?1 AND ?2 UNION ALL SELECT id,1 FROM franchise_phase WHERE ended_at BETWEEN ?1 AND ?2) o "
+                    "JOIN franchise_phase h ON h.id=o.id JOIN franchise f ON f.id=h.franchise_id JOIN company co ON co.id=f.owner_id ORDER BY o.over,h.id;");
+                q.i(d.from).i(d.now);
+                while (q.next()) phases.push_back(Phase{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(9), q.col_t(4), q.col_t(5), q.col_t(6), q.col_t(7), q.col_t(10), q.col_i(8) != 0});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            for (const Phase& x : phases)
+            {
+                std::vector<std::string> films;
+                std::int64_t shown = 0, dropped = 0;
+                {
+                    Sql q(d.conn,
+                        "SELECT COALESCE(p.working_title,x.title),x.planned_for,x.dropped_at IS NOT NULL FROM franchise_film x LEFT JOIN project p ON p.id=x.project_id WHERE x.phase_id=? AND x.planned_for IS NOT NULL ORDER BY x.planned_for,x.id;");
+                    q.i(x.id);
+                    while (q.next())
+                    {
+                        films.push_back(quoted(q.col_t(0)) + (x.over ? std::string() : " for " + quarter_text(q.col_i(1))));
+                        if (q.col_i(2) != 0) ++dropped;
+                        else ++shown;
+                    }
+                    if (!q.ok()) return q.fail_into(e);
+                }
+                const std::string count = num(static_cast<std::int64_t>(films.size())), title = "Phase " + num(x.ordinal) + ", " + x.name + ",";
+                Story s;
+                s.topic = "franchise";
+                s.reliability = "official";
+                s.key = x.over ? "franchise.phase_over" : "franchise.phase";
+                s.source = "franchise_phase";
+                s.source_id = x.id;
+                s.weight = x.over ? 45 : 60;
+                s.company = x.company;
+                std::string letter;
+                if (!x.over)
+                {
+                    s.headline = x.studio + " announces " + count + " films of " + x.series;
+                    s.body = title + " brings " + joined(films) + ".";
+                    letter = "People now wait for every film of " + title + " and look forward to each a little more. Keep to the quarters: " + joined(films) + ".";
+                }
+                else
+                {
+                    const std::string all = shown == 0 ? std::string() : " Its films collected " + money(d.conn, x.total, x.currency) + " in all countries together.";
+                    s.headline = x.outcome == "given_up" ? "No " + x.name + " after all" : "The end of " + x.name;
+                    s.body = title + (x.outcome == "kept" ? " of " + x.series + " is over. Every film came as " + x.studio + " had promised."
+                                      : x.outcome == "given_up" ? " of " + x.series + " was promised by " + x.studio + ", but none of its films was made."
+                                      : dropped > 0 ? " of " + x.series + " is over. Not every film that " + x.studio + " had promised was made." : " of " + x.series + " is over. Not every film came when " + x.studio + " had promised it.") + all;
+                    letter = s.body + (x.outcome == "kept" ? " People think a little better of " + x.series + " for it." : "");
+                }
+                bool fresh = false;
+                if (!d.publish(s, fresh, e)) return false;
+                if (fresh) d.write(x.company, x.over ? "franchise.phase_over" : "franchise.phase", x.over ? x.series + ": " + x.name + " is over" : x.series + ": " + x.name + " is announced", letter,
+                                   "{\"franchise_id\":" + num(x.franchise) + ",\"phase_id\":" + num(x.id) + "}");
             }
             return true;
         }
@@ -2120,12 +2193,12 @@ namespace greenlight::application::career
             const std::int64_t now = ctx.now();
             Desk d{ctx, ctx.conn(), now - kDay, now, ctx.state().player_company_id, {}};
             if (!cover_projects(d, e) || !cover_casting(d, e) || !cover_dates(d, e) || !write_reviews(d, e) || !cover_cinemas(d, e) || !cover_milestones(d, e) || !cover_awards(d, e) || !cover_deals(d, e) ||
-                !cover_series(d, e) || !cover_showcases(d, e) || !cover_industry(d, e) || !settle_rumours(d, e))
+                !cover_series(d, e) || !cover_phases(d, e) || !cover_showcases(d, e) || !cover_industry(d, e) || !settle_rumours(d, e))
             {
                 return false;
             }
             if (cal::weekday_from_minute(now) == kMonday && (!weekly_talk(d, e) || !weekly_rumours(d, e))) return false;
-            if (!d.flush(e)) return false;
+            if (!d.flush(e) || !look_after_wishes(ctx, e)) return false;
             return ctx.schedule(cal::start_of_day(now) + kDay, kPriorityMediaDaily, kEventMediaDaily, std::nullopt, "{}", e);
         }
     }

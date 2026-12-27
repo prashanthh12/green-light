@@ -39,6 +39,7 @@ namespace greenlight::application::career
         std::string name;                // part of a name; then nobody is left out
         std::int64_t market_id = 0;      // only people from this country; 0: from everywhere
         std::int64_t most_fee_minor = 0; // 0: any fee
+        bool only_wished = false;        // people from the studio's wishlist, also those who cannot come (T7.10)
         bool also_busy = false;          // people who cannot come, with the reason
         std::int64_t count = 24;
     };
@@ -55,8 +56,9 @@ namespace greenlight::application::career
         std::int64_t kind_films = 0; // of the genres of this film
         std::int64_t kind_score = -1;
         std::int64_t with_you = 0;   // films made for the player's studio
-        bool share_likely = false;   // famous enough to ask for a part of the film
+        bool share_likely = false;   // a big star, in a film that goes on from an earlier one: may ask for a share
         bool returning = false;      // played this character last time
+        bool wished = false;         // on the studio's wishlist (T7.10)
         std::int64_t fit = 0;        // 0..10000: how the list is ordered
         std::string problem;         // why they cannot be asked now
     };

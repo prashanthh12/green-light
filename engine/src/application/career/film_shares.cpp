@@ -63,6 +63,24 @@ namespace greenlight::application::career
 
     bool shares_for_role(const std::string& role_kind) noexcept { return role_kind == "director" || role_kind == "lead_actor"; }
 
+    bool follows_a_film(SqliteConnection& conn, std::int64_t project_id, bool& out, std::string* e)
+    {
+        Sql q(conn, "SELECT 1 FROM franchise_film WHERE project_id=? AND relation<>'original';");
+        q.i(project_id);
+        out = q.next();
+        return q.ok() ? true : q.fail_into(e);
+    }
+
+    bool was_in_series(SqliteConnection& conn, std::int64_t project_id, std::int64_t person_id, bool& out, std::string* e)
+    {
+        Sql q(conn,
+            "SELECT 1 FROM franchise_film x JOIN franchise_film o ON o.franchise_id=x.franchise_id AND o.id<>x.id JOIN movie mv ON mv.project_id=o.project_id "
+            "JOIN movie_credit mc ON mc.movie_id=mv.id AND mc.role_kind IN('director','lead_actor') WHERE x.project_id=? AND mc.person_id=? LIMIT 1;");
+        q.i(project_id).i(person_id);
+        out = q.next();
+        return q.ok() ? true : q.fail_into(e);
+    }
+
     bool share_fame(SqliteConnection& conn, std::int64_t person_id, std::int64_t company_id, std::int64_t& out, std::string* e)
     {
         std::int64_t studio_home = 0, own_home = 0, there = 0;
@@ -144,8 +162,11 @@ namespace greenlight::application::career
         out.least_fee_minor = out.asking_minor / 100 * kLeastFeePct;
         out.worth_of_percent_minor = share_worth(tier, p.production_budget, 100, ShareFrom::Costs);
         out.worth_of_first_day_percent_minor = share_worth(tier, p.production_budget, 100, ShareFrom::FirstDay);
-        if (!shares_for_role(role_kind)) out.why_not = "Only directors and leads work for a share of the film.";
-        else if (out.fame < kShareFame) out.why_not = "Only famous directors and leads work for a share of the film.";
+        bool series = false;
+        if (!follows_a_film(conn, project_id, series, e)) return false;
+        if (!shares_for_role(role_kind)) out.why_not = "Only directors and leads work for a share of a film.";
+        else if (!series) out.why_not = "Nobody asks for a share of a first film. In a sequel big stars may.";
+        else if (out.fame < kShareFame) out.why_not = "Only big stars ask for a share of a film.";
         else if (out.room_bp < kShareStepBp) out.why_not = "This film has given away its 5%.";
         out.possible = out.why_not.empty();
         if (!out.possible) return true;
@@ -159,17 +180,18 @@ namespace greenlight::application::career
 
     std::optional<ShareTerms> counter_to(const Thoughts& t, const ShareTerms& offer, std::int64_t wants, std::int64_t roll)
     {
-        if (!t.shares || t.fame < kShareFame || t.round >= kMostRounds || t.asking <= 0) return std::nullopt;
+        if (!t.names_terms || t.fame < kNamesTermsFame || t.round >= kMostRounds || t.asking <= 0) return std::nullopt;
         ShareTerms out;
         // The most ambitious of the greatest stars want theirs from the first day.
         out.from = t.fame >= kFirstDayFame && t.ambition >= 6'000 ? ShareFrom::FirstDay : ShareFrom::Costs;
-        out.share_bp = std::min(usual_share_bp(t.fame, out.from), t.room_bp / kShareStepBp * kShareStepBp);
+        out.share_bp = t.series ? std::min(usual_share_bp(t.fame, out.from), t.room_bp / kShareStepBp * kShareStepBp) : 0;
+        if (out.share_bp == 0) out.from = ShareFrom::Costs;
         const std::int64_t most_worth = t.asking / 100 * (100 - kLeastFeePct);
         const auto worth = [&](const ShareTerms& x) { return std::min(most_worth, share_worth(t.tier, t.production_budget, x.share_bp, x.from)); };
         if (wants >= 0)
         {
             // The fee is fine. Some would rather have less of it and a share.
-            if (offer.share_bp > 0 || t.round > 1 || out.share_bp == 0 || roll >= kAskShareBasePct + t.ambition * kAskShareAmbitionPct / 10'000) return std::nullopt;
+            if (offer.share_bp > 0 || t.round > 1 || out.share_bp == 0 || roll >= kAskShareBasePct + (t.returning ? kAskShareReturningPct : 0) + t.ambition * kAskShareAmbitionPct / 10'000) return std::nullopt;
             out.fee_minor = std::max(offer.fee_minor - worth(out), t.asking / 100 * kLeastFeePct);
             return out.fee_minor < offer.fee_minor && out.fee_minor > 0 ? std::optional<ShareTerms>(out) : std::nullopt;
         }
@@ -423,9 +445,9 @@ namespace greenlight::application::career
     bool ensure_film_shares(SqliteConnection& conn, std::string* error_message)
     {
         const std::string config = "{\"most_bp\":" + num(kMostSharesBp) + ",\"step_bp\":" + num(kShareStepBp) + ",\"fame\":{\"share\":" + num(kShareFame) + ",\"first_day\":" + num(kFirstDayFame) +
-                                   "},\"least_fee_pct\":" + num(kLeastFeePct) + ",\"hoped_above_costs_pct\":[" + num(hoped_above_costs_pct(BudgetTier::Low)) + "," + num(hoped_above_costs_pct(BudgetTier::Mid)) +
+                                   "},\"only\":\"films that go on from an earlier one\",\"names_terms_fame\":" + num(kNamesTermsFame) + ",\"least_fee_pct\":" + num(kLeastFeePct) + ",\"hoped_above_costs_pct\":[" + num(hoped_above_costs_pct(BudgetTier::Low)) + "," + num(hoped_above_costs_pct(BudgetTier::Mid)) +
                                    "],\"hoped_income_pct\":[" + num(hoped_income_pct(BudgetTier::Low)) + "," + num(hoped_income_pct(BudgetTier::Mid)) + "],\"counter\":{\"days\":" + num(kCounterDays) +
-                                   ",\"rounds\":" + num(kMostRounds) + ",\"ask_pct\":[" + num(kAskShareBasePct) + "," + num(kAskShareAmbitionPct) + "],\"after_no_pct\":" + num(kAskAfterNoPct) + "}}";
+                                   ",\"rounds\":" + num(kMostRounds) + ",\"ask_pct\":[" + num(kAskShareBasePct) + "," + num(kAskShareAmbitionPct) + "," + num(kAskShareReturningPct) + "],\"after_no_pct\":" + num(kAskAfterNoPct) + "}}";
         Sql ins(conn, "INSERT OR IGNORE INTO rule_version(id,module,version,status,config_hash,config_json) VALUES(?,?,?,?,?,?);");
         ins.i(kRuleFilmShares).t("film_shares").t(kFilmSharesVersion).t("provisional").t(core::hash::to_hex64(core::hash::fnv1a64(config))).t(config);
         return ins.exec(error_message);

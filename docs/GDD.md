@@ -144,6 +144,8 @@ Create a universe with a title, theme, characters, continuity and planned phases
 
 Implemented in T6.3 with provisional rules (ADR 0014). A crossover with another studio needs its permission for one film, for a fixed fee. Selling a whole franchise is not built. Rumours about sequels came with T6.6.
 
+**Phases (T7.10):** the player plans the films of a phase and announces all of them at once, each for a quarter of a year. People look forward to them, and the promise binds: a film that comes much too late disappoints, and a phase that came as promised makes the franchise a little better liked. Rivals announce phases by the same rules (ADR 0035).
+
 ## 16. Movie clashes and historic release days
 
 Multiple movies can release on the same day. Compare advance bookings, available screens, forecasts, audience overlap, format availability and daily collections. Producers can maintain, move or stagger release dates or negotiate additional shows. Multiple movies may succeed; a smaller third film can outperform highly anticipated releases. Record historic combined box office days without assigning permanent rivals.
@@ -220,8 +222,10 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Only the player founds companies; rivals do not | Confirmed by the owner (2026-12-26), as an exception to equal rules for rivals |
 | One or two directors, one to four leads and up to eight supporting parts, chosen by the player (T7.6) | Implemented with provisional rules (ADR 0031); numbers await approval |
 | Famous directors and leads can ask for a lower fee and a share of what the film earns in cinemas, 5% of a film at most for all together; the player accepts, refuses or answers with new terms; a studio never offers a share by itself (T7.7) | Implemented with provisional rules (ADR 0032); the 5% and who brings up a share are decided, other numbers await approval |
+| Nobody asks for a share of a first film; only big stars do, and only in films of a franchise that go on from another (T7.10) | Decided by the owner (2026-12-27); from which fame on is provisional (ADR 0035) |
 | Settings, a help text for every page, first steps, sounds the game makes itself, keys and names for screen readers (T7.8) | Implemented (ADR 0033); words, sounds and volumes await approval. Music: open |
 | A film mixes one or two genres, its cast is chosen at the start and its characters have names; no budget is chosen, the cost follows from crew, sets, places and days (T7.9) | Decided by the owner (2026-12-26); implemented with provisional numbers (ADR 0034) |
+| A wishlist of people with offers from it; one total for all countries together; mixed genres and announced phases in franchises (T7.10) | Asked for by the owner (2026-12-27); implemented with provisional numbers (ADR 0035) |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |

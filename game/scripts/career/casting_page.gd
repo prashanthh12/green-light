@@ -33,6 +33,7 @@ var search: LineEdit
 var country: OptionButton
 var fees: OptionButton
 var busy_check: CheckBox
+var wish_check: CheckBox
 
 var _order := "fit"
 var _heard := {} # person -> what the studio thought of an audition
@@ -47,9 +48,10 @@ var _title: Label
 var _orders: HFlowContainer
 var _count := 24
 var _names: Dictionary = {} # role id -> "Lead 2"
+var _came_for := "" # the name of somebody the player wants to make an offer to
 
 
-func setup(p_page, p_project: int, p_role: int = 0) -> void:
+func setup(p_page, p_project: int, p_role: int = 0, p_person: int = 0) -> void:
 	page = p_page
 	project_id = p_project
 	role_id = p_role
@@ -94,7 +96,15 @@ func setup(p_page, p_project: int, p_role: int = 0) -> void:
 	right.add_child(_cards)
 	resized.connect(_fit)
 	_fit()
+	if p_person > 0:
+		var who: Array = page.client.query({"kind": "person_profile", "entity_id": p_person, "limit": 1}).get("rows", [])
+		if not who.is_empty():
+			_came_for = String(who[0].get("name", ""))
+			search.text = _came_for
+			chosen = p_person
 	refresh()
+	if chosen > 0:
+		_show_card.call_deferred(chosen)
 
 
 func _fit() -> void:
@@ -151,6 +161,11 @@ func _build_tools(parent: Control) -> void:
 	busy_check.text = "Show who is busy"
 	busy_check.toggled.connect(func(_on: bool) -> void: _restart())
 	row.add_child(busy_check)
+	wish_check = CheckBox.new()
+	wish_check.text = "Wishlist only"
+	wish_check.tooltip_text = "The people on your wishlist, also those who cannot come now. The star puts somebody on it."
+	wish_check.toggled.connect(func(_on: bool) -> void: _restart())
+	row.add_child(wish_check)
 
 
 func _choice(parent: Control, spoken: String, width: float) -> OptionButton:
@@ -226,6 +241,7 @@ func _next_open() -> int:
 
 
 func choose_role(id: int) -> void:
+	_forget_search()
 	role_id = id
 	chosen = 0
 	_count = 24
@@ -233,6 +249,13 @@ func choose_role(id: int) -> void:
 	_render_parts()
 	_render_top()
 	_load_people()
+
+
+# Whoever came to make an offer to one person looks for everybody again afterwards.
+func _forget_search() -> void:
+	if _came_for != "" and search.text == _came_for:
+		search.text = ""
+	_came_for = ""
 
 
 func _render_parts() -> void:
@@ -469,7 +492,7 @@ func _load_people() -> void:
 			_cards.add_child(CareerTheme.muted("It is too late to fill this part. Your studio's own people do the work." if page.CREW_WORK.has(String(r.get("role_kind", ""))) else "The film is made without this part.", 13))
 		return
 	desk = page.client.native.get_casting(role_id, {"order": _order, "name": search.text.strip_edges(), "market_id": int(country.get_selected_metadata()) if country.selected >= 0 else 0,
-		"most_fee_minor": int(fees.get_selected_metadata()) if fees.selected >= 0 else 0, "also_busy": busy_check.button_pressed, "count": _count})
+		"most_fee_minor": int(fees.get_selected_metadata()) if fees.selected >= 0 else 0, "also_busy": busy_check.button_pressed, "only_wished": wish_check.button_pressed, "count": _count})
 	if not bool(desk.get("ok", false)):
 		_cards.add_child(CareerTheme.muted(String(desk.get("error", "Nobody can be asked now.")), 13))
 		return
@@ -477,7 +500,7 @@ func _load_people() -> void:
 	_cards.add_child(CareerTheme.muted("Needed from %s to %s. %s is free to spend." % [_date(int(desk.get("from", 0))), _date(int(desk.get("until", 0))), page.hq.home_money_short(int(desk.get("available_minor", 0)))], 12))
 	var people: Array = desk.get("people", [])
 	if people.is_empty():
-		_cards.add_child(CareerTheme.muted("Nobody fits this search. Try another country, a higher fee, or also show who is busy.", 13))
+		_cards.add_child(CareerTheme.muted("Nobody on your wishlist could take this part." if wish_check.button_pressed and search.text.strip_edges() == "" else "Nobody fits this search. Try another country, a higher fee, or also show who is busy.", 13))
 	for x in people:
 		_card(x)
 	if bool(desk.get("more", false)) and _count < 96:
@@ -556,6 +579,16 @@ func _card(x: Dictionary) -> void:
 	word.autowrap_mode = TextServer.AUTOWRAP_OFF
 	word.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	asks.add_child(word)
+	var wished := bool(x.get("wished", false))
+	var star := Button.new()
+	star.name = "Star"
+	star.tooltip_text = "On your wishlist. Take them off." if wished else "Put them on your wishlist."
+	star.accessibility_name = "Remove %s from your wishlist" % x.get("name", "") if wished else "Put %s on your wishlist" % x.get("name", "")
+	star.custom_minimum_size = Vector2(40, 40)
+	star.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	CareerTheme.style_button(star, "primary" if wished else "ghost", "star", 18)
+	star.pressed.connect(func() -> void: page.hq.toggle_wish(id, String(x.get("name", "")), not wished))
+	row.add_child(star)
 	if problem != "":
 		return
 	var pick := Button.new()
@@ -593,6 +626,8 @@ static func facts(x: Dictionary) -> String:
 
 static func tags(x: Dictionary) -> PackedStringArray:
 	var t: PackedStringArray = []
+	if bool(x.get("wished", false)):
+		t.append("On your wishlist")
 	if bool(x.get("returning", false)):
 		t.append("Played this character before")
 	var together := int(x.get("with_you", 0))
@@ -698,7 +733,7 @@ func _describe_offer() -> void:
 	else:
 		offer_btn.disabled = false
 	if bool(x.get("share_likely", false)):
-		text += " %s is famous enough to answer with other terms: a lower fee and a share of what the film earns." % x.get("name", "")
+		text += " %s is a big star, and this film goes on from another: the answer may be a lower fee and a share of what the film earns." % x.get("name", "")
 	offer_note.text = text
 
 
@@ -709,6 +744,7 @@ func make_offer() -> void:
 	var asked := role_id
 	page._submit("make_offer", {"role_id": role_id, "person_id": chosen, "amount_minor": fee()}, "Offer to %s" % x.get("name", ""), func(_r: Dictionary) -> void:
 		chosen = 0
+		_forget_search()
 		if role_id == asked: # on to the next open part, unless the player went somewhere else meanwhile
 			roles = page.client.query({"kind": "project_roles", "entity_id": project_id, "limit": 30}).get("rows", [])
 			var next := _next_open()

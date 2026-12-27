@@ -228,12 +228,12 @@ func open_new_film() -> void:
 
 
 ## The people for one film; without a part, the first that is still open.
-func open_casting(project_id: int, role_id: int = 0) -> void:
+func open_casting(project_id: int, role_id: int = 0, person_id: int = 0) -> void:
 	_selected_id = project_id
 	hq.selected_project_id = project_id
 	var v := CastingPage.new()
 	_open_view(v)
-	v.setup(self, project_id, role_id)
+	v.setup(self, project_id, role_id, person_id)
 
 
 ## A new film goes straight on to the people it needs.
@@ -1313,7 +1313,10 @@ func _update_fatigue() -> void:
 			tired.append("%s points in %s, %d days after %s" % [FranchisesPage.points(int(m.get("fatigue", 0))), CareerTheme.place(m.get("name")), int(m.get("days_since", 0)), m.get("recent", "")])
 	_release_fatigue.text = "Audiences are ready for another film of %s." % o.get("franchise", "") if tired.is_empty() else "On this date audiences are still tired of %s, which costs anticipation: %s. A later date costs less. Distributors do not count this in their forecast." % [
 		o.get("franchise", ""), "; ".join(tired)]
-	_release_fatigue.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED if tired.is_empty() else CareerTheme.AMBER_WARN)
+	var late := int(o.get("late_loss", 0))
+	if int(o.get("planned_for", 0)) > 0:
+		_release_fatigue.text += " You promised it for %s%s." % [o.get("planned_for_text", ""), ": this day is much later, which costs %s points of anticipation everywhere and breaks the promise of its phase" % FranchisesPage.points(late) if late > 0 else ""]
+	_release_fatigue.add_theme_color_override("font_color", CareerTheme.TEXT_MUTED if tired.is_empty() and late == 0 else CareerTheme.AMBER_WARN)
 
 
 # What the film can be shown in, so an opening date is not picked before its masters are due.

@@ -2,6 +2,7 @@
 
 #include "businesses.h"
 #include "film_facts.h"
+#include "franchise_phases.h"
 #include "premium_formats.h"
 #include "release_rules.h"
 #include "release_operations.h"
@@ -642,7 +643,7 @@ namespace greenlight::application::career
         bool close_studio(StudioContext& ctx, const Studio& s, std::string* e)
         {
             SqliteConnection& conn = ctx.conn();
-            if (!settle_debts(ctx, s.id, e)) return false;
+            if (!settle_debts(ctx, s.id, e) || !give_up_phases(conn, s.id, ctx.now(), e)) return false;
             Sql u(conn, "UPDATE company SET status='failed',closed_at=? WHERE id=?;");
             u.i(ctx.now()).i(s.id);
             Sql p(conn, "UPDATE project_pitch SET status='declined',responded_at=? WHERE to_company_id=? AND status='pending';");

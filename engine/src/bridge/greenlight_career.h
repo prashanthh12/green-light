@@ -77,6 +77,11 @@ namespace godot
         Dictionary get_license_quote(const Dictionary &args);
         Dictionary get_rights_quote(const Dictionary &args);
         Dictionary get_franchise_outlook(int64_t project_id, int64_t franchise_id, int64_t release_at);
+        // T7.10: the wishlist, the parts of the player's films somebody on it could take, and what a phase can be announced with.
+        Dictionary get_wishes();
+        Dictionary get_wish_parts(int64_t person_id);
+        Dictionary get_phase_choices(int64_t phase_id);
+        String quarter_text(int64_t minute) const;
         /** args: movie_id, version_id (0: best print), release_at, movies [id, ...] of a marathon. */
         Dictionary get_rerelease_outlook(const Dictionary &args);
         Dictionary get_edition_options(int64_t movie_id);

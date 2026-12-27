@@ -91,6 +91,7 @@ What the tests met in one run:
 | SV-015 | The game's jobs: going back, deleting, codes for the pages, room on the device. |
 | SV-016 | Closing does not wait for a copy, and the copy from before an update works. |
 | SV-017 | A step larger than the memory for taking it back is done, or taken back, as a whole. |
+| SV-018 | A clock that was set back does not make a new version the oldest (added in T7.10). |
 | GD-T7-021 | The game keeps an earlier version by itself. |
 | GD-T7-022 | Home warns when little room is left or the save is damaged. |
 | GD-T7-023 | Load Career goes back to an earlier version and keeps the one there was. |

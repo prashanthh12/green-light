@@ -7,6 +7,10 @@ extends "res://scripts/career/deals_page.gd"
 # Plans, permissions and refusals are engine commands. Rivals' films appear
 # once the public has heard of them. Every number is provisional
 # (t6-franchise-1, ADR 0014).
+#
+# T7.10: a film can mix two genres, a plan can still be changed, and a whole
+# phase can be announced at once, each film for a quarter of a year
+# (phase_show.gd plays it; t7-phases-1, ADR 0035).
 
 const Icons = preload("res://components/icons.gd")
 
@@ -23,6 +27,7 @@ const RELATION_NOTES := {
 }
 const STATE_LABELS := {"planned": "Planned", "announced": "Announced", "in_production": "In production", "finished": "Finished", "released": "Released", "dropped": "Dropped"}
 const STATE_TONES := {"announced": CareerTheme.ICE_PASS, "in_production": CareerTheme.ICE_PASS, "dropped": CareerTheme.TEXT_MUTED}
+const OUTCOME_LABELS := {"kept": "Kept", "broken": "Not kept", "given_up": "Given up"}
 const TALK_LABELS := {"mine": "Your answer", "theirs": "Their answer", "signed": "Agreed", "declined": "Declined", "expired": "Lapsed", "withdrawn": "Withdrawn"}
 
 var _limits: Dictionary = {}
@@ -50,8 +55,19 @@ var _p_relation: OptionButton
 var _p_follows: OptionButton
 var _p_partner: OptionButton
 var _p_genre: OptionButton
+var _p_second: OptionButton
 var _p_phase: OptionButton
+var _p_change: Dictionary = {}      # the plan that is being changed; empty for a new one
 var _p_note: Label
+
+var _phase_dialog: ConfirmationDialog
+var _h_phase: Dictionary = {}
+var _h_choices: Dictionary = {}
+var _h_note: Label
+var _h_scroll: ScrollContainer
+var _h_grid: GridContainer
+var _h_problem: Label
+var _h_rows: Array = []             # {film, pick: CheckBox, when: OptionButton}
 
 var _name_dialog: ConfirmationDialog
 var _n_action: String = ""
@@ -226,12 +242,13 @@ func _franchise(box: VBoxContainer, f: Dictionary) -> void:
 	var standing := int(f.get("standing", 0)) if judged else 0
 	grid.add_child(CareerTheme.stat("Standing, of 100", "%.1f" % CareerTheme.rounded(standing / 100.0, 1) if judged else "-", _standing_text(standing) if judged else "No film judged yet", 19, standing / 10000.0 if judged else -1.0))
 	grid.add_child(CareerTheme.stat("Films released", str(int(f.get("films", 0))), "%d more on the way" % int(f.get("upcoming", 0)) if int(f.get("upcoming", 0)) > 0 else "None on the way"))
-	grid.add_child(CareerTheme.stat("Admissions", PagedTable._group(int(f.get("admissions", 0))), "All films together"))
+	grid.add_child(CareerTheme.stat("Total collection", _money(int(f.get("total_minor", 0)), String(f.get("total_currency", ""))), "%s admissions, all films in all countries" % PagedTable._group(int(f.get("admissions", 0)))))
 	if mine:
 		var rest := rest_text(id)
 		if rest != "":
 			box.add_child(CareerTheme.muted(rest, 13))
 
+	_phases(box, id, mine)
 	_films(box, id, mine)
 	_characters(box, id)
 	_history(box, id)
@@ -262,7 +279,7 @@ func _franchise_actions(parent: Control, f: Dictionary) -> void:
 	row.add_child(who)
 	var phase := Button.new()
 	phase.text = "Add Phase"
-	phase.tooltip_text = "Phases group the films of a long plan."
+	phase.tooltip_text = "Phases group the films of a long plan. You can announce all films of a phase at once."
 	phase.disabled = int(f.get("phases", 0)) >= int(_limits.get("max_phases", 8))
 	phase.pressed.connect(func() -> void: open_name("add_phase", id))
 	row.add_child(phase)
@@ -285,6 +302,82 @@ func rest_text(franchise_id: int) -> String:
 
 static func points(v: int) -> String:
 	return "%.0f" % CareerTheme.rounded(v / 100.0) if v >= 100 else "%.1f" % CareerTheme.rounded(v / 100.0, 1)
+
+
+# ------------------------------------------------------------------ phases
+
+func phases_of(franchise_id: int) -> Array:
+	return client.query({"kind": "franchise_phases", "entity_id": franchise_id, "ascending": true, "limit": 50}).get("rows", [])
+
+
+func _phases(box: VBoxContainer, id: int, mine: bool) -> void:
+	var all := phases_of(id)
+	if all.is_empty():
+		return
+	box.add_child(CareerTheme.heading("Phases", 18))
+	for h in all:
+		_phase_card(box, h, mine)
+
+
+func _phase_card(parent: Control, h: Dictionary, mine: bool) -> void:
+	var told := h.get("announced_at") != null
+	var over := h.get("ended_at") != null
+	var card := CareerTheme.panel()
+	parent.add_child(card)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 5)
+	card.add_child(box)
+	var line := HBoxContainer.new()
+	box.add_child(line)
+	var title := CareerTheme.one_line(CareerTheme.heading("%d. %s" % [int(h.get("ordinal", 0)), h.get("name", "")], 17))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line.add_child(title)
+	var outcome := "" if h.get("outcome") == null else String(h.get("outcome"))
+	var state := String(OUTCOME_LABELS.get(outcome, "")) if over else ("Announced" if told else "Planned")
+	var tag := CareerTheme.muted(state, 13)
+	tag.autowrap_mode = TextServer.AUTOWRAP_OFF
+	tag.add_theme_color_override("font_color", CareerTheme.AMBER_WARN if outcome in ["broken", "given_up"] else (CareerTheme.ICE_PASS if told else CareerTheme.TEXT_MUTED))
+	line.add_child(tag)
+	box.add_child(CareerTheme.muted(phase_text(h), 13))
+	if told and int(h.get("films", 0)) > 0:
+		var bar := ProgressBar.new()
+		bar.show_percentage = false
+		bar.max_value = float(int(h.get("films", 0)))
+		bar.value = float(int(h.get("shown", 0)))
+		bar.custom_minimum_size = Vector2(0, 6)
+		bar.accessibility_name = "Films shown"
+		box.add_child(bar)
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 8)
+	if told:
+		var watch := _small(row, "Watch the Announcement")
+		watch.pressed.connect(func() -> void: hq.watch_phase(int(h.get("franchise_id", 0)), int(h.get("id", 0))))
+	elif mine:
+		var tell := _small(row, "Announce Phase…")
+		tell.pressed.connect(func() -> void: open_phase(h))
+	box.add_child(row)
+
+
+## What a phase holds, when its films are promised for, and what they collected.
+func phase_text(h: Dictionary) -> String:
+	var films := int(h.get("films", 0))
+	var shown := int(h.get("shown", 0))
+	var text := "No film yet." if films == 0 else ("One film" if films == 1 else "%d films" % films)
+	if h.get("first_for") != null:
+		var from: String = client.native.quarter_text(int(h.get("first_for", 0)))
+		var to: String = client.native.quarter_text(int(h.get("last_for", 0)))
+		text += ", promised for %s." % from if from == to else ". The first is promised for %s, the last for %s." % [from, to]
+	elif films > 0:
+		text += "."
+	if shown > 0:
+		text += " %s so far. Total collection %s in all countries." % ["One was shown" if shown == 1 else "%d were shown" % shown, _money(int(h.get("total_minor", 0)), String(h.get("total_currency", "")))]
+	elif h.get("announced_at") == null:
+		text += " Only your studio knows."
+	match "" if h.get("outcome") == null else String(h.get("outcome")):
+		"kept": text = text.replace(" so far.", ".") + " Every film came as promised."
+		"broken": text = text.replace(" so far.", ".") + " Not every film came as promised."
+		"given_up": text = "None of its films was made."
+	return text
 
 
 # ------------------------------------------------------------- films in order
@@ -340,7 +433,7 @@ func relation_text(x: Dictionary) -> String:
 func _film_status(x: Dictionary) -> String:
 	match String(x.get("state", "")):
 		"released":
-			return "Released %s. Audience score %d, %s admissions." % [x.get("released_at_date", ""), int(x.get("audience_score", 0)), PagedTable._group(int(x.get("admissions", 0)))]
+			return "Released %s. Audience score %d. Total collection %s in all countries." % [x.get("released_at_date", ""), int(x.get("audience_score", 0)), _money(int(x.get("total_minor", 0)), String(x.get("total_currency", "")))]
 		"finished":
 			return "Finished, not shown yet."
 		"in_production":
@@ -378,6 +471,8 @@ func _film_card(parent: Control, x: Dictionary, mine: bool) -> void:
 	var status := _film_status(x)
 	var permit := String(x.get("permit_state", ""))
 	var open := state in ["planned", "announced"]
+	if x.get("planned_for") != null and not state in ["released", "dropped"]:
+		status += " Promised for %s." % client.native.quarter_text(int(x.get("planned_for", 0)))
 	if open and permit in ["needed", "ended"]:
 		status += " It needs permission from %s." % x.get("partner_owner", "")
 	elif open and permit == "asked":
@@ -415,6 +510,7 @@ func _film_actions(box: Control, x: Dictionary, mine: bool, open: bool, permit: 
 			var tell := _small(row, "Announce")
 			tell.tooltip_text = "People begin to wait for it. Dropping it later costs the franchise some of its standing."
 			tell.pressed.connect(func() -> void: _submit("announce_film", {"film_id": id}, "%s announced" % x.get("title", "")))
+		_small(row, "Change…").pressed.connect(func() -> void: open_change(x))
 		_small(row, "Drop").pressed.connect(func() -> void: ask_to_drop(x))
 	if row.get_child_count() == 0:
 		row.free()
@@ -455,7 +551,7 @@ func _history(box: VBoxContainer, id: int) -> void:
 	var labels := PackedStringArray()
 	for r in rows:
 		values.append(int(CareerTheme.rounded(int(r.get("after_standing", 0)) / 100.0)))
-		labels.append(("%s dropped" if String(r.get("reason", "")) == "dropped_plan" else "After %s") % r.get("title", ""))
+		labels.append("A phase kept" if String(r.get("reason", "")) == "phase_kept" else ("%s dropped" if String(r.get("reason", "")) == "dropped_plan" else "After %s") % r.get("title", ""))
 	var bars := BarStrip.new()
 	bars.custom_minimum_size = Vector2(280, 150)
 	bars.set_bars(values, labels, "Standing after each film, of 100", "%s to %s" % [rows[0].get("changed_at_date", ""), rows[-1].get("changed_at_date", "")])
@@ -574,10 +670,40 @@ func _build_dialogs() -> void:
 	_p_follows = _choice(parts[2], "Grows out of")
 	_p_partner = _choice(parts[2], "Meets")
 	_p_genre = _choice(parts[2], "Genre")
+	_p_second = _choice(parts[2], "Mixed with")
 	_p_phase = _choice(parts[2], "Phase")
 	_p_relation.item_selected.connect(func(_i: int) -> void: _relation_changed())
 	_p_partner.item_selected.connect(func(_i: int) -> void: _describe_plan())
+	_p_follows.item_selected.connect(func(_i: int) -> void: _describe_plan())
+	_p_genre.item_selected.connect(func(_i: int) -> void: _genre_changed())
+	_p_second.item_selected.connect(func(_i: int) -> void: _describe_plan())
 	_plan_dialog.confirmed.connect(_plan)
+
+	_phase_dialog = ConfirmationDialog.new()
+	_phase_dialog.ok_button_text = "Announce"
+	_phase_dialog.min_size = Vector2i(620, 300)
+	var tall := VBoxContainer.new()
+	tall.add_theme_constant_override("separation", 10)
+	_phase_dialog.add_child(tall)
+	_h_note = CareerTheme.muted("", 13)
+	_h_note.custom_minimum_size = Vector2(580, 0)
+	tall.add_child(_h_note)
+	_h_scroll = ScrollContainer.new()
+	_h_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_h_scroll.custom_minimum_size = Vector2(580, 90)
+	_h_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tall.add_child(_h_scroll)
+	_h_grid = GridContainer.new()
+	_h_grid.columns = 2
+	_h_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_h_grid.add_theme_constant_override("h_separation", 12)
+	_h_grid.add_theme_constant_override("v_separation", 8)
+	_h_scroll.add_child(_h_grid)
+	_h_problem = CareerTheme.muted("", 13)
+	_h_problem.custom_minimum_size = Vector2(580, 0)
+	tall.add_child(_h_problem)
+	add_child(_phase_dialog)
+	_phase_dialog.confirmed.connect(_announce_phase)
 
 	parts = _dialog_with("", "Add", Vector2i(520, 230))
 	_name_dialog = parts[0]
@@ -612,7 +738,7 @@ func _build_dialogs() -> void:
 
 
 func dialogs() -> Array:
-	return [_found_dialog, _plan_dialog, _name_dialog, _start_dialog, _ask_dialog, _confirm]
+	return [_found_dialog, _plan_dialog, _phase_dialog, _name_dialog, _start_dialog, _ask_dialog, _confirm]
 
 
 ## Names a new franchise, beginning with one of the studio's finished films (0: choose in the dialog).
@@ -644,6 +770,10 @@ func _found() -> void:
 
 
 func open_plan(franchise_id: int) -> void:
+	_p_change = {}
+	_plan_dialog.title = "Plan a Film"
+	_plan_dialog.ok_button_text = "Add to Plan"
+	_p_title.editable = true
 	_p_franchise = franchise_id
 	var films: Array = client.query({"kind": "franchise_films", "entity_id": franchise_id, "sort": "story", "ascending": true, "limit": 200}).get("rows", []).filter(
 		func(x: Dictionary) -> bool: return int(x.get("franchise_id", 0)) == franchise_id)
@@ -663,15 +793,83 @@ func open_plan(franchise_id: int) -> void:
 		_add_choice(_p_genre, "Same as before", "")
 	for g in client.native.get_studio_catalogue().get("genres", []):
 		_add_choice(_p_genre, String(g.get("name", "")), String(g.get("code", "")))
-	_p_phase.clear()
-	_add_choice(_p_phase, "None", 0)
-	for h in client.query({"kind": "franchise_phases", "entity_id": franchise_id, "limit": 20}).get("rows", []):
-		_add_choice(_p_phase, "%d. %s" % [int(h.get("ordinal", 0)), h.get("name", "")], int(h.get("id", 0)))
-	_show_choice(_p_phase, _p_phase.item_count > 1)
-	for o in [_p_relation, _p_genre, _p_phase]:
+	_fill_phases(franchise_id, 0)
+	for o in [_p_relation, _p_genre]:
 		o.select(0)
+	_show_choice(_p_relation, true)
+	_genre_changed()
 	_relation_changed()
 	_plan_dialog.popup_centered()
+
+
+# The phases a film can still join: once a phase is announced, its films are.
+func _fill_phases(franchise_id: int, chosen: int) -> void:
+	_p_phase.clear()
+	_add_choice(_p_phase, "None", 0)
+	for h in phases_of(franchise_id):
+		if h.get("announced_at") == null or int(h.get("id", 0)) == chosen:
+			_add_choice(_p_phase, "%d. %s" % [int(h.get("ordinal", 0)), h.get("name", "")], int(h.get("id", 0)))
+	_p_phase.select(0)
+	for i in _p_phase.item_count:
+		if int(_p_phase.get_item_metadata(i)) == chosen:
+			_p_phase.select(i)
+	_show_choice(_p_phase, _p_phase.item_count > 1)
+
+
+## Changes a film that has not been started: its title until it is announced, its genres and its phase.
+func open_change(x: Dictionary) -> void:
+	open_plan(int(x.get("franchise_id", 0)))
+	_p_change = x
+	var known := x.get("announced_at") != null
+	_plan_dialog.title = "Change %s" % x.get("title", "")
+	_plan_dialog.ok_button_text = "Save"
+	_p_title.text = String(x.get("title", ""))
+	_p_title.editable = not known
+	for o in [_p_relation, _p_follows, _p_partner]:
+		_show_choice(o, false)
+	if String(_p_genre.get_item_metadata(0)) == "":
+		_p_genre.remove_item(0)
+	_pick_or_add(_p_genre, String(x.get("genre", "")), String(x.get("genre", "")))
+	_genre_changed()
+	_pick_or_add(_p_second, "" if x.get("second_genre") == null else String(x.get("second_genre")), "Nothing else")
+	_fill_phases(int(x.get("franchise_id", 0)), 0 if x.get("phase_id") == null else int(x.get("phase_id", 0)))
+	if x.get("planned_for") != null:
+		_show_choice(_p_phase, false)
+	_describe_plan()
+
+
+# Another main genre: the second list leaves it out and keeps what was mixed in if that is still possible.
+func _genre_changed() -> void:
+	var main := String(_chosen(_p_genre))
+	var kept = _chosen(_p_second)
+	_p_second.clear()
+	_add_choice(_p_second, "Same as before" if main == "" else "Nothing else", "")
+	if main != "":
+		for g in client.native.get_studio_catalogue().get("genres", []):
+			if String(g.get("code", "")) != main:
+				_add_choice(_p_second, String(g.get("name", "")), String(g.get("code", "")))
+	_p_second.select(0)
+	for i in _p_second.item_count:
+		if kept != null and _p_second.get_item_metadata(i) == kept:
+			_p_second.select(i)
+	_p_second.disabled = main == ""
+	_describe_plan()
+
+
+# How a mix of two genres would do at home, in one sentence.
+func mix_text() -> String:
+	var main := String(_chosen(_p_genre))
+	if main == "":
+		return ""
+	var second := "" if _p_second.selected < 0 else String(_chosen(_p_second))
+	var o: Dictionary = client.native.get_genre_outlook(main, second)
+	if not bool(o.get("ok", false)):
+		return ""
+	var names: Array = []
+	for g in client.native.get_studio_catalogue().get("genres", []):
+		if String(g.get("code", "")) in o.get("goes_well", []) and String(g.get("code", "")) != second:
+			names.append(String(g.get("name", "")).to_lower())
+	return " Audiences at home like %s: %d of 100.%s" % ["this mix" if second != "" else "this genre", int(o.get("taste", 0)) / 100, "" if names.is_empty() or second != "" else " It goes well with %s." % " or ".join(names)]
 
 
 # A sequel goes on from the last film, a prequel comes before the first, a reboot tells the first again.
@@ -687,6 +885,12 @@ func _relation_changed() -> void:
 
 
 func _describe_plan() -> void:
+	if _p_relation.selected < 0:
+		return
+	if not _p_change.is_empty():
+		_p_note.text = ("The public knows this film: its title%s." % (" and its phase stay" if _p_change.get("planned_for") != null else " stays") if _p_change.get("announced_at") != null else "Only your studio knows this plan.") + mix_text()
+		_plan_dialog.get_ok_button().disabled = false
+		return
 	var relation := String(_chosen(_p_relation))
 	var text: String = RELATION_NOTES.get(relation, "")
 	var possible := true
@@ -696,18 +900,118 @@ func _describe_plan() -> void:
 			text += " No other franchise has a released film yet."
 		else:
 			text += " Your own franchises may meet freely." if _p_partner.get_item_text(_p_partner.selected).ends_with("(yours)") else " You need the other studio's permission, for a fee, before you can start."
-	_p_note.text = text
+	_p_note.text = text + mix_text()
 	_plan_dialog.get_ok_button().disabled = not possible
 
 
 func plan_args() -> Dictionary:
 	var relation := String(_chosen(_p_relation))
 	return {"franchise_id": _p_franchise, "title": _p_title.text.strip_edges(), "relation": relation, "follows_id": int(_chosen(_p_follows)) if _p_follows.item_count > 0 else 0,
-		"partner_id": int(_chosen(_p_partner)) if relation == "crossover" and _p_partner.item_count > 0 else 0, "genre": String(_chosen(_p_genre)), "phase_id": int(_chosen(_p_phase))}
+		"partner_id": int(_chosen(_p_partner)) if relation == "crossover" and _p_partner.item_count > 0 else 0, "genre": String(_chosen(_p_genre)),
+		"second_genre": "" if _p_second.selected < 0 else String(_chosen(_p_second)), "phase_id": int(_chosen(_p_phase))}
 
 
 func _plan() -> void:
+	if not _p_change.is_empty():
+		var args := plan_args()
+		_submit("change_plan", {"film_id": int(_p_change.get("id", 0)), "title": args["title"], "genre": args["genre"], "second_genre": args["second_genre"], "phase_id": args["phase_id"]}, "%s changed" % args["title"])
+		return
 	_submit("plan_film", plan_args(), "%s added to the plan" % _p_title.text.strip_edges())
+
+
+# ---------------------------------------------------------- announcing a phase
+
+## Every film of a phase at once, each promised for a quarter of a year.
+func open_phase(h: Dictionary) -> void:
+	_h_phase = h
+	_h_choices = client.native.get_phase_choices(int(h.get("id", 0)))
+	_phase_dialog.title = "Announce Phase %d: %s" % [int(h.get("ordinal", 0)), h.get("name", "")]
+	_h_note.text = "People will look forward to every one of these films, a little more than to a film announced alone. But a promise binds: a film that opens more than %d months after its quarter disappoints them, and dropping one costs the franchise some of its standing. If all come as promised, people think better of the franchise." % (int(_h_choices.get("late_days", 180)) / 30)
+	_h_rows = []
+	for c in _h_grid.get_children():
+		_h_grid.remove_child(c)
+		c.queue_free()
+	for f in _h_choices.get("films", []):
+		var pick := CheckBox.new()
+		pick.text = String(f.get("title", ""))
+		pick.clip_text = true
+		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pick.disabled = String(f.get("problem", "")) != ""
+		pick.tooltip_text = String(f.get("problem", ""))
+		pick.button_pressed = bool(f.get("in_phase", false)) and not pick.disabled
+		_h_grid.add_child(pick)
+		var when := OptionButton.new()
+		when.custom_minimum_size = Vector2(250, 0)
+		when.accessibility_name = "Quarter for %s" % f.get("title", "")
+		if pick.disabled:
+			when.visible = false
+			var reason := CareerTheme.muted(String(f.get("problem", "")), 12)
+			reason.custom_minimum_size = Vector2(250, 0)
+			_h_grid.add_child(reason)
+			when.free()
+			when = null
+		else:
+			for q in _h_choices.get("quarters", []):
+				if int(q.get("at", 0)) >= int(f.get("soonest", 0)):
+					_add_choice(when, String(q.get("text", "")), int(q.get("at", 0)))
+			when.select(0)
+			for i in when.item_count:
+				if int(when.get_item_metadata(i)) == int(f.get("planned_for", 0)):
+					when.select(i)
+			when.item_selected.connect(func(_i: int) -> void: _phase_changed())
+			_h_grid.add_child(when)
+		pick.toggled.connect(func(_on: bool) -> void: _phase_changed())
+		_h_rows.append({"film": f, "pick": pick, "when": when})
+	_phase_changed()
+	_open_tall(_phase_dialog, _h_scroll, 90.0)
+
+
+## The films that are ticked, as the engine wants them.
+func phase_films() -> Array:
+	var out: Array = []
+	for r in _h_rows:
+		if r["when"] != null and (r["pick"] as CheckBox).button_pressed:
+			out.append({"film_id": int(r["film"].get("film_id", 0)), "planned_for": int(_chosen(r["when"]))})
+	return out
+
+
+## Why the phase cannot be announced like this; "" when it can.
+func phase_problem() -> String:
+	var films := phase_films()
+	var fewest := int(_h_choices.get("fewest", 2))
+	var most := int(_h_choices.get("most", 8))
+	if _h_rows.size() < fewest:
+		return "Plan at least %d films first." % fewest
+	if films.size() < fewest or films.size() > most:
+		return "Choose %d to %d films." % [fewest, most]
+	var at := {}
+	var titles := {}
+	for r in _h_rows:
+		titles[int(r["film"].get("film_id", 0))] = String(r["film"].get("title", ""))
+	for f in films:
+		at[int(f["film_id"])] = int(f["planned_for"])
+	for r in _h_rows:
+		var id := int(r["film"].get("film_id", 0))
+		var before := int(r["film"].get("follows_id", 0))
+		if at.has(id) and at.has(before) and at[id] < at[before]:
+			return "%s grows out of %s and cannot come before it." % [titles[id], titles[before]]
+	return ""
+
+
+func _phase_changed() -> void:
+	for r in _h_rows:
+		if r["when"] != null:
+			(r["when"] as OptionButton).disabled = not (r["pick"] as CheckBox).button_pressed
+	var problem := phase_problem()
+	_h_problem.text = problem if problem != "" else "%d films. The quarters cannot be changed afterwards." % phase_films().size()
+	_h_problem.add_theme_color_override("font_color", CareerTheme.AMBER_WARN if problem != "" else CareerTheme.TEXT_MUTED)
+	_phase_dialog.get_ok_button().disabled = problem != ""
+
+
+func _announce_phase() -> void:
+	var id := int(_h_phase.get("id", 0))
+	var franchise := int(_h_phase.get("franchise_id", 0))
+	_submit("announce_phase", {"phase_id": id, "films": phase_films()}, "%s announced" % _h_phase.get("name", ""), func(_r: Dictionary) -> void: hq.watch_phase(franchise, id))
 
 
 ## Adds a character or a phase to a franchise.

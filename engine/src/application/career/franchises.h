@@ -176,6 +176,16 @@ namespace greenlight::application::career
      */
     OpResult name_franchise_part(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, std::int64_t role_id, const std::string& name, bool& series);
     OpResult op_plan_film(StudioContext& ctx, std::int64_t actor, const FilmPlan& plan);
+    /** T7.10 a film that is still a plan: its title, genres and phase. What the public has been promised stays. */
+    struct PlanChange
+    {
+        std::int64_t film_id = 0;
+        std::string title;
+        std::string genre;         // empty: the genres stay
+        std::string second_genre;  // only with `genre`; empty: just one
+        std::int64_t phase_id = 0; // 0: none
+    };
+    OpResult op_change_plan(StudioContext& ctx, std::int64_t actor, const PlanChange& change);
     OpResult op_announce_film(StudioContext& ctx, std::int64_t actor, std::int64_t film_id);
     OpResult op_drop_film(StudioContext& ctx, std::int64_t actor, std::int64_t film_id);
     /** Turns a plan into a project in development. */
@@ -222,6 +232,9 @@ namespace greenlight::application::career
             std::int64_t days_since = 0;
         };
         std::vector<Market> markets;
+        // T7.10 the quarter it was promised for, and the anticipation lost to a film that opens much later (0: none)
+        std::int64_t planned_for = 0;
+        std::int64_t late_loss = 0;
     };
     /** How rested the audience is if the project (or, with project 0, the next sequel of a franchise) opens on `release_at`. */
     bool franchise_outlook(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t franchise_id, std::int64_t release_at, FranchiseOutlook& out,

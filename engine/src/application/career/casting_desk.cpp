@@ -72,9 +72,9 @@ namespace greenlight::application::career
         {
             if (!talent_quote(conn, c.person_id, company_id, role_kind, c.asks_minor, e)) return false;
             Sql q(conn,
-                "SELECT count(DISTINCT mc.movie_id),avg(h.audience_score),"
+                "SELECT count(DISTINCT mc.movie_id),round(avg(h.audience_score)),"
                 "count(DISTINCT CASE WHEN mv.genre_code IN(?1,?2) OR mv.second_genre_code IN(?1,?2) THEN mc.movie_id END),"
-                "avg(CASE WHEN mv.genre_code IN(?1,?2) OR mv.second_genre_code IN(?1,?2) THEN h.audience_score END),"
+                "round(avg(CASE WHEN mv.genre_code IN(?1,?2) OR mv.second_genre_code IN(?1,?2) THEN h.audience_score END)),"
                 "(SELECT count(DISTINCT own.movie_id) FROM movie_credit own JOIN movie om ON om.id=own.movie_id JOIN project pr ON pr.id=om.project_id WHERE own.person_id=?4 AND pr.lead_company_id=?3) "
                 "FROM movie_credit mc JOIN public_release h ON h.movie_id=mc.movie_id JOIN movie mv ON mv.id=mc.movie_id WHERE mc.person_id=?4;");
             q.t(p.genre).t(p.second_genre).i(company_id).i(c.person_id);
@@ -106,6 +106,7 @@ namespace greenlight::application::career
     {
         out = {};
         std::int64_t performer = 0;
+        bool series = false; // only a film that goes on from an earlier one makes somebody ask for a share
         {
             Sql q(conn,
                 "SELECT r.project_id,r.role_kind,COALESCE(s.name,r.character_name,''),COALESCE((SELECT a.person_id FROM character_appearance a JOIN movie m ON m.id=a.movie_id "
@@ -126,7 +127,7 @@ namespace greenlight::application::career
         out.role_id = search.role_id;
         CompanyInfo c;
         ProjectInfo p;
-        if (!load_company(conn, company_id, c, e) || !load_project(conn, out.project_id, p, e) || !load_production_dates(conn, p, e) ||
+        if (!follows_a_film(conn, out.project_id, series, e) || !load_company(conn, company_id, c, e) || !load_project(conn, out.project_id, p, e) || !load_production_dates(conn, p, e) ||
             !pc::available_cash(conn, company_id, c.currency, out.available_minor, e)) return false;
         out.making_minor = p.production_budget;
         role_window(p, out.role_kind, plan_anchor(p, now), now, out.from, out.until);
@@ -145,13 +146,15 @@ namespace greenlight::application::career
         const std::int64_t count = clamp_i64(search.count, 1, kCastingMost);
         const std::string fame = "COALESCE((SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + num(c.home_market_id) + " ORDER BY pp.at_minute DESC LIMIT 1),0)";
         const std::string busy = "(SELECT max(x.ends_at) FROM resource_reservation x WHERE x.person_id=p.id AND x.state='active' AND x.exclusive=1 AND x.starts_at<?1 AND x.ends_at>?2 AND x.project_id<>?3)";
-        std::string sql = "SELECT p.id,p.name,mk.code,mk.name,(?4-p.born_at)/525949," + fame + " AS fame," + (dates ? busy : std::string("NULL")) + ",p.stops_at IS NOT NULL,"
+        std::string sql = "SELECT p.id,p.name,mk.code,mk.name,(?4-p.born_at)/525949," + fame + " AS fame," + (dates ? busy : std::string("NULL")) + ",COALESCE(p.stops_at<=?4,0),"
                           "EXISTS(SELECT 1 FROM talent_contract k WHERE k.person_id=p.id AND k.project_id=?3 AND k.status<>'terminated')"
-                          " OR EXISTS(SELECT 1 FROM talent_offer o JOIN project_role r ON r.id=o.project_role_id WHERE o.person_id=p.id AND r.project_id=?3 AND o.status='pending')"
+                          " OR EXISTS(SELECT 1 FROM talent_offer o JOIN project_role r ON r.id=o.project_role_id WHERE o.person_id=p.id AND r.project_id=?3 AND o.status='pending'),"
+                          "EXISTS(SELECT 1 FROM talent_wish w WHERE w.company_id=?9 AND w.person_id=p.id)"
                           " FROM person p JOIN market mk ON mk.id=p.home_market_id WHERE p.status='active' AND EXISTS(SELECT 1 FROM person_profession f WHERE f.person_id=p.id AND f.profession=?5)";
         if (!search.name.empty()) sql += " AND p.name LIKE '%'||replace(replace(replace(?6,'\\','\\\\'),'%','\\%'),'_','\\_')||'%' ESCAPE '\\'";
         else sql += " AND ?6=''";
         if (search.market_id > 0) sql += " AND p.home_market_id=" + num(search.market_id);
+        if (search.only_wished) sql += " AND EXISTS(SELECT 1 FROM talent_wish w WHERE w.company_id=?9 AND w.person_id=p.id)";
         if (search.order == CastingOrder::KnowsTheKind)
         {
             sql += " ORDER BY (SELECT count(DISTINCT mc.movie_id) FROM movie_credit mc JOIN movie mv ON mv.id=mc.movie_id JOIN public_release h ON h.movie_id=mv.id WHERE mc.person_id=p.id AND (mv.genre_code IN(?7,?8) OR mv.second_genre_code IN(?7,?8))) DESC,"
@@ -161,7 +164,7 @@ namespace greenlight::application::career
 
         std::vector<Candidate> found;
         Sql q(conn, sql.c_str());
-        q.i(out.until).i(out.from).i(p.id).i(now).t(profession).t(search.name).t(p.genre).t(p.second_genre.empty() ? "-" : p.second_genre);
+        q.i(out.until).i(out.from).i(p.id).i(now).t(profession).t(search.name).t(p.genre).t(p.second_genre.empty() ? "-" : p.second_genre).i(company_id);
         const std::int64_t looks = search.order == CastingOrder::BestFit ? std::max(kCastingLooksAt, count + 1) : count + 1 + (search.order == CastingOrder::LowestFee ? 20 : 0);
         bool performer_seen = performer == 0;
         while (q.next())
@@ -180,11 +183,12 @@ namespace greenlight::application::career
             who.age = q.col_i(4);
             who.fame = q.col_i(5);
             who.returning = returning;
+            who.wished = q.col_i(9) != 0;
             if (returning) performer_seen = true;
             if (q.col_i(8) != 0) who.problem = "Already part of this film";
-            else if (q.col_i(7) != 0) who.problem = "Retires soon and takes no new work";
+            else if (q.col_i(7) != 0) who.problem = "Takes no new films any more";
             else if (!q.col_null(6)) who.problem = "Works on another film until " + date_text(q.col_i(6));
-            const bool all = search.also_busy || !search.name.empty() || returning;
+            const bool all = search.also_busy || search.only_wished || !search.name.empty() || returning;
             if (!who.problem.empty() && !all) continue;
             if (who.problem.empty() && out.role_kind == "composer")
             {
@@ -196,7 +200,7 @@ namespace greenlight::application::career
             if (!look_at(conn, company_id, out.role_kind, p, who, e)) return false;
             if (search.most_fee_minor > 0 && who.asks_minor > search.most_fee_minor && search.name.empty()) continue;
             std::int64_t known = 0;
-            if (shares_for_role(out.role_kind))
+            if (series && shares_for_role(out.role_kind))
             {
                 if (!share_fame(conn, who.person_id, company_id, known, e)) return false;
                 who.share_likely = known >= kShareFame;

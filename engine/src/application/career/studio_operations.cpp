@@ -8,6 +8,7 @@
 #include "film_facts.h"
 #include "film_plan.h"
 
+#include "franchise_phases.h"
 #include "franchises.h"
 #include "long_term.h"
 #include "media.h"
@@ -20,6 +21,7 @@
 #include "cast_size.h"
 #include "film_shares.h"
 #include "studio_economy.h"
+#include "talent_wishes.h"
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
@@ -1113,7 +1115,8 @@ namespace greenlight::application::career
             j = {};
             Thoughts t;
             t.round = o.round;
-            t.shares = shares_for_role(o.role_kind);
+            t.names_terms = shares_for_role(o.role_kind);
+            if (t.names_terms && (!follows_a_film(conn, o.p.id, t.series, e) || (t.series && !was_in_series(conn, o.p.id, o.person_id, t.returning, e)))) return false;
             t.production_budget = o.p.production_budget;
             parse_budget_tier(o.p.budget_tier, t.tier);
             if (!talent_quote(conn, o.person_id, o.company_id, o.role_kind, t.asking, e) || !person_attr(conn, o.person_id, "ambition", t.ambition, e)) return false;
@@ -1162,9 +1165,9 @@ namespace greenlight::application::career
                 }
                 return true;
             }
-            if (!t.shares) return true;
+            if (!t.names_terms) return true;
             if (!share_fame(conn, o.person_id, o.company_id, t.fame, e)) return false;
-            if (t.fame < kShareFame) return true;
+            if (t.fame < kNamesTermsFame) return true;
             if (!share_room(conn, o.p.id, o.id, t.room_bp, e)) return false;
             const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
             j.counter = counter_to(t, o.terms, j.wants, roll);
@@ -2487,6 +2490,7 @@ namespace greenlight::application::career
             {StudioAction::FoundBusiness, "found_business"}, {StudioAction::SellBusiness, "sell_business"}, {StudioAction::GrowBusiness, "grow_business"}, {StudioAction::TrainBusiness, "train_business"},
             {StudioAction::AddPart, "add_part"}, {StudioAction::DropPart, "drop_part"}, {StudioAction::AnswerCounter, "answer_counter"},
             {StudioAction::PlanShoot, "plan_shoot"}, {StudioAction::NameCharacter, "name_character"},
+            {StudioAction::AddWish, "add_wish"}, {StudioAction::RemoveWish, "remove_wish"}, {StudioAction::ChangePlan, "change_plan"}, {StudioAction::AnnouncePhase, "announce_phase"},
         };
     }
 
@@ -2543,7 +2547,7 @@ namespace greenlight::application::career
                     for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
                 }
             }
-            if (a.franchise_id != 0 || a.film_id != 0 || a.character_id != 0 || !a.hero.empty())
+            if (a.franchise_id != 0 || a.film_id != 0 || a.character_id != 0 || a.phase_id != 0 || !a.hero.empty())
             {
                 s += "|u" + num(a.franchise_id) + ":" + num(a.film_id) + ":" + num(a.follows_id) + ":" + num(a.partner_id) + ":" + num(a.phase_id) + ":" + num(a.character_id) + ":" +
                      num(static_cast<std::int64_t>(a.relation.size())) + ":" + a.relation + ":" + num(static_cast<std::int64_t>(a.hero.size())) + ":" + a.hero;
@@ -2677,6 +2681,10 @@ namespace greenlight::application::career
             break;
         }
         case StudioAction::AnnounceFilm: r = op_announce_film(ctx, actor, a.film_id); break;
+        case StudioAction::ChangePlan: r = op_change_plan(ctx, actor, PlanChange{a.film_id, a.title, a.genre, a.second_genre, a.phase_id}); break;
+        case StudioAction::AnnouncePhase: r = op_announce_phase(ctx, actor, a.phase_id, a.assignments); break;
+        case StudioAction::AddWish: r = op_add_wish(ctx, actor, a.person_id); break;
+        case StudioAction::RemoveWish: r = op_remove_wish(ctx, actor, a.person_id); break;
         case StudioAction::DropFilm: r = op_drop_film(ctx, actor, a.film_id); break;
         case StudioAction::StartFilm: r = op_start_film(ctx, actor, a.film_id, a.budget_tier, a.logline); break;
         case StudioAction::CastCharacter: r = op_cast_character(ctx, actor, a.role_id, a.character_id); break;

@@ -1,6 +1,7 @@
 # ADR 0032 — Film shares for directors and leads (provisional)
 
 - **Status:** Accepted for development. Every number is **provisional** and waits for the owner's approval. Two rules are decided by the owner (2026-12-26): **all shares of one film together are at most 5%**, and **a studio never offers a share by itself**.
+- **Changed by ADR 0035 (2026-12-27, decided by the owner):** shares are only asked for in films of a franchise that go on from another, and only by people with a fame of 70 or more. Point 1 and the first line of the table (fame of 60 to 69) are out of date.
 - **Date:** 2026-12-26
 - **Where:** `engine/src/application/career/film_shares.{h,cpp}`, `studio_operations.cpp`, `studio_ai.cpp`, `release_operations.cpp`, `finance_reports.cpp`, migration `024_film_shares.sql`, `game/scripts/career/offer_terms.gd`, `productions_page.gd`, `finances_page.gd`.
 - **Asked for by the owner:** "directors and lead can ask some box office share", "upto 5 % not 10%", "production house never offers share cast have to ask".

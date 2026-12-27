@@ -11,6 +11,8 @@
 #include "publicity.h"
 #include "cast_size.h"
 #include "casting_desk.h"
+#include "franchise_phases.h"
+#include "talent_wishes.h"
 #include "film_plan.h"
 #include "film_shares.h"
 #include "studio_economy.h"
@@ -128,6 +130,10 @@ namespace greenlight::application::career
         bool plan_view_for_player(std::int64_t project_id, PlanView& out, std::string& error);
         bool plan_quote_for_player(std::int64_t project_id, const ShootPlan& plan, PlanQuote& out, std::string& error);
         bool casting_desk_for_player(const CastingSearch& search, CastingDesk& out, std::string& error);
+        // T7.10 the wishlist, the parts somebody could be asked for, and the films a phase can be announced with
+        bool wishes_for_player(std::vector<Wish>& out, std::string& error);
+        bool wish_parts_for_player(std::int64_t person_id, std::vector<WishPart>& out, std::string& error);
+        bool phase_choices_for_player(std::int64_t phase_id, std::vector<PhaseFilm>& out, std::int64_t& now, std::string& error);
         bool character_ideas_for_player(std::uint32_t seed, std::size_t count, std::vector<std::string>& out, std::string& error);
         /** What a film of each budget class costs the player to make (read connection). Classes this career does not have are left out. */
         bool budgets_for_player(std::vector<std::pair<std::string, std::int64_t>>& out, std::string& error);

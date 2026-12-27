@@ -46,6 +46,8 @@ namespace greenlight::application::career
     BudgetTier usual_size(const std::string& genre, const std::string& second) noexcept;
     /** How often a rival, or a director with an idea, thinks of a second genre. They leave it out when the audiences of the world like the main genre alone better. */
     inline constexpr std::int64_t kRivalMixPct = 50;
+    /** What the audiences of all countries together gain by the second genre; below 0 they like the main genre alone better. */
+    bool mix_gain(persistence::sqlite::SqliteConnection& conn, const std::string& genre, const std::string& second, std::int64_t& out, std::string* error_message);
     /** A second genre for a rival's film, or an empty text. `other` is what the studio likes beside the main genre. */
     bool choose_second_genre(persistence::sqlite::SqliteConnection& conn, core::random::RandomEngine& rng, const std::string& genre, const std::string& other, std::string& out, std::string* error_message);
 

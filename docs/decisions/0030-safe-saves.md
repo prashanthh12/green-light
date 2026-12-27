@@ -33,6 +33,7 @@ So writing was already safe. Missing were a second copy, noticing damage, and a 
 - **Other kinds:** before the game brings an older save up to date, before an import takes a career's place, and before going back.
 - **Each copy is checked before it counts:** every page, every reference, the tables, the books and the events, exactly as for a file that is imported. A damaged career therefore never pushes out a good copy, and damage is found while there still is one.
 - **The player does not wait.** A thread of its own does it, from one moment of the career. It works in small steps, sends each step to the disk and then rests as long as the step took. Closing gives up a copy at once and leaves nothing behind.
+- **The newest is always the last one made**, also when the clock of the device was set back: a new version never gets an earlier time than the ones that are there (added 2026-12-27).
 - They are kept beside the career, in `backups/`. **They do not help when the whole device is lost.** For that there is still Export Save.
 
 ### A career's file is never written over

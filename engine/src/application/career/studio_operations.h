@@ -165,7 +165,12 @@ namespace greenlight::application::career
         AnswerCounter = 61,
         // T7.9 how a film is made, and who its characters are (film_plan.h)
         PlanShoot = 62,
-        NameCharacter = 63
+        NameCharacter = 63,
+        // T7.10 a wishlist (talent_wishes.h), changes to a planned film (franchises.h) and phases that are announced (franchise_phases.h)
+        AddWish = 64,
+        RemoveWish = 65,
+        ChangePlan = 66,
+        AnnouncePhase = 67
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -257,6 +262,8 @@ namespace greenlight::application::career
         std::int64_t sets_level = 0;
         std::int64_t places_level = 0;
         std::int64_t days = 0;
+        // T7.10 a phase to announce: phase_id, and (planned film, first day of the quarter it is promised for) in assignments. A film to change:
+        // film_id, title, genre, second_genre and phase_id. Somebody for the wishlist: person_id.
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */

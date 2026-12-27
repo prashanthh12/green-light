@@ -211,7 +211,7 @@ func _render_film() -> void:
 	grid.add_theme_constant_override("h_separation", 8)
 	_film_box.add_child(grid)
 	var back := int(f.get("return_admissions", 0))
-	grid.add_child(CareerTheme.stat("Lifetime admissions", PagedTable._group(int(f.get("lifetime_admissions", 0))), "All runs together"))
+	grid.add_child(CareerTheme.stat("Total collection", _money(int(f.get("total_minor", 0)), String(f.get("total_currency", ""))), "%s admissions, all runs in all countries" % PagedTable._group(int(f.get("lifetime_admissions", 0)))))
 	grid.add_child(CareerTheme.stat("In returns", PagedTable._group(back), "Never shown again" if int(f.get("returns", 0)) == 0 else ("In one return" if int(f.get("returns", 0)) == 1 else "In %d returns" % int(f.get("returns", 0)))))
 	grid.add_child(CareerTheme.stat("Audience score", "%d / 100" % int(f.get("audience_score", 0)), "How it is remembered", 19, int(f.get("audience_score", 0)) / 100.0))
 
@@ -225,6 +225,7 @@ func _render_film() -> void:
 		{"key": "return_admissions", "title": "Returns", "fmt": "int", "width": 65},
 		{"key": "lifetime_admissions", "title": "Lifetime", "fmt": "int", "sort": "admissions", "width": 80},
 		{"key": "lifetime_gross_minor", "title": "Gross", "fmt": "money", "width": 90},
+		{"key": "worth_minor", "title": "In your money", "fmt": "money", "sort": "worth", "currency_key": "worth_currency", "width": 100, "spare": 1},
 	], "admissions", false, 150)
 	_film_box.add_child(CareerTheme.heading("Every run", 18))
 	runs_table(_detail_table, _film_box, id)

@@ -219,6 +219,7 @@ namespace greenlight::persistence::career
         {
             std::string interested; // CASE rm.market_id ... END: people who mark a film everybody knows and wants
             std::string home_rate;  // CASE rm.market_id ... END: minor units at home for one minor unit there
+            std::string dollar_rate; // CASE rm.market_id ... END: dollar cents for one minor unit there
             std::string home_currency;
         };
 
@@ -227,7 +228,7 @@ namespace greenlight::persistence::career
             const std::string now = std::to_string(c.now);
             const std::string sql =
                 "SELECT m.id,(SELECT y.population/1000*y.admissions_per_capita_milli FROM market_snapshot y WHERE y.market_id=m.id ORDER BY y.at_minute DESC LIMIT 1)/" + std::to_string(rules::kInterestedOneIn) +
-                ",printf('%.12g'," + per_dollar("hco.home_market_id", "hc", now) + "*" + units_of("hc") + "/(" + per_dollar("m.id", "fc", now) + "*" + units_of("fc") + ")),hc.code FROM market m JOIN currency fc ON fc.code=m.currency_code " +
+                ",printf('%.12g'," + per_dollar("hco.home_market_id", "hc", now) + "*" + units_of("hc") + "/(" + per_dollar("m.id", "fc", now) + "*" + units_of("fc") + ")),hc.code,printf('%.12g',100000000.0/(" + per_dollar("m.id", "fc", now) + "*" + units_of("fc") + ")) FROM market m JOIN currency fc ON fc.code=m.currency_code " +
                 kHomeMoney + "ORDER BY m.id;";
             auto st = conn.prepare(sql.c_str());
             bool has_row = false, done = false;
@@ -238,12 +239,57 @@ namespace greenlight::persistence::career
                 out.interested += when + std::to_string(st.column_int64(1));
                 out.home_rate += when + st.column_text(2);
                 out.home_currency = st.column_text(3);
+                out.dollar_rate += when + st.column_text(4);
             }
             if (!done) return fail(error_message, st.last_error());
             out.interested = "CASE rm.market_id" + out.interested + " END";
             out.home_rate = "CASE rm.market_id" + out.home_rate + " END";
+            out.dollar_rate = "CASE rm.market_id" + out.dollar_rate + " END";
             return true;
         }
+
+        /**
+         * T7.10 the total collection of a film, in all countries together (ADR 0035): what its finished runs came to on the day each ended,
+         * and what a run that is still on has sold, at the rates of today.
+         */
+        struct Collections
+        {
+            CountryTables tables;
+
+            bool read(SqliteConnection& conn, std::string* error_message)
+            {
+                BookingClock clock;
+                return read_booking_clock(conn, clock, error_message) && read_country_tables(conn, clock, tables, error_message);
+            }
+
+            /** Every run that counts, one row each: movie_id, run_id, countries, admissions, cents, total, home. */
+            std::string runs(const std::string& where_done, const std::string& where_live) const
+            {
+                const auto worth = [](const std::string& rate) { return "CAST(round(sum(rm.gross_total_minor*" + rate + ")) AS INTEGER)"; };
+                return "(SELECT k.movie_id,k.run_id,k.countries,k.admissions,k.dollar_cents AS cents,k.total_minor AS total,k.home_minor AS home FROM run_collection k WHERE " + where_done +
+                       " UNION ALL SELECT lr.movie_id,lr.id,sum(rm.gross_total_minor>0),sum(rm.admissions_total)," + worth(tables.dollar_rate) + "," + worth(tables.home_rate) +
+                       ",CAST(round(sum(CASE WHEN rm.market_id=pc.home_market_id THEN rm.gross_total_minor*" + tables.home_rate +
+                       " ELSE 0 END)) AS INTEGER) FROM release_run lr JOIN company pc ON pc.id=lr.producer_id JOIN release_market rm ON rm.run_id=lr.id WHERE lr.status='playing' AND " + where_live + " GROUP BY lr.id)";
+            }
+
+            /** One figure of a film: total, cents, home, admissions or countries (the most it was shown in at once). */
+            std::string of(const std::string& movie, const std::string& figure) const
+            {
+                const std::string sum = figure == "countries" ? "max(v.countries)" : "sum(v." + figure + ")";
+                return "(SELECT COALESCE(" + sum + ",0) FROM " + runs("k.movie_id=" + movie, "lr.movie_id=" + movie) + " v)";
+            }
+
+            std::string of_run(const std::string& run, const std::string& figure) const
+            {
+                return "(SELECT COALESCE(sum(v." + figure + "),0) FROM " + runs("k.run_id=" + run, "lr.id=" + run) + " v)";
+            }
+
+            /** The home rate for another column than rm.market_id. */
+            std::string home_rate_of(const std::string& market) const { return "CASE " + market + tables.home_rate.substr(std::string("CASE rm.market_id").size()); }
+            std::string currency() const { return "'" + tables.home_currency + "'"; }
+            /** The columns every page shows: total_minor, total_cents (dollars) and total_currency. */
+            std::string columns(const std::string& movie) const { return of(movie, "total") + " AS total_minor," + of(movie, "cents") + " AS total_cents," + currency() + " AS total_currency"; }
+        };
 
         /**
          * One row per film on sale (or dated) and country, with everything CineBook knows about it: people who are interested, tickets
@@ -354,7 +400,8 @@ namespace greenlight::persistence::career
                     "(SELECT group_concat(pf.profession, ',' ORDER BY pf.profession) FROM person_profession pf WHERE pf.person_id=p.id) AS professions,"
                     "(SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + m +
                     " ORDER BY pp.at_minute DESC LIMIT 1) AS popularity,"
-                    "(SELECT count(*) FROM movie_credit mc WHERE mc.person_id=p.id) AS credits";
+                    "(SELECT count(*) FROM movie_credit mc WHERE mc.person_id=p.id) AS credits,"
+                    "EXISTS(SELECT 1 FROM talent_wish w WHERE w.company_id=now.player_company_id AND w.person_id=p.id) AS wished";
                 q.from = "person p JOIN market mk ON mk.id=p.home_market_id JOIN career now ON now.id=1";
                 if (r.market_id > 0) add_int_filter(q, "p.home_market_id=?", r.market_id);
                 if (r.state == "working") q.where.push_back("p.status='active' AND (p.stops_at IS NULL OR p.stops_at>now.current_minute)");
@@ -374,7 +421,10 @@ namespace greenlight::persistence::career
             }
             if (r.kind == "movies")
             {
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    all.columns("mv.id") + ","
                     "mv.id,mv.title,mv.genre_code AS genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,co.id AS studio_id,co.name AS studio_name,"
                     "mk.code AS market_code,hr.released_at,hr.gross_minor,hr.currency_code,hr.admissions,hr.audience_score,"
                     "mv.runtime_minutes,"
@@ -392,7 +442,7 @@ namespace greenlight::persistence::career
                 if (!r.role.empty()) add_text_param_filter(q, "? IN(mv.genre_code,mv.second_genre_code)", r.role);
                 add_text_filter(q, "mv.title", r.text);
                 q.sorts = {{"released", "hr.released_at"}, {"title", "mv.title COLLATE NOCASE"}, {"admissions", "hr.admissions"},
-                           {"gross", "hr.gross_minor"}, {"score", "hr.audience_score"}};
+                           {"gross", "hr.gross_minor"}, {"score", "hr.audience_score"}, {"total", "total_minor"}};
                 q.default_sort = "released";
                 q.default_ascending = false;
                 q.tiebreak = "mv.id";
@@ -401,7 +451,10 @@ namespace greenlight::persistence::career
             if (r.kind == "filmography")
             {
                 if (r.entity_id <= 0) return fail(error_message, "filmography requires entity_id (person).");
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    all.columns("mv.id") + ","
                     "mv.id,mv.title,mc.role_kind,mc.billing_order,hr.released_at,co.name AS studio_name,hr.admissions,"
                     "hr.gross_minor,hr.currency_code,hr.audience_score,"
                     "COALESCE((SELECT group_concat(c.name, ', ') FROM character_appearance a JOIN story_character c ON c.id=a.character_id WHERE a.movie_id=mv.id AND a.person_id=mc.person_id),mc.character_name) AS character_name";
@@ -837,7 +890,10 @@ namespace greenlight::persistence::career
             const std::string now = "(SELECT current_minute FROM career WHERE id=1)";
             if (r.kind == "releases")
             {
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    all.of_run("r.id", "total") + " AS total_minor," + all.of_run("r.id", "cents") + " AS total_cents," + all.of_run("r.id", "home") + " AS total_home_minor," + all.currency() + " AS total_currency,"
                     "r.id,r.project_id,r.movie_id,mv.title," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,r.producer_id,co.name AS producer_name,(" + own_run + ") AS is_mine,"
                     "r.kind AS run_kind,(SELECT x.name FROM marathon x WHERE x.id=r.marathon_id) AS marathon_name,r.status,r.release_at,r.booking_opens_at,r.planned_at,r.ended_at,co.operating_currency AS producer_currency,"
                     "(SELECT count(*) FROM release_market m WHERE m.run_id=r.id) AS markets,"
@@ -856,7 +912,7 @@ namespace greenlight::persistence::career
                 if (r.entity_id > 0) add_int_filter(q, "r.project_id=?", r.entity_id);
                 if (r.market_id > 0) add_int_filter(q, "EXISTS(SELECT 1 FROM release_market m WHERE m.run_id=r.id AND m.market_id=?)", r.market_id);
                 add_text_filter(q, "mv.title", r.text);
-                q.sorts = {{"release", "r.release_at"}, {"admissions", "admissions"}, {"title", "mv.title COLLATE NOCASE"}};
+                q.sorts = {{"release", "r.release_at"}, {"admissions", "admissions"}, {"title", "mv.title COLLATE NOCASE"}, {"total", "total_minor"}};
                 q.default_sort = "release";
                 q.default_ascending = false;
                 q.tiebreak = "r.id DESC";
@@ -869,7 +925,11 @@ namespace greenlight::persistence::career
                     "AND a.contract_id=rm.contract_id AND p.week_start=(SELECT max(p2.week_start) FROM programme_week p2 WHERE p2.agreement_id=p.agreement_id "
                     "AND p2.week_start<=" + now + "))";
                 const std::string latest_terms = "FROM distribution_terms t WHERE t.contract_id=rm.contract_id ORDER BY t.revision DESC LIMIT 1";
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    // What it is worth at home today, so that countries can be compared.
+                    "CAST(round(rm.gross_total_minor*" + all.tables.home_rate + ") AS INTEGER) AS worth_minor," + all.currency() + " AS worth_currency,"
                     "rm.run_id,rm.market_id,mk.code AS market_code,mk.name AS market_name,mk.currency_code,cu.symbol AS currency_symbol,cu.minor_scale,"
                     "k.distributor_id,d.name AS distributor_name,rm.status,rm.admissions_total,rm.gross_total_minor,"
                     "CASE WHEN rm.wom IS NULL THEN NULL ELSE rm.wom/100 END AS audience_score,rm.ended_at," + screens_now + " AS screens,"
@@ -885,7 +945,7 @@ namespace greenlight::persistence::career
                          "JOIN distribution_contract k ON k.id=rm.contract_id JOIN company d ON d.id=k.distributor_id";
                 if (r.entity_id > 0) add_int_filter(q, "rm.run_id=?", r.entity_id);
                 if (r.market_id > 0) add_int_filter(q, "rm.market_id=?", r.market_id);
-                q.sorts = {{"market", "mk.id"}, {"admissions", "rm.admissions_total"}};
+                q.sorts = {{"market", "mk.id"}, {"admissions", "rm.admissions_total"}, {"worth", "worth_minor"}};
                 q.default_sort = "market";
                 q.tiebreak = "rm.run_id";
                 return true;
@@ -1409,7 +1469,10 @@ namespace greenlight::persistence::career
             // Private to the owner: how curious a market is, costs and receipts, work in progress and proposals.
             if (r.kind == "library")
             {
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    all.columns("mv.id") + ","
                     "mv.id AS movie_id,mv.project_id,mv.title," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,p.stage,h.released_at,h.audience_score,"
                     "(" + now + "-h.released_at)/525600 AS years,"
                     "(SELECT COALESCE(sum(x.admissions),0) FROM movie_market_run x WHERE x.movie_id=mv.id) AS lifetime_admissions,"
@@ -1430,7 +1493,7 @@ namespace greenlight::persistence::career
                 if (r.entity_id > 0) add_int_filter(q, "mv.id=?", r.entity_id);
                 if (r.role == "resting") q.where.push_back("p.stage='catalogue' AND NOT EXISTS(SELECT 1 FROM release_run r2 WHERE r2.movie_id=mv.id AND r2.status IN('planned','booking','playing'))");
                 add_text_filter(q, "mv.title", r.text);
-                q.sorts = {{"released", "h.released_at"}, {"admissions", "lifetime_admissions"}, {"score", "h.audience_score"}, {"title", "mv.title COLLATE NOCASE"}};
+                q.sorts = {{"released", "h.released_at"}, {"admissions", "lifetime_admissions"}, {"score", "h.audience_score"}, {"title", "mv.title COLLATE NOCASE"}, {"total", "total_minor"}};
                 q.default_sort = "released";
                 q.default_ascending = false;
                 q.tiebreak = "mv.id";
@@ -1458,7 +1521,10 @@ namespace greenlight::persistence::career
             {
                 // Summed from the runs every time, so a total can never drift from its parts.
                 if (r.entity_id <= 0) return fail(error_message, "movie_lifetime requires entity_id (movie).");
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    "CAST(round((x.first_gross_minor+x.return_gross_minor)*" + all.home_rate_of("x.market_id") + ") AS INTEGER) AS worth_minor," + all.currency() + " AS worth_currency,"
                     "x.market_id,mk.code AS market_code,mk.name AS market_name,mk.currency_code,x.runs,x.first_opened_at,x.first_admissions,x.first_gross_minor,"
                     "x.return_admissions,x.return_gross_minor,x.first_admissions+x.return_admissions AS lifetime_admissions,x.first_gross_minor+x.return_gross_minor AS lifetime_gross_minor";
                 q.from =
@@ -1466,10 +1532,37 @@ namespace greenlight::persistence::career
                     "sum(CASE kind WHEN 'original' THEN gross_minor ELSE 0 END) AS first_gross_minor,sum(CASE kind WHEN 'original' THEN 0 ELSE admissions END) AS return_admissions,"
                     "sum(CASE kind WHEN 'original' THEN 0 ELSE gross_minor END) AS return_gross_minor FROM movie_market_run GROUP BY movie_id,market_id) x JOIN market mk ON mk.id=x.market_id";
                 add_int_filter(q, "x.movie_id=?", r.entity_id);
-                q.sorts = {{"admissions", "lifetime_admissions"}, {"market", "x.market_id"}};
+                q.sorts = {{"admissions", "lifetime_admissions"}, {"market", "x.market_id"}, {"worth", "worth_minor"}};
                 q.default_sort = "admissions";
                 q.default_ascending = false;
                 q.tiebreak = "x.market_id";
+                return true;
+            }
+            if (r.kind == "collections")
+            {
+                // T7.10: films by what they collected in all countries together; role: mine, playing or year (opened this year).
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
+                std::int64_t now_minute = 0;
+                if (!conn.query_int64("SELECT current_minute FROM career WHERE id=1;", now_minute)) return fail(error_message, conn.last_error());
+                const std::string year = std::to_string(core::calendar::minute_from_date(core::calendar::CivilDate{core::calendar::date_from_minute(now_minute).year, 1U, 1U}));
+                const std::string opened = "(SELECT min(v.opened_at) FROM movie_market_run v WHERE v.movie_id=x.movie_id)";
+                q.select =
+                    "x.movie_id,mv.title,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,x.countries,x.runs," + opened + " AS first_opened_at,"
+                    "x.admissions AS lifetime_admissions,x.total AS total_minor,x.cents AS total_cents,x.home AS total_home_minor," + all.currency() + " AS total_currency,"
+                    "EXISTS(SELECT 1 FROM release_run n WHERE n.movie_id=x.movie_id AND n.status='playing') AS playing,"
+                    "(SELECT h.audience_score FROM public_release h WHERE h.movie_id=x.movie_id) AS audience_score";
+                q.from = "(SELECT movie_id,max(countries) AS countries,count(*) AS runs,sum(admissions) AS admissions,sum(cents) AS cents,sum(total) AS total,sum(home) AS home FROM " + all.runs("1", "1") +
+                         " GROUP BY movie_id) x JOIN movie mv ON mv.id=x.movie_id JOIN genre g ON g.code=mv.genre_code JOIN project p ON p.id=mv.project_id JOIN company co ON co.id=p.lead_company_id";
+                if (r.role == "mine") q.where.push_back("co.id=" + player);
+                else if (r.role == "playing") q.where.push_back("EXISTS(SELECT 1 FROM release_run n WHERE n.movie_id=x.movie_id AND n.status='playing')");
+                else if (r.role == "year") q.where.push_back(opened + ">=" + year);
+                if (r.entity_id > 0) add_int_filter(q, "x.movie_id=?", r.entity_id);
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"total", "x.total"}, {"admissions", "x.admissions"}, {"countries", "x.countries"}, {"opened", "first_opened_at"}};
+                q.default_sort = "total";
+                q.default_ascending = false;
+                q.tiebreak = "x.movie_id";
                 return true;
             }
             if (r.kind == "all_time")
@@ -2111,7 +2204,11 @@ namespace greenlight::persistence::career
                 const std::string seen = "FROM franchise_film x JOIN movie xm ON xm.project_id=x.project_id JOIN public_release h ON h.movie_id=xm.id WHERE x.franchise_id=f.id";
                 const std::string star = "(SELECT c.id FROM story_character c WHERE c.franchise_id=f.id ORDER BY (SELECT count(*) FROM character_appearance a WHERE a.character_id=c.id "
                                          "AND a.role_kind='lead_actor') DESC,c.id LIMIT 1)";
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    "COALESCE((SELECT sum(" + all.of("xm.id", "total") + ") " + seen + "),0) AS total_minor,COALESCE((SELECT sum(" + all.of("xm.id", "cents") + ") " + seen + "),0) AS total_cents," + all.currency() + " AS total_currency,"
+                    "(SELECT h.name FROM franchise_phase h WHERE h.franchise_id=f.id AND h.announced_at IS NOT NULL AND h.ended_at IS NULL ORDER BY h.ordinal DESC LIMIT 1) AS phase_name,"
                     "f.id,f.name,f.theme,f.owner_id,co.name AS owner_name,(f.owner_id=" + player + ") AS is_mine,f.origin,f.created_at,f.standing,"
                     "(SELECT count(*) " + seen + ") AS films,(SELECT count(*) " + films + " AND xm.id IS NULL) AS upcoming,"
                     "(SELECT count(*) FROM story_character c WHERE c.franchise_id=f.id) AS characters,"
@@ -2128,7 +2225,7 @@ namespace greenlight::persistence::career
                 if (r.entity_id > 0) add_int_filter(q, "f.id=?", r.entity_id);
                 add_text_filter(q, "f.name", r.text);
                 q.sorts = {{"name", "f.name COLLATE NOCASE"}, {"standing", "f.standing"}, {"films", "films"}, {"admissions", "admissions"},
-                           {"owner", "co.name COLLATE NOCASE"}, {"last", "last_released_at"}, {"created", "f.created_at"}};
+                           {"owner", "co.name COLLATE NOCASE"}, {"last", "last_released_at"}, {"created", "f.created_at"}, {"total", "total_minor"}};
                 q.default_sort = "standing";
                 q.default_ascending = false;
                 q.tiebreak = "f.id";
@@ -2137,7 +2234,10 @@ namespace greenlight::persistence::career
             if (r.kind == "franchise_films")
             {
                 const std::string mine = "f.owner_id=" + player;
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    all.columns("mv.id") + ",x.planned_for,ph.announced_at AS phase_announced_at,CASE WHEN mv.id IS NOT NULL THEN mv.second_genre_code WHEN pr.id IS NOT NULL THEN pr.second_genre_code ELSE x.second_genre_code END AS second_genre,"
                     "x.id,x.franchise_id,f.name AS franchise_name,(" + mine + ") AS is_mine,x.relation,x.follows_id,(SELECT COALESCE(bp.working_title,b.title) FROM franchise_film b "
                     "LEFT JOIN project bp ON bp.id=b.project_id WHERE b.id=x.follows_id) AS follows_title,x.partner_id,pa.name AS partner_name,(pa.owner_id=" + player + ") AS partner_is_mine,"
                     "po.name AS partner_owner,x.continuity,x.story_order,x.phase_id,ph.name AS phase_name,ph.ordinal AS phase_no,COALESCE(mv.title,pr.working_title,x.title) AS title,"
@@ -2214,10 +2314,18 @@ namespace greenlight::persistence::career
             if (r.kind == "franchise_phases")
             {
                 if (r.entity_id <= 0) return fail(error_message, "franchise_phases requires entity_id (franchise).");
+                // A rival's phase is known from the day it was announced.
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select = "h.id,h.ordinal,h.name,(SELECT count(*) FROM franchise_film x WHERE x.phase_id=h.id AND x.dropped_at IS NULL) AS films,"
-                           "(SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id WHERE x.phase_id=h.id) AS made";
-                q.from = "franchise_phase h JOIN franchise f ON f.id=h.franchise_id";
-                q.where.push_back("f.owner_id=" + player);
+                           "(SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id WHERE x.phase_id=h.id) AS made,"
+                           "(SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id JOIN public_release p ON p.movie_id=m.id WHERE x.phase_id=h.id) AS shown,"
+                           "h.announced_at,h.ended_at,h.outcome,f.owner_id,co.name AS owner_name,(f.owner_id=" + player + ") AS is_mine,f.id AS franchise_id,f.name AS franchise_name,"
+                           "(SELECT min(x.planned_for) FROM franchise_film x WHERE x.phase_id=h.id AND x.planned_for IS NOT NULL) AS first_for,"
+                           "(SELECT max(x.planned_for) FROM franchise_film x WHERE x.phase_id=h.id AND x.planned_for IS NOT NULL) AS last_for,"
+                           "COALESCE((SELECT sum(" + all.of("m.id", "total") + ") FROM franchise_film x JOIN movie m ON m.project_id=x.project_id WHERE x.phase_id=h.id),0) AS total_minor," + all.currency() + " AS total_currency";
+                q.from = "franchise_phase h JOIN franchise f ON f.id=h.franchise_id JOIN company co ON co.id=f.owner_id";
+                q.where.push_back("(f.owner_id=" + player + " OR h.announced_at IS NOT NULL)");
                 add_int_filter(q, "h.franchise_id=?", r.entity_id);
                 q.sorts = {{"order", "h.ordinal"}};
                 q.default_sort = "order";
@@ -2298,7 +2406,10 @@ namespace greenlight::persistence::career
             if (r.kind == "company_profile")
             {
                 if (r.entity_id <= 0) return fail(error_message, "company_profile requires entity_id (company).");
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    "COALESCE((SELECT sum(" + all.of("mv.id", "total") + ") FROM project pr JOIN movie mv ON mv.project_id=pr.id WHERE pr.lead_company_id=co.id),0) AS total_minor," + all.currency() + " AS total_currency,"
                     "co.id,co.name,co.status,co.founded_at,co.closed_at,co.reputation,(co.id=" + player + ") AS is_mine,mk.id AS market_id,mk.code AS market_code,mk.name AS market_name,"
                     "(SELECT group_concat(cr.role, ',' ORDER BY cr.role) FROM company_role cr WHERE cr.company_id=co.id) AS roles,"
                     "(SELECT count(DISTINCT h.movie_id) FROM project pr JOIN movie mv ON mv.project_id=pr.id JOIN public_release h ON h.movie_id=mv.id WHERE pr.lead_company_id=co.id) AS films,"
@@ -2400,7 +2511,10 @@ namespace greenlight::persistence::career
                 if (r.entity_id <= 0) return fail(error_message, "movie_profile requires entity_id (movie).");
                 const std::string latest_run =
                     "(SELECT r2.id FROM release_run r2 WHERE r2.movie_id=mv.id AND r2.status<>'cancelled' ORDER BY r2.id DESC LIMIT 1)";
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
                 q.select =
+                    all.columns("mv.id") + "," + all.of("mv.id", "home") + " AS total_home_minor," + all.of("mv.id", "countries") + " AS total_countries," + all.of("mv.id", "admissions") + " AS lifetime_admissions,"
                     "mv.id,mv.title,mv.genre_code AS genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,l.name AS language_name,mv.runtime_minutes,"
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
@@ -2480,7 +2594,8 @@ namespace greenlight::persistence::career
                     "(SELECT CAST(round(avg(hr.audience_score)) AS INTEGER) " + films + ") AS avg_score,"
                     "(SELECT max(hr.audience_score) " + films + ") AS best_score,"
                     "(SELECT max(hr.released_at) " + films + ") AS last_release_at,"
-                    "(SELECT count(*) FROM talent_contract tc WHERE tc.person_id=p.id AND tc.status='active') AS active_contracts";
+                    "(SELECT count(*) FROM talent_contract tc WHERE tc.person_id=p.id AND tc.status='active') AS active_contracts,"
+                    "EXISTS(SELECT 1 FROM talent_wish w WHERE w.company_id=now.player_company_id AND w.person_id=p.id) AS wished";
                 q.from = "person p JOIN market mk ON mk.id=p.home_market_id JOIN career now ON now.id=1";
                 add_int_filter(q, "p.id=?", r.entity_id);
                 q.sorts = {{"id", "p.id"}};

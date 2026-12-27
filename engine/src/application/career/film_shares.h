@@ -18,17 +18,20 @@
  * - A share comes from the studio's part of the ticket money. It counts what is left after the film has
  *   earned back its costs; only the greatest stars get one from the first day.
  * - A studio never offers a share by itself (the owner's decision, 2026-12-26). A director or lead asks for it, with terms of their own.
+ * - Nobody asks for a share of a first film. In a film that goes on from an earlier one, a sequel or another film of a series, big stars do
+ *   (the owner's decision, 2026-12-27). For any film they can name another fee.
  * - The studio accepts, refuses or makes new terms, with no more of the film than they asked for.
  * - What a share is worth to somebody depends on the size of the film: what films of that size usually earn.
  */
 namespace greenlight::application::career
 {
     inline constexpr std::int64_t kRuleFilmShares = 36;
-    inline constexpr const char* kFilmSharesVersion = "t7-shares-2";
+    inline constexpr const char* kFilmSharesVersion = "t7-shares-3";
 
     inline constexpr std::int64_t kMostSharesBp = 500; // of one film, all people together (the owner's decision, 2026-12-26)
     inline constexpr std::int64_t kShareStepBp = 50;
-    inline constexpr std::int64_t kShareFame = 6'000, kFirstDayFame = 8'500; // who can have one, and from the first day
+    inline constexpr std::int64_t kShareFame = 7'000, kFirstDayFame = 8'500; // who can have one, and from the first day
+    inline constexpr std::int64_t kNamesTermsFame = 6'000;                  // who names another fee instead of a plain no
     inline constexpr std::int64_t kLeastFeePct = 60;                        // of what somebody asks without a share
 
     enum class ShareFrom { Costs, FirstDay };
@@ -39,7 +42,7 @@ namespace greenlight::application::career
     inline constexpr std::int64_t usual_share_bp(std::int64_t fame, ShareFrom from) noexcept
     {
         if (from == ShareFrom::FirstDay) return fame >= kFirstDayFame ? 100 : 0;
-        return fame >= 9'000 ? 300 : (fame >= 8'000 ? 200 : (fame >= 7'000 ? 150 : (fame >= kShareFame ? 100 : 0)));
+        return fame >= 9'000 ? 300 : (fame >= 8'000 ? 200 : (fame >= kShareFame ? 150 : 0));
     }
 
     // What people expect of a film of this size, in percent of everything it costs. Measured in five worlds of six years (report T7.7).
@@ -65,6 +68,10 @@ namespace greenlight::application::career
     // ------------------------------------------------------------ who can have one
     /** Directors and leads; the fame that counts is the better of the studio's home and the person's own country. */
     bool shares_for_role(const std::string& role_kind) noexcept;
+    /** A film that goes on from an earlier one: any film of a franchise but its first. */
+    bool follows_a_film(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, bool& out, std::string* error_message);
+    /** Whether this person was already in the franchise before: they know what they are worth to it. */
+    bool was_in_series(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t person_id, bool& out, std::string* error_message);
     bool share_fame(persistence::sqlite::SqliteConnection& conn, std::int64_t person_id, std::int64_t company_id, std::int64_t& out, std::string* error_message);
     /** What a film can still give away: 5% less what is signed and what is offered; an offer that is being changed does not count. */
     bool share_room(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t but_offer_id, std::int64_t& out_bp, std::string* error_message);
@@ -88,8 +95,9 @@ namespace greenlight::application::career
     // ------------------------------------------------------------ asking for other terms
     inline constexpr std::int64_t kCounterDays = 10;       // how long somebody waits for the studio
     inline constexpr std::int64_t kMostRounds = 3;         // of offers for one part before it is yes or no
-    inline constexpr std::int64_t kAskShareBasePct = 10;   // how many ask for a share although the fee is fine, and 40 more for the most ambitious
+    inline constexpr std::int64_t kAskShareBasePct = 30;   // how many ask for a share although the fee is fine, and 40 more for the most ambitious
     inline constexpr std::int64_t kAskShareAmbitionPct = 40;
+    inline constexpr std::int64_t kAskShareReturningPct = 20; // more of those who were in the series before
     inline constexpr std::int64_t kInsultingPct = 50;      // of what somebody asks: below that there is nothing to talk about
     inline constexpr std::int64_t kAskAfterNoPct = 75;     // how many name their own terms when the offer is too low
     inline constexpr std::int64_t kNewTermsDaysLo = 1, kNewTermsDaysHi = 3;
@@ -102,7 +110,9 @@ namespace greenlight::application::career
         std::int64_t asking = 0, ambition = 5'000, fame = 0, room_bp = 0, round = 1;
         BudgetTier tier = BudgetTier::Micro;
         std::int64_t production_budget = 0;
-        bool shares = false; // a director or a lead
+        bool names_terms = false; // a director or a lead
+        bool series = false;      // the film goes on from an earlier one: only then somebody asks for a share
+        bool returning = false;   // and this person was in the series before
     };
     /** The terms somebody names instead, or nothing. `wants` is what they think of the offer (below 0: no); `roll` is 0..99. */
     std::optional<ShareTerms> counter_to(const Thoughts& t, const ShareTerms& offer, std::int64_t wants, std::int64_t roll);

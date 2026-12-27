@@ -532,6 +532,13 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 - `project_role.character_name` and `movie_credit.character_name`: who an actor plays. In a franchise the character itself is known (`project_character`), and these stay empty.
 - `shoot_plan(project_id, …)`: the levels of crew, sets and places (0 to 5), the days, when the player chose them (`planned_at`, empty while it is only a suggestion), and `least_tickets`, the size promised to people who work for a share. Films of rivals have no row. The cost and the size stay in `project_plan` and `project.budget_minor`.
 
+**Wishlist, total collection and phases (T7.10, migration `026_wishes_totals_phases.sql`, ADR 0035):**
+
+- `talent_wish(company_id, person_id, …)`: who is on the list, since when, how famous they were then, and whether they were busy yesterday, so that a letter comes once when they are free again.
+- `run_collection(movie_id, run_id, …)`: what one run sold in all countries together, in the money of the player's country (`total_minor`), in dollars (`dollar_cents`), and how much of it in the studio's own country (`home_minor`). Written once, when the run ends, at the rates of that day; triggers refuse any change. `run_id` is empty for films from before the career. A run that is still on has no row and is added up when it is read.
+- `franchise_phase.announced_at`, `ended_at` and `outcome` (`kept`, `broken` or `given_up`), and `franchise_film.planned_for`, the first day of the promised quarter.
+- `franchise_standing.reason` also knows `phase_kept`.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |
