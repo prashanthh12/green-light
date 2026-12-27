@@ -3,6 +3,7 @@
 #include "businesses.h"
 #include "film_facts.h"
 #include "franchise_phases.h"
+#include "people_traits.h"
 #include "premium_formats.h"
 #include "release_rules.h"
 #include "release_operations.h"
@@ -548,7 +549,7 @@ namespace greenlight::application::career
             {
                 if (value >= 0 && !set_attribute(ctx, id, key, value, e)) return false;
             }
-            return set_fame(ctx, id, market, uniform_i64(rng, origin.fame_lo, origin.fame_hi), e) && record(ctx, Change{"newcomer", market, id, 0, age, origin.code}, e);
+            return set_fame(ctx, id, market, uniform_i64(rng, origin.fame_lo, origin.fame_hi), e) && give_traits(conn, ctx.state().seed, id, ctx.now(), e) && record(ctx, Change{"newcomer", market, id, 0, age, origin.code}, e);
         }
 
         /** Newcomers take the places of those who left, a quarter of them a month. */

@@ -15,6 +15,7 @@
 #include "ancillary_rights.h"
 #include "franchises.h"
 #include "long_term.h"
+#include "people_traits.h"
 #include "media.h"
 #include "rereleases.h"
 #include "streaming_rights.h"
@@ -475,6 +476,7 @@ namespace greenlight::application::career
             if (!ensure_film_plan(conn, &e)) return e;
             if (!ensure_collections(conn, &e)) return e;
             if (!ensure_franchise_phases(conn, &e)) return e;
+            if (!ensure_people_traits(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -631,6 +633,11 @@ namespace greenlight::application::career
             return fail(error_message, e);
         }
         if (!ensure_collections(writer_, &e) || !ensure_franchise_phases(writer_, &e)) // careers that predate T7.10
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_people_traits(writer_, &e)) // careers that predate T7.11
         {
             close_career();
             return fail(error_message, e);

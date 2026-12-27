@@ -29,6 +29,9 @@
  * and its cost was chosen: remove_film_plan.
  * And before T7.10 nobody had a wishlist, no film a total for all countries and
  * no phase was announced: remove_wishes.
+ * And before T7.11 nobody was said to be a woman or a man, and nobody was at
+ * home in a kind of film: remove_people_traits. What learned people made of
+ * their films stays as it was.
  * And before T7.2 studios paid no offices and borrowed nothing: remove_economy
  * gives the owners what is left of it, so that every studio keeps its cash.
  */
@@ -116,10 +119,25 @@ namespace older_saves
         }
     }
 
+    /** Takes gender and specialities out of a closed career, which is one of schema 26 then. */
+    template <class Connection>
+    bool remove_people_traits(Connection& c, std::string* why)
+    {
+        for (const char* sql : {"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE person_speciality;", "ALTER TABLE person DROP COLUMN gender;", "ALTER TABLE project_role DROP COLUMN part_gender;",
+                                "ALTER TABLE story_character DROP COLUMN gender;", "DELETE FROM rule_version WHERE id=39;", "DELETE FROM migration_history WHERE version=27;", "PRAGMA user_version=26;", "COMMIT;", "PRAGMA foreign_keys=ON;"})
+        {
+            if (c.execute(sql)) continue;
+            *why = "remove gender and specialities: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        return true;
+    }
+
     /** Takes wishlists, total collections and announced phases out of a closed career, which is one of schema 25 then. */
     template <class Connection>
     bool remove_wishes(Connection& c, std::string* why)
     {
+        if (!remove_people_traits(c, why)) return false;
         for (const char* sql : {"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE talent_wish;", "DROP TABLE run_collection;", "DROP INDEX franchise_phase_announced;", "DROP INDEX franchise_phase_ended;",
                                 "DROP INDEX franchise_film_by_phase;", "ALTER TABLE franchise_phase DROP COLUMN outcome;", "ALTER TABLE franchise_phase DROP COLUMN ended_at;", "ALTER TABLE franchise_phase DROP COLUMN announced_at;",
                                 "ALTER TABLE franchise_film DROP COLUMN planned_for;", "CREATE TEMP TABLE kept_standing AS SELECT * FROM franchise_standing WHERE reason<>'phase_kept';", "DROP TABLE franchise_standing;",

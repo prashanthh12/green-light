@@ -213,6 +213,18 @@ namespace
             "ORDER BY p.id LIMIT 1 OFFSET " + n(skip) + ";");
     }
 
+    /** A free actor who could take over the character this star plays (T7.11: a character stays a woman or a man), but not the star. */
+    std::int64_t other_lead(SqliteConnection& conn, std::int64_t star)
+    {
+        for (int skip = 0; skip < 60; ++skip)
+        {
+            const std::int64_t who = free_person(conn, "actor", skip);
+            if (who <= 0) return 0;
+            if (who != star && scalar(conn, "SELECT a.gender=b.gender FROM person a JOIN person b ON b.id=" + n(star) + " WHERE a.id=" + n(who) + ";") == 1) return who;
+        }
+        return 0;
+    }
+
     std::int64_t quote(ac::CareerService& svc, std::int64_t person, std::int64_t company, const std::string& role)
     {
         std::int64_t fee = 0;
@@ -714,7 +726,7 @@ namespace
 
     bool fr001_history(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 26, "migration 024 is the latest");
+        CHECK(pc::latest_career_schema_version() == 27, "migration 024 is the latest");
         const fs::path root = fresh_dir("fr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -734,8 +746,10 @@ namespace
                             "b.relation='original' WHERE m.title<>x.title OR p.working_title<>x.title OR substr(m.title,1,length(b.title))<>b.title;") == 0,
                   "and are named after the first film");
             CHECK(scalar(c, "SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id WHERE NOT EXISTS(SELECT 1 FROM character_appearance a JOIN movie_credit mc ON mc.movie_id=a.movie_id "
-                            "AND mc.person_id=a.person_id AND mc.role_kind='lead_actor' AND mc.billing_order=1 WHERE a.movie_id=m.id);") == 0,
+                            "AND mc.person_id=a.person_id AND mc.role_kind='lead_actor' AND mc.billing_order=1 WHERE a.movie_id=m.id) "
+                            "AND (SELECT p.gender FROM movie_credit k JOIN person p ON p.id=k.person_id WHERE k.movie_id=m.id AND k.role_kind='lead_actor' AND k.billing_order=1)=(SELECT s.gender FROM story_character s WHERE s.franchise_id=x.franchise_id LIMIT 1);") == 0,
                   "with the lead of each film as the hero");
+            CHECK(scalar(c, "SELECT count(*) FROM character_appearance a JOIN story_character s ON s.id=a.character_id JOIN person p ON p.id=a.person_id WHERE s.gender IS NULL OR s.gender<>p.gender;") == 0, "who is always a woman or always a man");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id=23 AND status='provisional';") == 1, "a provisional rule version");
             REQUIRE(check_all(c, why));
             const pc::QueryPage page = query(svc, "franchises");
@@ -838,7 +852,7 @@ namespace
         }
         for (const std::string& sql : triggers) CHECK(c.execute(sql.c_str()), "trigger: " + c.last_error());
         CHECK(c.execute("COMMIT;"), "commit: " + c.last_error());
-        CHECK(scalar(c, "SELECT count(*) FROM pragma_foreign_key_check;") == 0, "the schema 10 save is consistent");
+        CHECK(scalar(c, "SELECT count(*) FROM pragma_foreign_key_check;") == 0, "the schema 10 save is consistent: " + text_scalar(c, "SELECT \"table\"||' to '||parent||', '||count(*) FROM pragma_foreign_key_check;"));
         CHECK(scalar(c, "PRAGMA user_version;") == 10, "schema 10 file");
         return true;
     }
@@ -849,16 +863,20 @@ namespace
         const fs::path root11 = fresh_dir("fr003_src");
         std::string uuid;
         std::int64_t project = 0;
+        for (std::uint32_t seed = 2026U; project == 0 && seed < 2036U; ++seed)
         {
             ac::CareerService svc(root11);
-            REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major), why));
+            REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, seed), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
             project = create_project(svc, "Paper Lanterns", "action", "low", why);
             CHECK(project != 0, why);
             REQUIRE(staff_core(svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
             REQUIRE(advance_days(svc, 60, why));
+            // A game of that version knew no lent characters and no returns to cinemas: a world in which a rival already has one does not do.
+            if (scalar(c, "SELECT (SELECT count(*) FROM journal_line l JOIN account a ON a.id=l.account_id WHERE a.code='4850')+(SELECT count(*) FROM release_run WHERE kind='re_release' AND status NOT IN('planned','cancelled'));") > 0) project = 0;
         }
+        CHECK(project != 0, "a world without a crossover and without a return");
         const fs::path root10 = fresh_dir("fr003_t62");
         fs::create_directories(root10 / uuid);
         REQUIRE(downgrade_to_10(root11 / uuid / "career.sqlite3", root10 / uuid / "career.sqlite3", why));
@@ -876,7 +894,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 26, "upgraded to schema 24");
+        CHECK(scalar(c, "PRAGMA user_version;") == 27, "upgraded to schema 24");
         CHECK(text_scalar(c, digest) == before, "every title, entry, plan and snapshot is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE origin='generated_history';") >= 5, "series are found among the old films");
         REQUIRE(check_all(c, why));
@@ -1044,7 +1062,7 @@ namespace
         const ac::CommandResult second = on_film(*svc, ac::StudioAction::StartFilm, two.entity_id, "low");
         CHECK(second.ok && second.entity_id != project && character_in(c, second.entity_id, "lead_actor", 1) == s->hero, second.error);
         const std::int64_t film = second.entity_id;
-        REQUIRE(staff_core(*svc, film, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
+        REQUIRE(staff_core(*svc, film, free_person(c, "director"), free_person(c, "writer"), other_lead(c, s->star), why));
         REQUIRE(advance_until(*svc, [&] { return scalar(c, "SELECT count(*) FROM script_revision WHERE project_id=" + n(film) + ";") > 0; }, 200, why));
         const ac::CommandResult go = studio(*svc, ac::StudioAction::Greenlight, project_args(film));
         CHECK(go.ok, go.error);
@@ -1099,8 +1117,7 @@ namespace
             std::int64_t other = 0;
             if (recast == 1)
             {
-                other = free_person(c, "actor");
-                if (other == s->star) other = free_person(c, "actor", 1);
+                other = other_lead(c, s->star);
             }
             const std::int64_t project = greenlit_sequel(*svc, *s, recast == 1 ? other : s->star, "mid", why);
             CHECK(project != 0, why);
@@ -1149,7 +1166,7 @@ namespace
         if (!svc) return false;
         SqliteConnection& c = svc->writer();
         const std::int64_t home = home_market(*svc), me = player_of(*svc);
-        const std::int64_t other = free_person(c, "actor") == s->star ? free_person(c, "actor", 1) : free_person(c, "actor");
+        const std::int64_t other = other_lead(c, s->star);
         const ac::CommandResult mara = add_character(*svc, s->franchise, "Old Mara");
         CHECK(mara.ok, mara.error);
         const std::int64_t project = greenlit_sequel(*svc, *s, other, "low", why);
@@ -1295,7 +1312,7 @@ namespace
         CHECK(character_in(c, project, "lead_actor", 1) == s->hero && scalar(c, "SELECT franchise_id FROM story_character WHERE id=" + n(guest) + ";") == theirs, "both heroes are in it");
         CHECK(studio(*svc, ac::StudioAction::Announce, project_args(project)).ok, "announce");
         CHECK(scalar(c, "SELECT count(DISTINCT market_id) FROM audience_snapshot WHERE project_id=" + n(project) + ";") >= 1, "both audiences hear of it");
-        REQUIRE(staff_core(*svc, project, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
+        REQUIRE(staff_core(*svc, project, free_person(c, "director"), free_person(c, "writer"), other_lead(c, s->star), why));
         REQUIRE(advance_until(*svc, [&] { return scalar(c, "SELECT count(*) FROM script_revision WHERE project_id=" + n(project) + ";") > 0; }, 200, why));
         std::string reason;
         CHECK(c.execute("BEGIN;") && c.execute(("UPDATE crossover_permit SET state='ended' WHERE id=" + n(deal.entity_id) + ";").c_str()), c.last_error());

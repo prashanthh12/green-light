@@ -539,6 +539,11 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 - `franchise_phase.announced_at`, `ended_at` and `outcome` (`kept`, `broken` or `given_up`), and `franchise_film.planned_for`, the first day of the promised quarter.
 - `franchise_standing.reason` also knows `phase_kept`.
 
+**Women and men, and specialities (T7.11, migration `027_gender_and_specialities.sql`, ADR 0036):**
+
+- `person.gender` (`female` or `male`): set for everybody when a career is made or opened. `project_role.part_gender`: who a part is written for, empty for anyone. `story_character.gender`: who a character of a series is, empty until somebody played it or the player chose.
+- `person_speciality(person_id, genre_code, place, since)`: one to three genres for each person, `place` 1 first. Rows are only added.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |

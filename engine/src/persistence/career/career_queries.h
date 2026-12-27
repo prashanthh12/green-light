@@ -41,6 +41,7 @@ namespace greenlight::persistence::career
                                     // T6.8: cinebook_films, cinebook_countries, cinebook_days, cinebook_chains, cinebook_requests, cinebook_daily,
                                     // cinebook_records, cinebook_milestones
                                     // T6.10: effects_bids, effects_contracts, effects_films
+                                    // T7.11: person_specialities (entity_id: person)
                                     // T7.4: businesses (application/career/businesses.h, from the runtime), business_months (entity_id: ownership)
                                     // T7.3: finance_films, finance_dues, finance_entries (application/career/finance_reports.h, from the runtime)
                                     // T6.1: formats, format_networks, box_office_formats, movie_versions, mastering_jobs
@@ -56,6 +57,8 @@ namespace greenlight::persistence::career
         std::int64_t entity_id = 0; // market_history: market; filmography: person; movies: studio
         std::string format;         // CineBook: a screen format code; empty = all
         std::string language;       // CineBook: a language code; empty = all
+        std::string gender;         // people: female or male; empty = all (T7.11)
+        std::string genre;          // people: at home in this genre; empty = all (T7.11)
     };
 
     struct QueryPage

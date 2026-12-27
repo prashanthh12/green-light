@@ -394,7 +394,7 @@ namespace greenlight::persistence::career
                 if (pop_market <= 0 && !player_home_market(conn, pop_market)) return fail(error_message, conn.last_error());
                 const std::string m = std::to_string(pop_market);
                 q.select =
-                    "p.id,p.name,mk.code AS market_code,mk.name AS market_name,p.born_at,p.debut_at,p.status,p.stops_at,p.retired_at,"
+                    "p.id,p.name,p.gender,(SELECT group_concat(g.name, ', ' ORDER BY s.place) FROM person_speciality s JOIN genre g ON g.code=s.genre_code WHERE s.person_id=p.id) AS specialities,mk.code AS market_code,mk.name AS market_name,p.born_at,p.debut_at,p.status,p.stops_at,p.retired_at,"
                     "(COALESCE(p.retired_at,now.current_minute)-p.born_at)/525949 AS age,"
                     "(SELECT pf.profession FROM person_profession pf WHERE pf.person_id=p.id AND pf.is_primary=1) AS primary_profession,"
                     "(SELECT group_concat(pf.profession, ',' ORDER BY pf.profession) FROM person_profession pf WHERE pf.person_id=p.id) AS professions,"
@@ -411,6 +411,8 @@ namespace greenlight::persistence::career
                 {
                     add_text_param_filter(q, "EXISTS(SELECT 1 FROM person_profession pf WHERE pf.person_id=p.id AND pf.profession=?)", r.role);
                 }
+                if (!r.gender.empty()) add_text_param_filter(q, "p.gender=?", r.gender);
+                if (!r.genre.empty()) add_text_param_filter(q, "EXISTS(SELECT 1 FROM person_speciality s WHERE s.person_id=p.id AND s.genre_code=?)", r.genre);
                 add_text_filter(q, "p.name", r.text);
                 q.sorts = {{"name", "p.name COLLATE NOCASE"}, {"popularity", "popularity"}, {"born", "p.born_at"},
                            {"credits", "credits"}, {"debut", "p.debut_at"}, {"retired", "p.retired_at"}};
@@ -613,7 +615,7 @@ namespace greenlight::persistence::career
             if (r.kind == "project_roles")
             {
                 q.select =
-                    "ro.id,ro.project_id,ro.role_kind,ro.billing_order,ro.required,"
+                    "ro.id,ro.project_id,ro.role_kind,ro.billing_order,ro.required,ro.part_gender,"
                     "k.id AS contract_id,k.person_id,(SELECT p.name FROM person p WHERE p.id=k.person_id) AS person_name,k.fee_minor,k.status AS contract_status,"
                     "o.id AS offer_id,o.person_id AS offer_person_id,(SELECT p.name FROM person p WHERE p.id=o.person_id) AS offer_person_name,"
                     "s.share_bp,s.share_from,s.paid_minor AS share_paid_minor,o.share_bp AS offer_share_bp,o.share_from AS offer_share_from,"
@@ -2272,7 +2274,7 @@ namespace greenlight::persistence::career
             {
                 if (r.entity_id <= 0) return fail(error_message, "franchise_characters requires entity_id (franchise).");
                 q.select =
-                    "c.id,c.franchise_id,c.name,c.created_at,(SELECT count(*) FROM character_appearance a WHERE a.character_id=c.id) AS films,"
+                    "c.id,c.franchise_id,c.name,c.gender,c.created_at,(SELECT count(*) FROM character_appearance a WHERE a.character_id=c.id) AS films,"
                     "(SELECT count(*) FROM character_appearance a WHERE a.character_id=c.id AND a.role_kind='lead_actor') AS leads,"
                     "(SELECT count(DISTINCT a.person_id) FROM character_appearance a WHERE a.character_id=c.id) AS performers," +
                     last_performer("c.id", "a.person_id") + " AS performer_id," + last_performer("c.id", "p.name") + " AS performer_name," + last_performer("c.id", "p.status") +
@@ -2581,7 +2583,7 @@ namespace greenlight::persistence::career
                 const std::string films =
                     "FROM movie_credit mc JOIN public_release hr ON hr.movie_id=mc.movie_id WHERE mc.person_id=p.id";
                 q.select =
-                    "p.id,p.name,p.status,p.born_at,p.debut_at,p.stops_at,p.retired_at,(COALESCE(p.retired_at,now.current_minute)-p.born_at)/525949 AS age,"
+                    "p.id,p.name,p.gender,(SELECT group_concat(g.name, ', ' ORDER BY s.place) FROM person_speciality s JOIN genre g ON g.code=s.genre_code WHERE s.person_id=p.id) AS specialities,p.status,p.born_at,p.debut_at,p.stops_at,p.retired_at,(COALESCE(p.retired_at,now.current_minute)-p.born_at)/525949 AS age,"
                     "(SELECT i.detail FROM industry_change i WHERE i.person_id=p.id AND i.kind='newcomer') AS came_from,(SELECT i.at_minute FROM industry_change i WHERE i.person_id=p.id AND i.kind='newcomer') AS came_at,"
                     "(SELECT i.company_id FROM industry_change i WHERE i.person_id=p.id AND i.kind='studio_founded') AS founded_id,"
                     "(SELECT c.name FROM industry_change i JOIN company c ON c.id=i.company_id WHERE i.person_id=p.id AND i.kind='studio_founded') AS founded_name,mk.id AS market_id,mk.code AS market_code,mk.name AS market_name,"
@@ -2601,6 +2603,20 @@ namespace greenlight::persistence::career
                 q.sorts = {{"id", "p.id"}};
                 q.default_sort = "id";
                 q.tiebreak = "p.id";
+                return true;
+            }
+            if (r.kind == "person_specialities")
+            {
+                // The kinds of film somebody is at home in, with what the public has seen of them there.
+                if (r.entity_id <= 0) return fail(error_message, "person_specialities requires entity_id (person).");
+                const std::string films = "FROM movie_credit mc JOIN movie mv ON mv.id=mc.movie_id JOIN public_release hr ON hr.movie_id=mv.id WHERE mc.person_id=s.person_id AND s.genre_code IN(mv.genre_code,mv.second_genre_code)";
+                q.select = "s.genre_code AS genre,g.name AS genre_name,s.place,s.since,(SELECT count(DISTINCT mv.id) " + films + ") AS films,"
+                           "(SELECT CAST(round(avg(x.score)) AS INTEGER) FROM (SELECT max(hr.audience_score) AS score " + films + " GROUP BY mv.id) x) AS avg_score";
+                q.from = "person_speciality s JOIN genre g ON g.code=s.genre_code";
+                add_int_filter(q, "s.person_id=?", r.entity_id);
+                q.sorts = {{"place", "s.place"}};
+                q.default_sort = "place";
+                q.tiebreak = "s.place";
                 return true;
             }
             if (r.kind == "person_popularity")

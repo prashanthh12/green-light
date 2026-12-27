@@ -130,6 +130,7 @@ const TOPICS := [
 		"All films you are making. Choose one on the left; on the right is everything about it.",
 		"- New Film starts a film of your own: its genres, how many people act in it, and the names of the characters. Director Pitches shows ideas that directors bring you.",
 		"- Open Casting shows every part and who could take it. Choose somebody, choose what you offer, and see how likely they say yes.",
+		"- You decide whether a part is for a woman, for a man or for anyone. People work a little better in a kind of film they specialise in; Specialists only shows just them.",
 		"- How It Is Made decides what the film costs. Four things count: the crew, the sets, the places and the days. Nothing is spent before the green light.",
 		"- Films come in six sizes, from tiny to giant. Large ones look better, need more people in the cinemas, and lose more when they fail.",
 		"- Further down come the script, visual effects, posters and trailers, cinema formats, and the release.",
@@ -197,9 +198,16 @@ const TOPICS := [
 	{"key": "Talent", "title": "Talent", "group": "The pages", "page": "Talent", "text": [
 		"Directors, writers, actors and crew. Search for a name, or sort by a column.",
 		"- Popularity is different in each country. Choose the country at the top.",
-		"- Wishlist holds people you would like to work with. It shows who is free, what they ask today and which open parts of your films suit them, and you can make an offer from there. Nobody else sees it.",
-		"- You get a letter when somebody on it is free again, or is about to stop working.",
+		"- Everybody specialises in one or two kinds of film. In a film of such a kind they work a little better than elsewhere. Good films of another kind can teach them that too.",
+		"- The lists at the top show only women or men, or only people who are at home in one genre.",
+		"- Add to Wishlist keeps somebody in mind. The Wishlist page shows them all.",
 		"- A profile shows somebody's films, prizes and dates. How good they really are is not written anywhere; their films tell you."]},
+	{"key": "Wishlist", "title": "Wishlist", "group": "The pages", "page": "Wishlist", "text": [
+		"The people you would like to work with. Nobody else sees this list.",
+		"- It shows who is free, what they ask today, what they specialise in, and which open parts of your films suit them. Offer a Part leads to an offer.",
+		"- Put people on it on the Talent page, on their profile, or with the star when you cast a film.",
+		"- The lists at the top choose a profession, women or men, a speciality, or only those who are free now.",
+		"- You get a letter when somebody on it is free again, learns a new kind of film, or is about to stop working."]},
 	{"key": "Film Library", "title": "Film Library", "group": "The pages", "page": "Film Library", "text": [
 		"Every film of this world, old and new, with its total collection in all countries.",
 		"Double-click a film for its cast, its reviews, its box office and its prizes."]},

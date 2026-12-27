@@ -7,7 +7,7 @@ extends Node
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
-# --career-part=countries, making, wishes, casting, shares, crew, publicity, economy, businesses, saves or settings runs only that part, which starts a career of its own.
+# --career-part=countries, making, wishes, people, casting, shares, crew, publicity, economy, businesses, saves or settings runs only that part, which starts a career of its own.
 # --career-keep leaves the careers of the run where they are; --career-part=finances then looks at the first of them.
 # Exit code = number of failed checks.
 
@@ -132,6 +132,8 @@ func _run_all() -> void:
 			await _run_making()
 		elif _part == "wishes":
 			await _run_wishes()
+		elif _part == "people":
+			await _run_people()
 		elif _part == "casting":
 			await _run_casting()
 		elif _part == "shares":
@@ -326,6 +328,7 @@ func _run_all() -> void:
 	await _run_countries()
 	await _run_making()
 	await _run_wishes()
+	await _run_people()
 	await _run_casting()
 	await _run_shares()
 	await _run_crew()
@@ -2025,6 +2028,8 @@ func _run_rights(uuid: String) -> void:
 	for n in client.query({"kind": "rights_talks", "role": "waiting", "limit": 50}).get("rows", []):
 		await _wait(client.studio_command("decline_rights", {"negotiation_id": int(n.get("id", 0))}, _cb))
 	var trouble: PackedStringArray = []
+	# In some worlds the film did so badly that no brand wants its name on anything. Then the dialog says so, and there is nothing to send.
+	var unwanted := 0
 	for scale in [1.3, 1.0]:
 		UiSettings.apply_scale(tree, scale)
 		hq.open_rights(movie)
@@ -2041,7 +2046,10 @@ func _run_rights(uuid: String) -> void:
 			await _free_buyer(page)
 			var q: Dictionary = page._d_quote
 			var low := int(q.get("low_minor", 0))
-			if String(q.get("problem", "")) != "" or int(q.get("high_minor", 0)) <= low or page._dialog.get_ok_button().disabled or page._d_fee.value <= 0:
+			if _seed != USUAL_SEED and kind == "merchandise" and String(q.get("problem", "")).ends_with("sees too little in these rights to make a deal.") and page._dialog.get_ok_button().disabled and page._d_problem.visible:
+				unwanted += 1
+				print("[INFO] no brand wants this film: %s" % q.get("problem", ""))
+			elif String(q.get("problem", "")) != "" or int(q.get("high_minor", 0)) <= low or page._dialog.get_ok_button().disabled or page._d_fee.value <= 0:
 				trouble.append("%s has no quote: %s (%d to %d, asks %s, button %s)" % [kind, q.get("problem", q.get("error", "")), low, int(q.get("high_minor", 0)), str(page._d_fee.value), "off" if page._dialog.get_ok_button().disabled else "on"])
 			if scale == 1.0:
 				await _shot("84_rights_offer_%s" % kind)
@@ -2058,7 +2066,7 @@ func _run_rights(uuid: String) -> void:
 	var refused: bool = page._dialog.get_ok_button().disabled and page._d_problem.visible and page._d_problem.text != ""
 	page._dialog.hide()
 	_check("GD-T6-024", "the offer dialog fits for all three rights at 100% and 130% and quotes a range; a higher royalty lowers the advance; no market, no offer",
-		movie > 0 and trouble.is_empty() and refused and modest > 0 and greedy < modest,
+		movie > 0 and trouble.is_empty() and refused and ((unwanted == 0 and modest > 0 and greedy < modest) or (unwanted == 2 and modest == 0)),
 		"movie=%d modest=%d greedy=%d refused=%s trouble=%s" % [movie, modest, greedy, refused, ", ".join(trouble)])
 
 	# Music: ask for more than the label pays, sign its answer, receive half of the advance.
@@ -2567,6 +2575,7 @@ func _run_franchises(uuid: String) -> void:
 	page.open_ask(int(meeting.get("id", 0)))
 	await _frames(3)
 	var ask_fits := _dialog_fits(page._ask_dialog)
+	var worth_then := int(client.native.get_crossover_quote(int(meeting.get("id", 0))).get("low_minor", 0))
 	await _shot("108_crossover_ask")
 	page._a_fee.value = maxf(1.0, page._a_fee.value * 0.8)
 	page._send_ask()
@@ -2599,13 +2608,19 @@ func _run_franchises(uuid: String) -> void:
 		page._confirm.hide()
 		await _until(func() -> bool: return saving or str(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash, 120 if too_poor else 600)
 	too_poor = too_poor or saving
-	if too_poor:
+	# Or a new film of that series left cinemas since the offer was sent. Its characters are worth far more now, and the offer is an insult.
+	var worth_now := int(client.native.get_crossover_quote(int(meeting.get("id", 0))).get("low_minor", 0))
+	var insulted: bool = _seed != USUAL_SEED and answered == "declined" and worth_then > 0 and worth_now > worth_then * 2
+	if insulted:
+		print("[INFO] the characters of the other studio went from %d to %d while it thought about the offer" % [worth_then, worth_now])
+		too_poor = true
+	elif too_poor:
 		print("[INFO] too poor for the characters of another studio%s" % (", and saving for the sequel" if saving else ""))
 	talk = client.query({"kind": "crossover_talks", "limit": 1}).get("rows", [{}])[0]
 	var paid := cash - int(client.summary().get("cash_minor", 0))
 	_check("GD-T6-033", "a crossover needs the other studio's permission: a low offer is answered with a price, and signing pays exactly that",
-		ask_fits and answered == "mine" and ((str(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0))) or (too_poor and talk.get("permit_state") == null and paid == 0)),
-		"fits=%s answered=%s talk=%s paid=%d free=%s" % [ask_fits, answered, str(talk), paid, str(client.summary().get("available_text", ""))])
+		ask_fits and (answered == "mine" or insulted) and ((str(talk.get("permit_state", "")) == "active" and paid > 0 and paid == int(talk.get("paid_minor", 0))) or (too_poor and talk.get("permit_state") == null and paid == 0)),
+		"fits=%s answered=%s worth=%d then %d talk=%s paid=%d free=%s" % [ask_fits, answered, worth_then, worth_now, str(talk), paid, str(client.summary().get("available_text", ""))])
 
 	await _franchise_sequel(hq, id, project, int(lead.get("performer_id", 0)) if lead.get("performer_id") != null else 0)
 
@@ -2668,7 +2683,7 @@ func _run_franchises(uuid: String) -> void:
 	UiSettings.apply_scale(tree, 1.0)
 	await _frames(2)
 	_check("GD-T6-036", "franchise mail and Home's next steps open Franchises, the calendar names every event, and the page and its dialogs fit at 100% and 130% with no figure cut",
-		letters >= 2 and linked == letters and _mail_count("franchise.crossover_offer") >= 1 and _mail_count("franchise.hopes") == 1 and (too_poor or (dates > 0 and steps.size() >= 1)) and unnamed.is_empty() and crowded.is_empty(),
+		letters >= 2 and linked == letters and (insulted or _mail_count("franchise.crossover_offer") >= 1) and _mail_count("franchise.hopes") == 1 and (too_poor or (dates > 0 and steps.size() >= 1)) and unnamed.is_empty() and crowded.is_empty(),
 		"mail=%d linked=%d offers=%d hopes=%d dates=%d steps=%d unnamed=%s crowded=%s" % [letters, linked, _mail_count("franchise.crossover_offer"),
 			_mail_count("franchise.hopes"), dates, steps.size(), ", ".join(unnamed), ", ".join(crowded)])
 	await _run_catalogue(hq)
@@ -3975,9 +3990,10 @@ func _run_wishes() -> void:
 	# ---- The wishlist
 	hq.open_wishlist()
 	await _frames(3)
-	if not _says(hq.talent(), "People you would like to work with"):
+	if hq.current_page_name() != "Wishlist" or not _says(hq.wishlist(), "People you would like to work with"):
 		faults.append("an empty list explains nothing")
-	hq.talent().show_tab("Everybody")
+	if not _press(hq.wishlist(), "Find People") or hq.current_page_name() != "Talent":
+		faults.append("Find People leads to %s" % hq.current_page_name())
 	await _frames(2)
 	var page = hq.talent()
 	var stars: Array = client.query({"kind": "people", "role": "actor", "state": "working", "sort": "popularity", "ascending": false, "limit": 6}).get("rows", [])
@@ -3989,27 +4005,28 @@ func _run_wishes() -> void:
 		if int(row.get("id", 0)) == actor:
 			page.table.row_selected.emit(row)
 	page._wish_btn.pressed.emit()
-	await _until(func() -> bool: return hq.talent().wishes.size() == 1 and not client.is_busy())
-	if page._wish_btn.text != "Remove from Wishlist" or int(hq.talent().wishes[0].get("person_id", 0)) != actor:
-		faults.append("the button puts %s on the list and says %s" % [str(hq.talent().wishes), page._wish_btn.text])
+	var wished := func() -> Array: return client.native.get_wishes().get("people", [])
+	await _until(func() -> bool: return wished.call().size() == 1 and not client.is_busy())
+	if page._wish_btn.text != "Remove from Wishlist" or int(wished.call()[0].get("person_id", 0)) != actor:
+		faults.append("the button puts %s on the list and says %s" % [str(wished.call()), page._wish_btn.text])
 	hq.show_person(int(writer.get("id", 0)))
 	await _frames(3)
 	if not _press(hq._profile, "Add to Wishlist"):
 		faults.append("no button on a profile")
-	await _until(func() -> bool: return hq.talent().wishes.size() == 2 and _has_button(hq._profile, "Remove from Wishlist"))
+	await _until(func() -> bool: return wished.call().size() == 2 and _has_button(hq._profile, "Remove from Wishlist"))
 	await _shot("200_wish_on_a_profile")
 	hq._profile.hide()
 	for scale in [1.3, 1.0]:
 		UiSettings.apply_scale(get_tree(), scale)
 		hq.open_wishlist(actor)
 		await _frames(4)
-		if not hq.layout_fits() or not _inside(hq.talent()):
+		if not hq.layout_fits() or not _inside(hq.wishlist()):
 			faults.append("the list at %d%%" % int(scale * 100.0))
 		await _shot("201_wishlist_%d" % int(scale * 100.0))
-	page = hq.talent()
-	if page._tabs.get_tab_title(1) != "Wishlist (2)" or _card_of(page, actor) == null or not _says(_card_of(page, actor), "None of your films has an open part"):
-		faults.append("two wishes and no film: %s" % page._tabs.get_tab_title(1))
-	_check("GD-T7-046", "people go on the wishlist from the talent page and from their profile; it says how they stand, and fits at 100% and 130%", faults.is_empty(), "; ".join(faults))
+	page = hq.wishlist()
+	if page.shown().size() != 2 or not _says(page, "2 of at most") or _card_of(page, actor) == null or not _says(_card_of(page, actor), "None of your films has an open part"):
+		faults.append("two wishes and no film: %s" % page._count.text)
+	_check("GD-T7-046", "the wishlist has a page of its own; people go on it from the talent page and from their profile; it says how they stand, and fits at 100% and 130%", faults.is_empty(), "; ".join(faults))
 
 	# ---- An offer that begins there
 	faults.clear()
@@ -4023,7 +4040,7 @@ func _run_wishes() -> void:
 	await _frames(4)
 	await _shot("202_parts_for_a_wish")
 	var parts: Array = client.native.get_wish_parts(actor).get("parts", [])
-	if parts.is_empty() or not _press(_card_of(hq.talent(), actor), "Offer…"):
+	if parts.is_empty() or not _press(_card_of(hq.wishlist(), actor), "Offer…"):
 		faults.append("no part to offer: %s" % str(parts))
 	await _frames(4)
 	var desk = hq._productions._view if hq._productions != null else null
@@ -4191,6 +4208,207 @@ func _run_wishes() -> void:
 	UiSettings.apply_scale(get_tree(), 1.0)
 	await _wait(client.close_career(_cb))
 	UiSettings.forget_career(uuid)
+
+
+# ------------------------------------------------------------- T7.11 women and men, specialities, and the wishlist as a page
+
+# Looks at people the way a player does: on the list, on a profile, on the wishlist, when a film gets its characters and when it is cast.
+func _run_people() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Copper Lamp Films", "founder_name": "Ira Quill", "home_market_code": "IND",
+		"start_year": 2026, "capital_tier": "major", "world_size": "tiny", "seed": 2036}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T7-050", "career created for the people", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	var faults: PackedStringArray = []
+
+	# ---- The list and the profile
+	for scale in [1.3, 1.0]:
+		var at := "%d" % int(scale * 100.0)
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Talent")
+		await _frames(4)
+		var list = hq.talent().table
+		if not hq.layout_fits() or not _inside(hq.talent()) or not _cut_values(hq).is_empty() or _scrolls_sideways(list) > 0:
+			faults.append("the list at %s%%: %s" % [at, ", ".join(_cut_values(hq))])
+		await _shot("220_talent_%s" % at)
+		for who in ["female", "male"]:
+			_choose_in(hq.talent(), "Gender", 1 if who == "female" else 2)
+			await _frames(3)
+			if list.rows().is_empty() or list.rows().any(func(x: Dictionary) -> bool: return String(x.get("gender", "")) != who):
+				faults.append("only %s: %d rows" % [who, list.rows().size()])
+		_choose_in(hq.talent(), "Gender", 0)
+		var kinds: OptionButton = _choose_in(hq.talent(), "Specialises in", 4)
+		await _frames(3)
+		var kind_name := kinds.get_item_text(4)
+		if list.rows().is_empty() or list.rows().any(func(x: Dictionary) -> bool: return not kind_name in String(x.get("specialities", "")).split(", ")):
+			faults.append("specialists of %s: %d rows" % [kind_name, list.rows().size()])
+		await _shot("221_specialists_%s" % at)
+		var known: Dictionary = list.rows()[0]
+		hq.show_person(int(known.get("id", 0)))
+		await _frames(4)
+		var says := "female" if String(known.get("gender", "")) == "female" else "male"
+		if not _says(hq._profile, ", %s, " % says) or not _says(hq._profile, "Specialises in") or not _says(hq._profile, kind_name) or not _dialog_fits(hq._profile):
+			faults.append("the profile of %s at %s%%" % [str(known), at])
+		await _shot("222_profile_%s" % at)
+		hq._profile.hide()
+	_check("GD-T7-050", "everybody is a woman or a man and specialises in some genres: the list shows and filters both, the profile says both, and everything fits at 100% and 130%", faults.is_empty(), "; ".join(faults))
+
+	# ---- The filters of the wishlist
+	faults.clear()
+	var wanted: Array = client.query({"kind": "people", "role": "actor", "gender": "female", "state": "working", "sort": "popularity", "ascending": false, "limit": 2}).get("rows", [])
+	wanted.append_array(client.query({"kind": "people", "role": "actor", "gender": "male", "state": "working", "sort": "popularity", "ascending": false, "limit": 2}).get("rows", []))
+	wanted.append_array(client.query({"kind": "people", "role": "director", "gender": "male", "state": "working", "sort": "popularity", "ascending": false, "limit": 1}).get("rows", []))
+	for w in wanted:
+		hq.toggle_wish(int(w.get("id", 0)), String(w.get("name", "")), true)
+		await _until(func() -> bool: return not client.is_busy())
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_wishlist()
+		await _frames(4)
+		if not hq.layout_fits() or not _inside(hq.wishlist()):
+			faults.append("the page at %d%%" % int(scale * 100.0))
+		await _shot("223_wishlist_%d" % int(scale * 100.0))
+	var page = hq.wishlist()
+	var left := func() -> Array: return page.shown().map(func(w: Dictionary) -> int: return int(w.get("person_id", 0)))
+	if left.call().size() != 5:
+		faults.append("%d of 5 people" % left.call().size())
+	_choose_in(page, "Gender", 1)
+	if left.call().size() != 2 or page._list.get_child_count() != 2:
+		faults.append("women: %s" % str(left.call()))
+	_choose_in(page, "Profession", 2)
+	await _frames(2)
+	if not left.call().is_empty() or not _press(page, "Show Everybody") or left.call().size() != 5:
+		faults.append("women who direct: %s" % str(left.call()))
+	_choose_in(page, "Profession", 2)
+	if left.call() != [int(wanted[4].get("id", 0))]:
+		faults.append("directors: %s" % str(left.call()))
+	_choose_in(page, "Profession", 0)
+	var fields: Dictionary = {}
+	for w in page.wishes:
+		for code in String(w.get("genres", "")).split(",", false):
+			fields[code] = int(fields.get(code, 0)) + 1
+	for i in page.genre.item_count:
+		var code := String(page.genre.get_item_metadata(i))
+		_choose_in(page, "Specialises in", i)
+		if code != "" and left.call().size() != int(fields.get(code, 0)):
+			faults.append("%s: %d of %d" % [code, left.call().size(), int(fields.get(code, 0))])
+	_choose_in(page, "Specialises in", 0)
+	_choose_in(page, "Order", 1)
+	var fame := 1 << 30
+	for w in page.shown():
+		if int(w.get("fame", 0)) > fame:
+			faults.append("the order by fame")
+		fame = int(w.get("fame", 0))
+	hq.open_wishlist(int(wanted[0].get("id", 0)))
+	await _frames(3)
+	if not _says(_card_of(hq.wishlist(), int(wanted[0].get("id", 0))), "Specialises in %s." % wanted[0].get("specialities", "")) or not _says(_card_of(hq.wishlist(), int(wanted[0].get("id", 0))), ", female, "):
+		faults.append("a card does not say who it is")
+	_check("GD-T7-051", "the wishlist is filtered by profession, women or men, speciality and who is free, and put in order", faults.is_empty(), "; ".join(faults))
+
+	# ---- Characters and casting
+	faults.clear()
+	hq.show_page_named("Productions")
+	await _frames(2)
+	hq._productions.open_new_film()
+	await _frames(3)
+	var film = hq._productions._view
+	film.title_edit.text = "Two Sisters and a Boat"
+	for i in film.genre.item_count:
+		if String(film.genre.get_item_metadata(i)) == "drama":
+			film.genre.select(i)
+	film._kind_changed()
+	film.steppers["lead_actor"].set_value(2)
+	film.steppers["supporting_actor"].set_value(2)
+	film._cast_changed()
+	await _frames(2)
+	film.part_picks[0].select(1)
+	film.part_picks[0].item_selected.emit(1)
+	for _i in 3:
+		film.suggest_names()
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		await _frames(4)
+		if not hq.layout_fits() or not _inside(film):
+			faults.append("the new film at %d%%" % int(scale * 100.0))
+		(film._columns.get_parent().get_parent() as ScrollContainer).ensure_control_visible(film.part_picks[3])
+		await _frames(2)
+		await _shot("224_characters_%d" % int(scale * 100.0))
+	var plan: Dictionary = film.args()
+	if (plan.get("genders", []) as Array).size() != 4 or String(plan["genders"][0]) != "female" or "" in plan["genders"]:
+		faults.append("suggested %s for %s" % [str(plan.get("genders")), str(plan.get("characters"))])
+	film.create()
+	await _until(func() -> bool: return hq._productions._view != film and not client.is_busy())
+	var project := int(hq.selected_project_id)
+	var lead := _one_part(project, "lead_actor", 1)
+	if String(lead.get("part_gender", "")) != "female" or String(lead.get("character_name", "")) != String(plan["characters"][0]):
+		faults.append("kept as %s" % str(lead))
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		hq._productions.open_casting(project, int(lead.get("id", 0)))
+		await _frames(4)
+		if not hq.layout_fits() or not _inside(hq._productions._view):
+			faults.append("casting at %d%%" % int(scale * 100.0))
+		await _shot("225_casting_a_woman_%d" % int(scale * 100.0))
+	var desk = hq._productions._view
+	var only := func(who: String) -> bool: return not desk.desk.get("people", []).is_empty() and desk.desk.get("people", []).all(func(x: Dictionary) -> bool: return String(x.get("gender", "")) == who)
+	if not only.call("female") or desk.who_pick.visible or not _says(desk, "Female, specialises in "):
+		faults.append("a part for a woman is offered to others")
+	desk.home_check.button_pressed = true
+	await _frames(2)
+	if not desk.desk.get("people", []).all(func(x: Dictionary) -> bool: return int(x.get("home_bp", 0)) > 0 and "Drama" in String(x.get("specialities", "")).split(", ")):
+		faults.append("specialists only")
+	desk.home_check.button_pressed = false
+	# Somebody found by name who cannot have it: the page says why.
+	await _find_person(desk, wanted[2])
+	if desk.desk.get("people", []).size() != 1 or not _says(desk, "This part is written for a woman") or desk.fee_pct != null:
+		faults.append("a man for a woman's part: %s" % str(desk.desk.get("people", [])))
+	desk.search.text = ""
+	desk.busy_check.button_pressed = false
+	desk.write_part_for("male")
+	await _until(func() -> bool: return String(_one_part(project, "lead_actor", 1).get("part_gender", "")) == "male" and not client.is_busy())
+	if not only.call("male"):
+		faults.append("a part for a man")
+	desk.write_part_for("")
+	await _until(func() -> bool: return _one_part(project, "lead_actor", 1).get("part_gender") == null and not client.is_busy())
+	if not desk.who_pick.visible or only.call("male") or only.call("female"):
+		faults.append("a part for anyone")
+	desk.who_pick.select(1)
+	desk._restart()
+	await _frames(2)
+	if not only.call("female"):
+		faults.append("only women for a part that anyone can play")
+	await _shot("226_casting_anyone")
+	desk.set_order("kind")
+	await _frames(2)
+	if desk.desk.get("people", []).is_empty() or int(desk.desk["people"][0].get("home_bp", 0)) == 0:
+		faults.append("who knows the genre does not come first")
+	_check("GD-T7-052", "characters are women or men: suggested names fit, a part is written for either or for anyone, casting asks only who fits, says why others do not, and finds specialists", faults.is_empty(), "; ".join(faults))
+
+	# ---- A page that is left before its answer comes
+	hq.show_page_named("Wishlist")
+	hq.wishlist()._submit("name_character", {"role_id": 987654321, "title": "Nobody"}, "Named")
+	hq.show_page_named("Home")
+	await _until(func() -> bool: return not client.is_busy())
+	_check("GD-T7-053", "an order that is refused is still told when its page was left meanwhile", app._toast.text == "This part does not exist.", app._toast.text)
+	UiSettings.apply_scale(get_tree(), 1.0)
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)
+
+
+# Picks the line of a choice list, found by its spoken name, the way a player does.
+func _choose_in(under: Node, spoken: String, index: int) -> OptionButton:
+	for o in under.find_children("*", "OptionButton", true, false):
+		if o.accessibility_name == spoken and not o.is_queued_for_deletion():
+			o.select(index)
+			o.item_selected.emit(index)
+			return o
+	push_error("no choice called %s" % spoken)
+	return null
 
 
 func _says_button(under: Node, part: String) -> bool:

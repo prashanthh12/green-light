@@ -700,18 +700,19 @@ namespace
     }
 
     /** Somebody who can be hired for a small film: working, free, and not about to stop. */
-    std::int64_t able(ac::CareerService& svc, const std::string& profession, const std::string& not_in = "0")
+    std::int64_t able(ac::CareerService& svc, const std::string& profession, const std::string& not_in = "0", std::int64_t role = 0)
     {
+        // A part of a series can be written for a woman or for a man (T7.11).
         return scalar(svc.writer(), "SELECT p.id FROM person p JOIN person_profession f ON f.person_id=p.id AND f.profession='" + profession + "' WHERE p.status='active' AND p.stops_at IS NULL "
                                     "AND NOT EXISTS(SELECT 1 FROM talent_contract k WHERE k.person_id=p.id AND k.status='active') AND NOT EXISTS(SELECT 1 FROM talent_offer o WHERE o.person_id=p.id AND o.status='pending') "
-                                    "AND p.id NOT IN(" + not_in + ") "
+                                    "AND p.id NOT IN(" + not_in + ") AND NOT EXISTS(SELECT 1 FROM project_role r WHERE r.id=" + n(role) + " AND r.part_gender<>p.gender) "
                                     "ORDER BY (SELECT max(x.rating) FROM person_popularity x WHERE x.person_id=p.id),p.id LIMIT 1;");
     }
 
     /** Signs a director, a writer and a lead: three different people whom a small studio can pay. */
     bool staff_small(ac::CareerService& svc, std::int64_t film, std::string& why)
     {
-        const std::int64_t director = able(svc, "director"), writer = able(svc, "writer", n(director)), lead = able(svc, "actor", n(director) + "," + n(writer));
+        const std::int64_t director = able(svc, "director"), writer = able(svc, "writer", n(director)), lead = able(svc, "actor", n(director) + "," + n(writer), role_of(svc.writer(), film, "lead_actor", 1));
         return staff_core(svc, film, director, writer, lead, why);
     }
 
@@ -754,7 +755,7 @@ namespace
         ac::CareerService svc(fresh_dir("wp002")), other(fresh_dir("wp002_twin"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 26 && scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38 AND status='provisional';") == 1, "migration 026 is the latest");
+        CHECK(pc::latest_career_schema_version() == 27 && scalar(c, "PRAGMA user_version;") == 27 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38 AND status='provisional';") == 1, "migration 026 is the latest");
         const std::int64_t film = create_project(svc, "Paper Moon Hotel", "drama", "mid", why), player = player_of(svc), home = home_market(svc);
         REQUIRE(film != 0);
         REQUIRE(twin(svc, g_test_dir / "wp002_twin", other, why));
@@ -979,8 +980,10 @@ namespace
         CHECK(no(announce_phase(svc, s.phase, {{one.entity_id, late}}), "2 to 8 films") && no(announce_phase(svc, s.phase, {{one.entity_id, late}, {one.entity_id, late}}), "only once") && no(announce_phase(svc, s.phase, {{one.entity_id, late}, {s.first, late}}), "still to come"), "which films");
         CHECK(no(announce_phase(svc, s.phase, {{one.entity_id, late + kDay}, {two.entity_id, late}}), "quarter of a year") && no(announce_phase(svc, s.phase, {{one.entity_id, ac::quarter_of(soon - 100 * kDay)}, {two.entity_id, late}}), "cannot be ready") &&
                   no(announce_phase(svc, s.phase, {{one.entity_id, late}, {two.entity_id, ac::quarter_of(now + 11 * 365 * kDay)}}), "years ahead") && no(announce_phase(svc, s.phase, {{one.entity_id, late}, {two.entity_id, soon}}), "cannot come before it"), "which quarters");
-        CHECK(no(announce_phase(svc, 999'999, films), "not found") && no(announce_phase(svc, scalar(c, "SELECT id FROM franchise_phase ORDER BY id LIMIT 1;") == s.phase ? 999'999 : 1, films), "not found"), "which phase");
-        CHECK(scalar(c, "SELECT count(*) FROM franchise_film WHERE planned_for IS NOT NULL;") == 0, "nothing was promised by any of these");
+        CHECK(no(announce_phase(svc, 999'999, films), "not found"), "which phase");
+        const std::int64_t rivals = scalar(c, "SELECT COALESCE(min(id),0) FROM franchise_phase WHERE franchise_id<>" + n(s.franchise) + ";"); // a rival may have one by now
+        CHECK(rivals == 0 || no(announce_phase(svc, rivals, films), "another studio"), "not a rival's phase");
+        CHECK(scalar(c, "SELECT count(*) FROM franchise_film WHERE planned_for IS NOT NULL AND franchise_id=" + n(s.franchise) + ";") == 0, "nothing was promised by any of these");
         const ac::CommandResult told = announce_phase(svc, s.phase, films);
         CHECK(told.ok && scalar(c, "SELECT count(*) FROM franchise_film WHERE phase_id=" + n(s.phase) + " AND announced_at IS NOT NULL AND planned_for IS NOT NULL;") == 2, "announced: " + told.error);
         CHECK(!announce_phase(svc, s.phase, films).ok && no(plan_film(svc, s.franchise, "Too Late", "sequel", s.phase), "public already") && no(change_plan(svc, one.entity_id, "Another Title", "", "", s.phase), "The title stays") &&
@@ -1006,7 +1009,7 @@ namespace
 
         // Dropping a promised film breaks the promise. The phase ends with the last film.
         CHECK(on_film(svc, ac::StudioAction::DropFilm, two.entity_id).ok && scalar(c, "SELECT count(*) FROM franchise_standing WHERE reason='dropped_plan' AND film_id=" + n(two.entity_id) + ";") == 1, "it costs standing");
-        CHECK(scalar(c, "SELECT count(*) FROM franchise_phase WHERE ended_at IS NOT NULL;") == 0, "one film is still to come");
+        CHECK(scalar(c, "SELECT count(*) FROM franchise_phase WHERE ended_at IS NOT NULL AND id=" + n(s.phase) + ";") == 0, "one film is still to come");
         CHECK(studio(svc, ac::StudioAction::CancelProject, project_args(made.entity_id)).ok && on_film(svc, ac::StudioAction::DropFilm, one.entity_id).ok, "that one too");
         CHECK(text_scalar(c, "SELECT outcome FROM franchise_phase WHERE id=" + n(s.phase) + ";") == "given_up", "nothing came of it");
         REQUIRE(advance_days(svc, 2, why));
@@ -1127,7 +1130,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38;") == 1, "upgraded to schema 26");
+        CHECK(scalar(c, "PRAGMA user_version;") == 27 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38;") == 1, "upgraded to schema 26");
         const std::int64_t runs_now = scalar(c, "SELECT count(*) FROM run_collection WHERE run_id IS NOT NULL;"), history_now = scalar(c, "SELECT count(*) FROM run_collection WHERE run_id IS NULL;"), sum_now = scalar(c, all + ";");
         CHECK(runs_now == runs && history_now == history && sum_now == sum, "every film has the total it would have had: " + n(runs_now) + " runs of " + n(runs) + ", " + n(history_now) + " older films of " + n(history) + ", " + n(sum_now) + " for " + n(sum));
         CHECK(wish(svc, free_person(c, "actor")).ok, "and there is a wishlist");

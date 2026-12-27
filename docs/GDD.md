@@ -64,7 +64,7 @@ Financing, loans, investor agreements and co-productions are proposed options. C
 
 ## 6. Talent and careers
 
-Actors, directors, writers and technicians have independent careers and availability. Suggested attributes include acting or craft skill, genre suitability, market-specific popularity, professionalism, ambition, remuneration, creative preferences, reliability, relationships and hidden potential. Talent can accept or reject projects based on story, role, fee, schedule and personal preferences.
+Actors, directors, writers and technicians have independent careers and availability. Suggested attributes include acting or craft skill, genre suitability, market-specific popularity, professionalism, ambition, remuneration, creative preferences, reliability, relationships and hidden potential. Talent can accept or reject projects based on story, role, fee, schedule and personal preferences. Everybody is a woman or a man, and at home in one to three genres; a part in front of the camera is written for a woman, a man or anyone (ADR 0036). The player keeps a wishlist of people, on a page of its own (ADR 0035).
 
 Auditions, screen tests and chemistry reports help evaluate candidates without revealing exact hidden outcomes. Contracts may include fees, instalments, profit participation, billing, dates, creative approval and multi-film options. Scheduling conflicts must be respected. Newcomers can become stars; veterans can decline, retire or change professions. Implemented in T6.7 with provisional rules (ADR 0021): people learn and fade, stars announce a year ahead that they will stop, and what is signed is always finished. A return from retirement is not built. Filmographies and awards update from actual simulated events.
 
@@ -226,6 +226,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Settings, a help text for every page, first steps, sounds the game makes itself, keys and names for screen readers (T7.8) | Implemented (ADR 0033); words, sounds and volumes await approval. Music: open |
 | A film mixes one or two genres, its cast is chosen at the start and its characters have names; no budget is chosen, the cost follows from crew, sets, places and days (T7.9) | Decided by the owner (2026-12-26); implemented with provisional numbers (ADR 0034) |
 | A wishlist of people with offers from it; one total for all countries together; mixed genres and announced phases in franchises (T7.10) | Asked for by the owner (2026-12-27); implemented with provisional numbers (ADR 0035) |
+| Everybody is a woman or a man, parts are written for either or for anyone; everybody specialises in one to three genres and works a little better there; the wishlist is a page of its own (T7.11) | Asked for by the owner (2026-12-27); implemented with provisional numbers (ADR 0036) |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |

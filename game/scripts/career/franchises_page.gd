@@ -535,6 +535,7 @@ func _characters(box: VBoxContainer, id: int) -> void:
 		return
 	var t = _detail_table(box, {"kind": "franchise_characters", "entity_id": id}, [
 		{"key": "name", "title": "Character", "sort": "name", "width": 130},
+		{"key": "gender", "title": "Is", "width": 62, "labels": {"female": "Female", "male": "Male"}, "blank": true},
 		{"key": "films", "title": "Films", "fmt": "int", "sort": "films", "width": 56},
 		{"key": "performer_name", "title": "Last played by", "width": 140},
 	], "films", false, clampi(110 + n * 30, 140, 260))

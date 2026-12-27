@@ -24,6 +24,7 @@ const Ceremony = preload("res://scripts/career/ceremony.gd")
 const ShowcaseShow = preload("res://scripts/career/showcase_show.gd")
 const PhaseShow = preload("res://scripts/career/phase_show.gd")
 const TalentPage = preload("res://scripts/career/talent_page.gd")
+const WishlistPage = preload("res://scripts/career/wishlist_page.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const FirstSteps = preload("res://scripts/career/first_steps.gd")
 const LoadScreen = preload("res://scripts/career/load_screen.gd")
@@ -37,7 +38,7 @@ const BarStrip = preload("res://components/bar_strip.gd")
 
 const LOW_ROOM_BYTES := 200 * 1024 * 1024 # Home warns below this
 
-const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Film Library", "Finances"]
+const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Wishlist", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const ADVANCES := ["hour", "day", "week", "month", "event"] # Ctrl+1 to Ctrl+5
@@ -152,6 +153,7 @@ var selected_rumour_id: int = 0
 var _showcase_show = null
 var _phase_show = null
 var _talent = null
+var _wishlist = null
 
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
@@ -513,6 +515,7 @@ func show_page(idx: int) -> void:
 	_franchises = null
 	_catalogue = null
 	_talent = null
+	_wishlist = null
 	_awards = null
 	_news = null
 	var page := VBoxContainer.new()
@@ -536,6 +539,7 @@ func show_page(idx: int) -> void:
 		"World": _page_world(page)
 		"Companies": _page_companies(page)
 		"Talent": _page_talent(page)
+		"Wishlist": _page_wishlist(page)
 		"Film Library": _page_films(page)
 		"Finances": _page_finances(page)
 
@@ -605,6 +609,8 @@ func _refresh_page() -> void:
 		_catalogue.refresh()
 	if _talent != null and is_instance_valid(_talent):
 		_talent.refresh()
+	if _wishlist != null and is_instance_valid(_wishlist):
+		_wishlist.refresh()
 	if _awards != null and is_instance_valid(_awards):
 		_awards.refresh()
 	if _news != null and is_instance_valid(_news):
@@ -662,6 +668,14 @@ func _market_items() -> Array:
 	var items: Array = [["All markets", 0]]
 	for m in _markets:
 		items.append([String(m.get("name", "")), int(m.get("id", 0))])
+	return items
+
+
+## The genres to choose from, after a first line for all of them.
+func genre_items(all: String) -> Array:
+	var items: Array = [[all, ""]]
+	for g in client.native.get_studio_catalogue().get("genres", []):
+		items.append([String(g.get("name", "")), String(g.get("code", ""))])
 	return items
 
 
@@ -1184,7 +1198,7 @@ func _wish_steps(steps: Array, projects: Array) -> void:
 	var able: Array = client.native.get_wishes().get("people", []).filter(func(w: Dictionary) -> bool: return int(w.get("parts", 0)) > 0 and int(w.get("busy_until", 0)) == 0)
 	if not able.is_empty():
 		steps.append({"text": "%s from your wishlist could have a part in one of your films." % ("%s" % able[0].get("name", "") if able.size() == 1 else "%s and %d more" % [able[0].get("name", ""), able.size() - 1]),
-			"page": "Talent", "button": "Offer a Part", "wish": int(able[0].get("person_id", 0))})
+			"page": "Wishlist", "button": "Offer a Part", "wish": int(able[0].get("person_id", 0))})
 
 
 # The studio's own showcase: the day it is on, then the evening itself.
@@ -1887,10 +1901,20 @@ func talent():
 	return _talent
 
 
-## The wishlist on the Talent page, with the parts for one person open.
+func _page_wishlist(page: VBoxContainer) -> void:
+	_wishlist = WishlistPage.new()
+	page.add_child(_wishlist)
+	_wishlist.setup(self)
+
+
+func wishlist():
+	return _wishlist
+
+
+## The wishlist, with the parts for one person open.
 func open_wishlist(person_id: int = 0) -> void:
-	show_page_named("Talent")
-	_talent.show_wish(person_id)
+	show_page_named("Wishlist")
+	_wishlist.choose(person_id)
 
 
 ## Puts somebody on the wishlist or takes them off; every page shows it at once.

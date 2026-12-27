@@ -1,6 +1,7 @@
 #include "cast_size.h"
 #include "crew.h"
 #include "film_plan.h"
+#include "people_traits.h"
 #include "publicity.h"
 #include "studio_operations.h"
 
@@ -326,6 +327,8 @@ namespace greenlight::application::career
             std::unordered_map<std::int64_t, std::int64_t> popularity; // key person * 4096 + market
             std::unordered_map<std::int64_t, std::int64_t> track;      // person -> public track record
             std::unordered_map<std::int64_t, std::int64_t> home;       // person -> market they live in
+            std::unordered_map<std::int64_t, Gender> gender;
+            std::unordered_map<std::int64_t, std::vector<std::string>> known_for; // person -> the genres they are at home in
             MoneyByMarket money;
             std::map<std::int64_t, std::int64_t> yearly; // market -> tickets sold there in a year
             std::map<std::int64_t, std::int64_t> level;  // market -> what people ask there, next to the largest industries
@@ -359,6 +362,16 @@ namespace greenlight::application::career
                 const auto at = home.find(person);
                 if (at == home.end() || at->second == studio_home) return home_ticket;
                 return std::max(home_ticket, tickets_paid_in(1, money.at(at->second), money.at(studio_home)));
+            }
+            bool can_play(std::int64_t person, Gender part) const
+            {
+                const auto it = gender.find(person);
+                return part == Gender::Any || (it != gender.end() && it->second == part);
+            }
+            std::int64_t home_in(std::int64_t person, const ProjectInfo& film) const
+            {
+                const auto it = known_for.find(person);
+                return it == known_for.end() ? 0 : at_home_bp(it->second, film.genre, film.second_genre);
             }
             std::int64_t record(std::int64_t person) const
             {
@@ -397,6 +410,20 @@ namespace greenlight::application::career
                     else if (prof == "writer") m.writers.push_back(q.col_i(0));
                     else if (const auto at = m.crew.find(prof); at != m.crew.end()) at->second.push_back(q.col_i(0));
                 }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            {
+                Sql q(conn, "SELECT id,gender FROM person WHERE status='active' AND gender IS NOT NULL;");
+                while (q.next())
+                {
+                    Gender g = Gender::Any;
+                    if (parse_gender(q.col_t(1), g)) m.gender[q.col_i(0)] = g;
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            {
+                Sql q(conn, "SELECT person_id,genre_code FROM person_speciality ORDER BY person_id,place;");
+                while (q.next()) m.known_for[q.col_i(0)].push_back(q.col_t(1));
                 if (!q.ok()) return q.fail_into(e);
             }
             {
@@ -446,15 +473,29 @@ namespace greenlight::application::career
                 if (refused > 0) returning = 0;
             }
 
+            // A character of a series is who it is. Any other part is written anew for whoever the studio wants most.
+            Gender written = Gender::Any, part = Gender::Any;
+            if (acting)
+            {
+                Sql q(conn, "SELECT part_gender,EXISTS(SELECT 1 FROM project_character x WHERE x.project_role_id=project_role.id) FROM project_role WHERE id=? AND part_gender IS NOT NULL;");
+                q.i(role_id);
+                if (q.next())
+                {
+                    parse_gender(q.col_t(0), written);
+                    if (q.col_i(1) != 0) part = written;
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
             std::vector<Candidate> ranked;
             for (std::int64_t person : market.of(role_profession(role_kind)))
             {
+                if (!market.can_play(person, part)) continue;
                 const std::int64_t pop = market.pop(person, c.home_market_id);
                 const std::int64_t track = acting || crew || role_kind == "director" ? market.record(person) : 0;
                 const std::int64_t fee = market.asks(role_kind, person, acting ? track : 0, c.home_market_id, price);
                 if (fee > (person == returning ? fee_cap / 2 * 3 : fee_cap) || fee < kMinFeeMinor) continue;
                 // Quality-focused studios weigh track record; others chase popularity. Cost always weighs in.
-                const std::int64_t merit = (track * prof.focus + pop * (10000 - prof.focus)) / 10000;
+                const std::int64_t merit = (track * prof.focus + pop * (10000 - prof.focus)) / 10000 + kNpcAtHomeMerit * market.home_in(person, p) / 10000;
                 const std::int64_t cost_pressure = fee * 3000 / std::max<std::int64_t>(1, fee_cap);
                 ranked.push_back({person, fee, merit - cost_pressure + (person == returning ? 20'000 : 0)});
             }
@@ -478,7 +519,7 @@ namespace greenlight::application::career
                 top.push_back(k);
                 if (top.size() == 3U) break;
             }
-            if (top.empty()) return true;
+            if (top.empty()) return part == Gender::Any || rewrite_rival_part(ctx, role_id, c.home_market_id, e);
             const std::int64_t weights[] = {3, 2, 1};
             std::int64_t total = 0;
             for (std::size_t i = 0; i < top.size(); ++i) total += weights[i];
@@ -491,6 +532,7 @@ namespace greenlight::application::career
             }
             if (returning != 0 && top.front().id == returning) pick = 0;
             const Candidate& chosen = top[pick];
+            if (!market.can_play(chosen.id, written) && !rewrite_rival_part(ctx, role_id, c.home_market_id, e)) return false;
             StudioArgs args;
             args.role_id = role_id;
             args.person_id = chosen.id;

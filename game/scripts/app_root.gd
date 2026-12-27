@@ -122,6 +122,9 @@ func _ready() -> void:
 	CareerTheme.settle_dialog(_trouble)
 	client.job_finished.connect(_on_job_finished)
 	client.snapshot_changed.connect(_on_snapshot)
+	client.unheard.connect(func(r: Dictionary) -> void:
+		if not bool(r.get("ok", false)):
+			toast(String(r.get("error", "The engine refused.")), CareerTheme.CORAL_ERR, 6.0))
 
 	# Idle career screens should not burn battery (T1.9 recommendation).
 	OS.low_processor_usage_mode = true

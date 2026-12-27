@@ -3,6 +3,7 @@
 
 #include "studio_operations.h"
 #include "studio_rules.h"
+#include "world_data_pack.h"
 
 #include <array>
 #include <cstdint>
@@ -114,8 +115,13 @@ namespace greenlight::application::career
     OpResult op_name_character(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, const std::string& name);
     /** Names the characters of a rival's film. They come from a dice of their own, so nothing else changes. */
     bool name_rival_characters(StudioContext& ctx, std::int64_t project_id, std::int64_t home_market_id, std::string* error_message);
-    /** Ideas for names, from a dice of their own. */
-    std::vector<std::string> character_ideas(std::uint32_t seed, std::uint32_t name_style, std::size_t count);
+    struct CharacterIdea
+    {
+        std::string name;
+        Gender gender = Gender::Female; // never Any
+    };
+    /** Ideas for characters, from a dice of their own; only women or only men when `wanted` says so. */
+    std::vector<CharacterIdea> character_ideas(std::uint32_t seed, std::uint32_t name_style, std::size_t count, Gender wanted = Gender::Any);
 
     // ------------------------------------------------------------ for the pages
     struct GenreOutlook

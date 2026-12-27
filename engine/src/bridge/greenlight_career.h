@@ -63,7 +63,7 @@ namespace godot
         Dictionary get_team_fame(int64_t project_id);
         // T7.9: a new film, how it is made, and who could play in it
         Dictionary get_genre_outlook(const String &genre, const String &second_genre);
-        PackedStringArray get_character_ideas(int64_t seed, int64_t count);
+        Array get_character_ideas(int64_t seed, int64_t count, const String &gender);
         Dictionary get_shoot_plan(int64_t project_id);
         Dictionary get_shoot_quote(int64_t project_id, int64_t crew, int64_t sets, int64_t places, int64_t days);
         Dictionary get_casting(int64_t role_id, const Dictionary &options);

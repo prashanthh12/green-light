@@ -12,6 +12,7 @@
 #include "../../src/application/career/franchises.h"
 #include "../../src/application/career/career_world_builder.h"
 #include "../../src/application/career/crew.h"
+#include "../../src/application/career/people_traits.h"
 #include "../../src/application/career/publicity.h"
 #include "../../src/application/career/studio_economy.h"
 #include "../../src/application/career/career_runtime.h"
@@ -446,12 +447,15 @@ namespace
     bool check_quality(SqliteConnection& c, std::int64_t movie, std::string& why)
     {
         const std::int64_t at = scalar(c, "SELECT created_at FROM movie WHERE id=" + n(movie) + ";");
+        const std::string genre = text_scalar(c, "SELECT genre_code FROM movie WHERE id=" + n(movie) + ";"), second = text_scalar(c, "SELECT COALESCE(second_genre_code,'') FROM movie WHERE id=" + n(movie) + ";");
         std::int64_t craft = 0, reliability = 0, directors = 0, leads = 0, weight = 0, supporting = 0, actors = 0;
         const std::int64_t credits = scalar(c, "SELECT count(*) FROM movie_credit WHERE movie_id=" + n(movie) + ";");
         for (std::int64_t i = 0; i < credits; ++i)
         {
             const std::string one = " FROM movie_credit WHERE movie_id=" + n(movie) + " ORDER BY role_kind,billing_order LIMIT 1 OFFSET " + n(i) + ";";
-            const std::int64_t person = scalar(c, "SELECT person_id" + one), billing = scalar(c, "SELECT billing_order" + one), skill = attr_at(c, person, "craft", at);
+            const std::int64_t person = scalar(c, "SELECT person_id" + one), billing = scalar(c, "SELECT billing_order" + one);
+            std::int64_t skill = attr_at(c, person, "craft", at);
+            CHECK(ac::fit_craft_to_film(c, person, genre, second, skill, &why), "what it is worth in this film (T7.11): " + why);
             const std::string kind = text_scalar(c, "SELECT role_kind" + one);
             if (kind == "director")
             {
@@ -548,7 +552,7 @@ namespace
         ac::CareerService svc(fresh_dir("ct002"));
         REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Major), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 26 && scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=35 AND status='provisional';") == 1, "migration 024 is the latest");
+        CHECK(pc::latest_career_schema_version() == 27 && scalar(c, "PRAGMA user_version;") == 27 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=35 AND status='provisional';") == 1, "migration 024 is the latest");
         const std::int64_t film = create_project(svc, "Seven Umbrellas", "comedy", "low", why);
         REQUIRE(film != 0);
         CHECK(parts(c, film, "director") == 1 && parts(c, film, "lead_actor") == 2 && parts(c, film, "supporting_actor") == 2, "a film starts as it always did");
@@ -815,7 +819,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=35;") == 1, "upgraded to schema 24");
+        CHECK(scalar(c, "PRAGMA user_version;") == 27 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=35;") == 1, "upgraded to schema 24");
         CHECK(!before.empty() && text_scalar(c, stars) == before && measure(c) == power, "films are as famous as they were");
         CHECK(parts(c, film, "lead_actor") == 2 && add_part(svc, film, "lead_actor").ok && parts(c, film, "lead_actor") == 3 && drop_part(svc, role_of(c, film, "supporting_actor", 2)).ok, "a planned film can grow and shrink");
         svc.close_career();

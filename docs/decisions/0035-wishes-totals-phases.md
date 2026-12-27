@@ -13,7 +13,7 @@ Good people were found, forgotten and searched for again. A film's earnings were
 
 ### 1. The wishlist
 
-1. A studio can note down up to 100 people. The list is on the Talent page. People get on it there, from their profile, or with the star on the casting page.
+1. A studio can note down up to 100 people. The list was a tab on the Talent page and has had a page of its own since T7.11 (ADR 0036). People get on it from the Talent page, from their profile, or with the star on the casting page.
 2. It shows what everybody may know: fame now and on the day they were added, films, what they ask today, and until when they work elsewhere. Craft and ambition stay hidden.
 3. It shows the open parts of the studio's own films that suit somebody. **Offer…** leads to the casting page with that person open. The offer itself is an ordinary one.
 4. A letter comes when somebody on the list is free again, and when somebody is about to stop working.

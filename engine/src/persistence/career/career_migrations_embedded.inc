@@ -3855,6 +3855,29 @@ BEGIN SELECT RAISE(ABORT,'franchise standing records are immutable'); END;
 )GLSQL",
 };
 
+static const char* const kMigration027Chunks[] = {
+    R"GLSQL(-- T7.11 (ADR 0036): whether somebody is a woman or a man, whom a part is written for, and the kinds of film people are at home in.
+
+-- Follows from the first name; where that fits both, a dice of the career decides once. It changes nothing about fame, fees or skill.
+ALTER TABLE person ADD COLUMN gender TEXT CHECK(gender IS NULL OR gender IN('female','male'));
+
+-- NULL: anybody can play it. Only for parts in front of the camera.
+ALTER TABLE project_role ADD COLUMN part_gender TEXT CHECK(part_gender IS NULL OR part_gender IN('female','male'));
+ALTER TABLE story_character ADD COLUMN gender TEXT CHECK(gender IS NULL OR gender IN('female','male'));
+
+-- What people are known to be good at. They bring one or two, and can learn more with their films. Everybody may know it.
+CREATE TABLE person_speciality(
+  person_id INTEGER NOT NULL REFERENCES person(id),
+  genre_code TEXT NOT NULL REFERENCES genre(code),
+  place INTEGER NOT NULL CHECK(place BETWEEN 1 AND 3), -- 1: known for this first
+  since INTEGER NOT NULL,
+  PRIMARY KEY(person_id,genre_code),
+  UNIQUE(person_id,place)
+) WITHOUT ROWID;
+CREATE INDEX person_speciality_by_genre ON person_speciality(genre_code,person_id);
+)GLSQL",
+};
+
 static const EmbeddedMigration kEmbeddedMigrations[] = {
     {1, "career_core", "1cd2a77f85c9df9f", kMigration001Chunks, 2U},
     {2, "finance_ledger", "18a71b9d8e692a15", kMigration002Chunks, 1U},
@@ -3882,4 +3905,5 @@ static const EmbeddedMigration kEmbeddedMigrations[] = {
     {24, "film_shares", "a7c9e7c7fcf71616", kMigration024Chunks, 1U},
     {25, "film_plans", "50561676e3883ec8", kMigration025Chunks, 1U},
     {26, "wishes_totals_phases", "cb23ea6388c8bf40", kMigration026Chunks, 1U},
+    {27, "gender_and_specialities", "d7fc7ba2b1edfc4f", kMigration027Chunks, 1U},
 };
