@@ -40,10 +40,10 @@ namespace greenlight::application::career
         return nullptr;
     }
 
-    std::int64_t songs_of_film(const std::string& market_code, const std::string& genre) noexcept
+    std::int64_t songs_of_film(const std::string& market_code, const std::string& genre, const std::string& second) noexcept
     {
         const std::int64_t music = music_matters_bp(market_code);
-        return (music >= 2'500 ? 5 : (music >= 1'500 ? 4 : (music >= 1'000 ? 3 : 2))) + (genre == "musical" ? 1 : 0);
+        return (music >= 2'500 ? 5 : (music >= 1'500 ? 4 : (music >= 1'000 ? 3 : 2))) + (genre == "musical" || second == "musical" ? 1 : 0);
     }
 
     std::int64_t song_awareness(std::int64_t reaction, std::int64_t music_bp, std::int64_t genre_bp, std::int64_t number) noexcept
@@ -197,7 +197,7 @@ namespace greenlight::application::career
                     s.composer = q.col_i(0);
                     s.composer_signed = q.col_i(1);
                     s.composer_name = q.col_t(2);
-                    s.songs = songs_of_film(s.home_code, s.p.genre);
+                    s.songs = songs_of_film(s.home_code, s.p.genre, s.p.second_genre);
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
@@ -482,7 +482,7 @@ namespace greenlight::application::career
                 }
                 out.reaction = clampv((craft * kSongCraftPct + uniform_i64(ctx.rng(), 0, 10'000) * (100 - kSongCraftPct)) / 100, 0, 10'000);
                 const std::int64_t music = music_matters_bp(s.home_code);
-                gain = song_awareness(out.reaction, music, music_genre_bp(p.genre), item.number);
+                gain = song_awareness(out.reaction, music, music_genre_bp(p.genre, p.second_genre), item.number);
                 hopes = out.reaction >= kWeakSong ? gain / 3 : -((kWeakSong - out.reaction) / 20);
                 std::int64_t people = 0;
                 Sql q(conn, "SELECT population FROM market_snapshot WHERE market_id=? ORDER BY at_minute DESC LIMIT 1;");
@@ -711,12 +711,12 @@ namespace greenlight::application::career
     {
         out = 10'000;
         Sql q(conn,
-            "SELECT (SELECT count(*) FROM publicity_item i WHERE i.project_id=p.id AND i.kind='song' AND i.status<>'cancelled' AND i.status='released'),m.code,p.genre_code FROM project p JOIN company c ON c.id=p.lead_company_id "
+            "SELECT (SELECT count(*) FROM publicity_item i WHERE i.project_id=p.id AND i.kind='song' AND i.status<>'cancelled' AND i.status='released'),m.code,p.genre_code,COALESCE(p.second_genre_code,'') FROM project p JOIN company c ON c.id=p.lead_company_id "
             "JOIN market m ON m.id=c.home_market_id WHERE p.id=?;");
         q.i(project_id);
         if (q.next() && q.col_i(0) > 0)
         {
-            const std::int64_t songs = songs_of_film(q.col_t(1), q.col_t(2));
+            const std::int64_t songs = songs_of_film(q.col_t(1), q.col_t(2), q.col_t(3));
             out = 10'000 * std::max<std::int64_t>(0, songs - q.col_i(0)) / songs;
         }
         return q.ok() ? true : q.fail_into(e);
@@ -823,7 +823,7 @@ namespace greenlight::application::career
         Stand s;
         if (!load_stand(conn, project_id, s, e)) return false;
         const std::int64_t size = tier_index(tier), mid = tier_index(BudgetTier::Mid), high = tier_index(BudgetTier::High), music = music_matters_bp(s.home_code);
-        const std::int64_t songs = s.composer == 0 ? 0 : (music >= 1'000 || p.genre == "musical" ? s.songs : (size >= mid ? 1 : 0));
+        const std::int64_t songs = s.composer == 0 ? 0 : (music >= 1'000 || p.genre == "musical" || p.second_genre == "musical" ? s.songs : (size >= mid ? 1 : 0));
         std::vector<std::pair<const PublicityRule*, std::int64_t>> wishes;
         if (size >= mid) wishes.emplace_back(&kPublicityRules[0], 1);
         if (size >= high || (size == mid && habit % 2 == 0)) wishes.emplace_back(&kPublicityRules[1], 1);

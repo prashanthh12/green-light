@@ -76,7 +76,7 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kSongListenersBp = 1'200;        // of a country, for a perfect song where music counts most
 
     /** How many songs of a film are released on their own. */
-    std::int64_t songs_of_film(const std::string& market_code, const std::string& genre) noexcept;
+    std::int64_t songs_of_film(const std::string& market_code, const std::string& genre, const std::string& second_genre = {}) noexcept;
     /** People who come to know a film through a song (bp of the country), before the attention of the day. */
     std::int64_t song_awareness(std::int64_t reaction, std::int64_t music_bp, std::int64_t genre_bp, std::int64_t number) noexcept;
     /** What the songs people already know do to the sales of the whole soundtrack (bp). */

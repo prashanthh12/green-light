@@ -459,7 +459,7 @@ namespace greenlight::persistence::career
         }
 
         sqlite::SqliteConnection conn;
-        if (!conn.open(path, false)) return reject("Unable to open save file: " + conn.last_error());
+        if (!conn.open_for_check(path)) return reject("Unable to open save file: " + conn.last_error());
         // Untrusted file: never let its schema (views/triggers) invoke functions.
         if (!conn.execute("PRAGMA trusted_schema=OFF;")) return reject("Unable to harden save file connection.");
         const std::uint64_t bytes = check.file_bytes;

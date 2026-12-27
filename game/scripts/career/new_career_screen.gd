@@ -3,6 +3,7 @@ extends Control
 const CareerTheme = preload("res://themes/career_theme.gd")
 const EclipseBackdrop = preload("res://components/eclipse_backdrop.gd")
 const CrestArt = preload("res://components/crest_art.gd")
+const UiSettings = preload("res://scripts/career/ui_settings.gd")
 
 var app = null
 var _limits: Dictionary = {}
@@ -133,7 +134,7 @@ func setup(p_app) -> void:
 	_year.value_changed.connect(func(_v: float) -> void: _load_markets())
 	_load_markets()
 	_refresh_ident()
-	_studio.grab_focus()
+	UiSettings.begin_typing(_studio)
 
 
 # The card that will open your films, taking shape as you type.
@@ -308,3 +309,9 @@ static func _group(n: int) -> String:
 			out += ","
 		out += s[i]
 	return out
+
+
+## Esc and the back gesture lead to the main menu.
+func go_back() -> bool:
+	app.show_main_menu()
+	return true

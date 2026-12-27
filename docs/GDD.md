@@ -24,7 +24,7 @@ The player establishes and manages a film production house in a living global ci
 
 ## 2. Career creation
 
-Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Load Career also goes back to earlier versions of a career, which the game keeps by itself, and deletes careers (T7.5, ADR 0030). Database editor is a future option.
+Main menu: New Career, Continue, Load Career, Settings, Cinema Database and Exit (desktop). Load Career also goes back to earlier versions of a career, which the game keeps by itself, and deletes careers (T7.5, ADR 0030). Settings and Help open from here and from inside a career; a card on Home leads through the first film (T7.8, ADR 0033). Database editor is a future option.
 
 New career flow:
 1. Select production-house country and operating currency. Countries, continents, currencies, exchange rates and numbers of cinema screens are real; people and companies are invented (ADR 0017, 0018, 0023). Any of the nineteen countries can be home.
@@ -72,13 +72,15 @@ Auditions, screen tests and chemistry reports help evaluate candidates without r
 
 Projects originate from studio concepts, writer scripts, director narrations, actor proposals, adaptations, sequels or commissioned originals. Remakes are not part of the game (owner's decision, T7.2). Directors may independently develop a screenplay and approach multiple studios. The player can request a narration, review a script, negotiate terms, request revisions, approve development or decline. A declined project can succeed elsewhere.
 
-Project record: working title, concept, genre, language, intended audience, script status, director, roles, estimated budget, schedule, rights and creative goals. Script quality is uncertain; reports represent estimates, not guaranteed outcomes. Greenlight commits approved funds and moves the project toward pre-production.
+**A new film (owner's decision, T7.9):** the player chooses a title, one genre or a mix of two, and how many people direct and act, and names the characters. **There is no budget to choose.** What a film costs follows from how it is made: crew, sets, places and days of shooting, planned before the green light. The game shows at every step how large the film is, from tiny to giant, and what such films usually cost.
+
+Project record: working title, concept, one or two genres, language, intended audience, script status, director, roles and characters, how it is made and what that costs, schedule, rights and creative goals. Script quality is uncertain; reports represent estimates, not guaranteed outcomes. Greenlight commits approved funds and moves the project toward pre-production.
 
 ## 8. Movie production lifecycle
 
 | Stage | Key decisions and activities | Exit condition |
 |---|---|---|
-| Development | Concept, script drafts, how many people direct and act (one or two directors, one to four leads, up to eight supporting parts), rights | Approved project |
+| Development | Concept, script drafts, how many people direct and act (one or two directors, one to four leads, up to eight supporting parts), the characters, casting, how the film is made and so what it costs, rights | Approved project |
 | Pre-production | Supporting cast, crew, locations, sets, rehearsals, equipment, permits, scheduling, budget | Essential readiness checks met |
 | Shooting | Scene progress, crew morale, expenses, delays, reshoots, schedule conflicts | Principal photography complete |
 | Post-production | Editing, VFX, dubbing, music, sound, colour, mastering, screening, certification | Release-ready version approved |
@@ -218,6 +220,8 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Only the player founds companies; rivals do not | Confirmed by the owner (2026-12-26), as an exception to equal rules for rivals |
 | One or two directors, one to four leads and up to eight supporting parts, chosen by the player (T7.6) | Implemented with provisional rules (ADR 0031); numbers await approval |
 | Famous directors and leads can ask for a lower fee and a share of what the film earns in cinemas, 5% of a film at most for all together; the player accepts, refuses or answers with new terms; a studio never offers a share by itself (T7.7) | Implemented with provisional rules (ADR 0032); the 5% and who brings up a share are decided, other numbers await approval |
+| Settings, a help text for every page, first steps, sounds the game makes itself, keys and names for screen readers (T7.8) | Implemented (ADR 0033); words, sounds and volumes await approval. Music: open |
+| A film mixes one or two genres, its cast is chosen at the start and its characters have names; no budget is chosen, the cost follows from crew, sets, places and days (T7.9) | Decided by the owner (2026-12-26); implemented with provisional numbers (ADR 0034) |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |

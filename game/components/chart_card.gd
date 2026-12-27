@@ -32,6 +32,8 @@ func set_head(d: Dictionary) -> void:
 	caption = String(d.get("caption", ""))
 	format = d.get("format", Callable())
 	empty = String(d.get("empty", "No figures yet"))
+	accessibility_name = "Chart: %s" % title
+	accessibility_description = caption
 	pointed = -1
 	queue_redraw()
 

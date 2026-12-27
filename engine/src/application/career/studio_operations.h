@@ -162,7 +162,10 @@ namespace greenlight::application::career
         AddPart = 59, // T7.6 how many people direct and act in a film (cast_size.h)
         DropPart = 60,
         // T7.7 what somebody asks for instead of an offer
-        AnswerCounter = 61
+        AnswerCounter = 61,
+        // T7.9 how a film is made, and who its characters are (film_plan.h)
+        PlanShoot = 62,
+        NameCharacter = 63
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -242,6 +245,18 @@ namespace greenlight::application::career
         std::int64_t share_bp = 0;
         std::string share_from; // costs or first_day
         std::string answer;
+        // T7.9 a new film (title, genre, logline; budget_tier may stay empty): a second genre, how many people direct and act (-1: as usual),
+        // and who the actors play, the leads first. A plan: how large the crew, the sets and the places are (0..5), and the days of shooting.
+        // A character's name (role_id) is in title.
+        std::string second_genre;
+        std::int64_t directors = -1;
+        std::int64_t leads = -1;
+        std::int64_t supporting = -1;
+        std::vector<std::string> characters;
+        std::int64_t crew_level = 0;
+        std::int64_t sets_level = 0;
+        std::int64_t places_level = 0;
+        std::int64_t days = 0;
     };
 
     /** Canonical form of an action and its arguments (for command idempotency hashes). */
@@ -254,8 +269,6 @@ namespace greenlight::application::career
     OpResult apply_studio_action(StudioContext& ctx, std::int64_t actor, StudioAction action, const StudioArgs& args);
 
     // ------------------------------------------------------------ operations
-    OpResult op_create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code,
-                               const std::string& budget_tier, const std::string& logline);
     OpResult op_accept_pitch(StudioContext& ctx, std::int64_t actor, std::int64_t pitch_id);
     OpResult op_decline_pitch(StudioContext& ctx, std::int64_t actor, std::int64_t pitch_id);
     struct ShareTerms; // film_shares.h
@@ -358,6 +371,7 @@ namespace greenlight::application::career
             std::int64_t company_id = 0;
             std::string title;
             std::string genre;
+            std::string second_genre; // empty: only one
             std::string language;
             std::string stage;
             std::string currency;
@@ -392,9 +406,15 @@ namespace greenlight::application::career
                                 std::string* error_message);
         /** Planned start of pre-production: fixed once greenlit, otherwise no earlier than a week from now. */
         std::int64_t plan_anchor(const ProjectInfo& p, std::int64_t now);
-        /** Opens a project; `origin_kind` is one of project_plan.origin_kind. */
-        OpResult create_project(StudioContext& ctx, std::int64_t actor, const std::string& title, const std::string& genre_code, const std::string& budget_tier,
-                                const std::string& logline, const char* origin_kind);
+        struct NewProject
+        {
+            std::string title, genre, second_genre;
+            std::string budget_tier; // empty: a size that suits the kind of film and the studio
+            std::string logline;
+            const char* origin_kind = "studio_concept"; // one of project_plan.origin_kind
+        };
+        /** Opens a project with the usual parts. */
+        OpResult create_project(StudioContext& ctx, std::int64_t actor, const NewProject& film);
         void role_window(const ProjectInfo& p, const std::string& role_kind, std::int64_t anchor, std::int64_t now,
                          std::int64_t& start, std::int64_t& end);
         bool role_is_exclusive(const std::string& role_kind);

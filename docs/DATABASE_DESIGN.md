@@ -526,6 +526,12 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 - `film_share(contract_id, …)`: who gets how much of a film, with what was earned and what was paid so far. Triggers refuse more than 5% for one film, changed terms, and money taken back.
 - Account `5150` "Film shares". The key of a payment is `share:<contract>:<minute>`.
 
+**Film plans (T7.9, migration `025_film_plans.sql`, ADR 0034):**
+
+- `second_genre_code` in `project`, `movie`, `project_pitch` and `franchise_film`: empty for films of one genre, never the same as the main one.
+- `project_role.character_name` and `movie_credit.character_name`: who an actor plays. In a franchise the character itself is known (`project_character`), and these stay empty.
+- `shoot_plan(project_id, …)`: the levels of crew, sets and places (0 to 5), the days, when the player chose them (`planned_at`, empty while it is only a suggestion), and `least_tickets`, the size promised to people who work for a share. Films of rivals have no row. The cost and the size stay in `project_plan` and `project.budget_minor`.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |

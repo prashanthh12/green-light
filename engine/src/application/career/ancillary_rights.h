@@ -123,8 +123,8 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kMusicMarginBp = 3'000;     // of receipts, what a label can give away for a film
     inline constexpr std::int64_t kGoodsMarginBp = 1'400;
     /** How much a genre sells beyond the film itself; 10000 is typical. */
-    std::int64_t music_genre_bp(const std::string& genre) noexcept;
-    std::int64_t goods_genre_bp(const std::string& genre) noexcept;
+    std::int64_t music_genre_bp(const std::string& genre, const std::string& second = {}) noexcept;
+    std::int64_t goods_genre_bp(const std::string& genre, const std::string& second = {}) noexcept;
     /** Share (bp) of a year's sales that falls in month `k` (0 is the first) after the start or the film's opening. */
     std::int64_t album_month_bp(std::int64_t k) noexcept;
     std::int64_t goods_month_bp(std::int64_t k) noexcept;

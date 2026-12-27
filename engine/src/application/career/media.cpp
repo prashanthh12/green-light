@@ -11,6 +11,7 @@
 #include "../../core/hash/fnv1a.h"
 #include "../../persistence/career/career_ledger.h"
 #include "../../persistence/career/sql_query.h"
+#include "../../persistence/career/genre_sql.h"
 
 #include <algorithm>
 #include <array>
@@ -259,7 +260,7 @@ namespace greenlight::application::career
         bool project_rows(Desk& d, const std::string& source, const std::string& join, const std::string& where, std::vector<ProjectRow>& out, std::string* e)
         {
             const std::string sql = "SELECT p.id,p.lead_company_id,co.home_market_id,COALESCE(mv.id,0)," + source +
-                                    ",co.name,COALESCE(mv.title,p.working_title),g.name,pl.budget_tier FROM " + join +
+                                    ",co.name,COALESCE(mv.title,p.working_title)," GREENLIGHT_GENRE_NAMES("p", " and ") ",pl.budget_tier FROM " + join +
                                     " JOIN company co ON co.id=p.lead_company_id JOIN genre g ON g.code=p.genre_code LEFT JOIN movie mv ON mv.project_id=p.id WHERE " + where +
                                     " ORDER BY " + source + ";";
             Sql q(d.conn, sql.c_str());
@@ -515,7 +516,7 @@ namespace greenlight::application::career
 
         bool run_rows(Desk& d, const std::string& where, std::vector<RunRow>& out, std::string* e, std::int64_t from, std::int64_t to)
         {
-            const std::string sql = "SELECT r.id,r.project_id,r.producer_id,co.home_market_id,r.movie_id,co.name,mv.title,g.name,r.release_at,COALESCE(r.marathon_id,0),r.kind='re_release' FROM release_run r "
+            const std::string sql = "SELECT r.id,r.project_id,r.producer_id,co.home_market_id,r.movie_id,co.name,mv.title," GREENLIGHT_GENRE_NAMES("mv", " and ") ",r.release_at,COALESCE(r.marathon_id,0),r.kind='re_release' FROM release_run r "
                                     "JOIN movie mv ON mv.id=r.movie_id JOIN company co ON co.id=r.producer_id JOIN genre g ON g.code=mv.genre_code WHERE " + where + " ORDER BY r.id;";
             Sql q(d.conn, sql.c_str());
             q.i(from).i(to);
@@ -1115,10 +1116,10 @@ namespace greenlight::application::career
             std::vector<Plan> plans;
             {
                 Sql q(d.conn,
-                    "SELECT x.id,f.owner_id,x.title,x.relation,f.name,co.name,g.name,0 FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN company co ON co.id=f.owner_id JOIN genre g ON g.code=x.genre_code "
+                    "SELECT x.id,f.owner_id,x.title,x.relation,f.name,co.name," GREENLIGHT_GENRE_NAMES("x", " and ") ",0 FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN company co ON co.id=f.owner_id JOIN genre g ON g.code=x.genre_code "
                     "WHERE x.announced_at BETWEEN ?1 AND ?2 AND x.project_id IS NULL AND x.dropped_at IS NULL "
                     "AND NOT EXISTS(SELECT 1 FROM showcase_item si JOIN showcase sh ON sh.id=si.showcase_id WHERE si.film_id=x.id AND si.outcome='shown' AND sh.held_at=x.announced_at) "
-                    "UNION ALL SELECT x.id,f.owner_id,x.title,x.relation,f.name,co.name,g.name,1 FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN company co ON co.id=f.owner_id JOIN genre g ON g.code=x.genre_code "
+                    "UNION ALL SELECT x.id,f.owner_id,x.title,x.relation,f.name,co.name," GREENLIGHT_GENRE_NAMES("x", " and ") ",1 FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN company co ON co.id=f.owner_id JOIN genre g ON g.code=x.genre_code "
                     "WHERE x.dropped_at BETWEEN ?1 AND ?2 AND x.announced_at IS NOT NULL ORDER BY 1;");
                 q.i(d.from).i(d.now);
                 while (q.next()) plans.push_back(Plan{q.col_i(0), q.col_i(1), q.col_t(2), q.col_t(3), q.col_t(4), q.col_t(5), q.col_t(6), q.col_i(7) != 0});
@@ -1599,7 +1600,7 @@ namespace greenlight::application::career
             project = 0;
             if (r.claim == "project")
             {
-                const std::string sql = std::string("SELECT p.id FROM project p JOIN project_plan pl ON pl.project_id=p.id WHERE p.lead_company_id=?1 AND p.genre_code=?2 AND ") + kPublicProject + " AND " + kPublicSince +
+                const std::string sql = std::string("SELECT p.id FROM project p JOIN project_plan pl ON pl.project_id=p.id WHERE p.lead_company_id=?1 AND ?2 IN(p.genre_code,p.second_genre_code) AND ") + kPublicProject + " AND " + kPublicSince +
                                         ">=?3 ORDER BY " + kPublicSince + ",p.id LIMIT 1;";
                 Sql q(conn, sql.c_str());
                 q.i(r.company).t(r.genre).i(r.started);
@@ -2215,7 +2216,7 @@ namespace greenlight::application::career
             Sql q(conn, kind == "film_plan" ?
                             "SELECT EXISTS(SELECT 1 FROM rumour r JOIN movie mv ON mv.id=r.movie_id JOIN franchise_film o ON o.project_id=mv.project_id JOIN franchise_film x ON x.franchise_id=o.franchise_id "
                             "WHERE r.status='open' AND r.denied_at IS NULL AND r.claim='sequel' AND r.company_id=?1 AND x.id=?2);" :
-                            "SELECT EXISTS(SELECT 1 FROM rumour r JOIN project p ON p.id=?2 WHERE r.status='open' AND r.denied_at IS NULL AND r.claim='project' AND r.company_id=?1 AND r.genre_code=p.genre_code) OR "
+                            "SELECT EXISTS(SELECT 1 FROM rumour r JOIN project p ON p.id=?2 WHERE r.status='open' AND r.denied_at IS NULL AND r.claim='project' AND r.company_id=?1 AND r.genre_code IN(p.genre_code,p.second_genre_code)) OR "
                             "EXISTS(SELECT 1 FROM rumour r JOIN movie mv ON mv.id=r.movie_id JOIN franchise_film o ON o.project_id=mv.project_id JOIN franchise_film x ON x.franchise_id=o.franchise_id "
                             "WHERE r.status='open' AND r.denied_at IS NULL AND r.claim='sequel' AND r.company_id=?1 AND x.project_id=?2);");
             q.i(company_id).i(id);
@@ -2230,7 +2231,7 @@ namespace greenlight::application::career
         {
             {
                 Sql q(conn,
-                    "SELECT p.id,p.working_title,g.name,p.stage,pl.announced_at IS NOT NULL,pl.trailer_at IS NOT NULL,"
+                    "SELECT p.id,p.working_title," GREENLIGHT_GENRE_NAMES("p", ", ") ",p.stage,pl.announced_at IS NOT NULL,pl.trailer_at IS NOT NULL,"
                     "(SELECT t.planned_end FROM production_task t WHERE t.project_id=p.id AND t.kind='preproduction'),(SELECT t.planned_end FROM production_task t WHERE t.project_id=p.id AND t.kind='postproduction'),"
                     "EXISTS(SELECT 1 FROM showcase_item i WHERE i.project_id=p.id AND i.kind='first_look' AND i.outcome='shown') FROM project p JOIN project_plan pl ON pl.project_id=p.id JOIN genre g ON g.code=p.genre_code "
                     "WHERE p.lead_company_id=? AND p.origin='career' AND p.stage IN('development','preproduction','shooting','postproduction','release_ready') ORDER BY p.id;");
@@ -2268,7 +2269,7 @@ namespace greenlight::application::career
             }
             {
                 Sql q(conn,
-                    "SELECT x.id,x.title,g.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN genre g ON g.code=x.genre_code WHERE f.owner_id=? AND x.project_id IS NULL AND x.announced_at IS NULL AND x.dropped_at IS NULL ORDER BY x.id;");
+                    "SELECT x.id,x.title," GREENLIGHT_GENRE_NAMES("x", ", ") " FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id JOIN genre g ON g.code=x.genre_code WHERE f.owner_id=? AND x.project_id IS NULL AND x.announced_at IS NULL AND x.dropped_at IS NULL ORDER BY x.id;");
                 q.i(c.id);
                 while (q.next())
                 {

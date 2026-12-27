@@ -112,9 +112,9 @@ namespace greenlight::application::career
         }
 
         /** Of the subscribers who know the film is there, how many (ppm) will watch it. */
-        std::int64_t interest_ppm(std::int64_t appeal, const Platform& p, const std::string& genre)
+        std::int64_t interest_ppm(std::int64_t appeal, const Platform& p, const Film& film)
         {
-            const std::int64_t taste = genre == p.genre1 ? 12'000 : (genre == p.genre2 ? 11'000 : 9'500);
+            const std::int64_t taste = of_mix(film.genre, film.second_genre, [&p](const std::string& g) -> std::int64_t { return g == p.genre1 ? 12'000 : (g == p.genre2 ? 11'000 : 9'500); });
             return appeal * appeal / 10'000 * kMaxReachBp / 100 * taste / 10'000;
         }
 
@@ -183,10 +183,10 @@ namespace greenlight::application::career
                 const auto sit = p.subscribers.find(m);
                 if (mit == markets.end() || sit == p.subscribers.end()) continue;
                 std::int64_t star = 0, genre = 0;
-                if (!film_star_power(conn, f.movie_id, m, star, e) || !film_genre_fit(conn, m, f.genre, genre, e)) return false;
+                if (!film_star_power(conn, f.movie_id, m, star, e) || !film_genre_fit(conn, m, f.genre, f.second_genre, genre, e)) return false;
                 const std::int64_t known = clampv(known_in(f, markets, m) + promotion_bp(t.exclusive, out.premiere), 0, 10'000);
                 std::int64_t views = scaled(sit->second, known, 10'000);
-                views = scaled(views, interest_ppm(appeal_from(audience, star, genre), p, f.genre), 1'000'000);
+                views = scaled(views, interest_ppm(appeal_from(audience, star, genre), p, f), 1'000'000);
                 views = scaled(views, language_bp(f, mit->second.language, t.languages), 10'000);
                 views = scaled(views, fresh, 10'000);
                 out.views_year += views;
@@ -1798,12 +1798,12 @@ namespace greenlight::application::career
         for (std::int64_t m : t.markets)
         {
             std::int64_t star = 0, genre = 0;
-            if (!film_star_power(conn, g->movie_id, m, star, e) || !film_genre_fit(conn, m, film->genre, genre, e)) return false;
+            if (!film_star_power(conn, g->movie_id, m, star, e) || !film_genre_fit(conn, m, film->genre, film->second_genre, genre, e)) return false;
             const std::int64_t satisfaction = clampv(quality + uniform_i64(ctx.rng(), -800, 800), 0, 10'000);
             // What people have heard counts for half; the other half is the film they actually find.
             const std::int64_t expectation = film->judged ? film->audience : 5'000;
             const std::int64_t appeal = appeal_from((expectation + satisfaction) / 2, star, genre);
-            std::int64_t interest = interest_ppm(appeal, *platform, film->genre) * uniform_i64(ctx.rng(), 85, 115) / 100;
+            std::int64_t interest = interest_ppm(appeal, *platform, *film) * uniform_i64(ctx.rng(), 85, 115) / 100;
             interest = scaled(interest, language_bp(*film, markets.at(m).language, t.languages), 10'000);
             interest = clampv(scaled(interest, freshness_at(*film, now), 10'000), 0, 1'000'000);
             std::int64_t awareness = clampv(known_in(*film, markets, m) + promotion_bp(g->exclusive, g->premiere) + uniform_i64(ctx.rng(), -300, 300), 100, 10'000);

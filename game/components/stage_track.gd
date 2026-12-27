@@ -11,6 +11,8 @@ const STAGES := [["development", "Development"], ["preproduction", "Pre-producti
 
 var stage: String = "development"
 var compact: bool = false
+var names: PackedStringArray = []  # other steps than those of a film
+var at: int = 0
 
 
 static func make(p_stage: String, p_compact: bool = false) -> Control:
@@ -24,6 +26,14 @@ static func make(p_stage: String, p_compact: bool = false) -> Control:
 	return t
 
 
+## The same strip for other steps: their names, and how many are done.
+static func steps(p_names: PackedStringArray, p_at: int) -> Control:
+	var t = make("", false)
+	t.names = p_names
+	t.at = p_at
+	return t
+
+
 static func index_of(p_stage: String) -> int:
 	if p_stage == "catalogue":
 		return STAGES.size()
@@ -33,14 +43,15 @@ static func index_of(p_stage: String) -> int:
 	return -1
 
 
-func _get_tooltip(at: Vector2) -> String:
-	var i := clampi(int(at.x / maxf(1.0, size.x) * STAGES.size()), 0, STAGES.size() - 1)
-	return STAGES[i][1]
+func _get_tooltip(place: Vector2) -> String:
+	var n := names.size() if not names.is_empty() else STAGES.size()
+	var i := clampi(int(place.x / maxf(1.0, size.x) * n), 0, n - 1)
+	return names[i] if not names.is_empty() else STAGES[i][1]
 
 
 func _draw() -> void:
-	var now := index_of(stage)
-	var n := STAGES.size()
+	var now := index_of(stage) if names.is_empty() else at
+	var n := STAGES.size() if names.is_empty() else names.size()
 	var gap := 4.0
 	var w := (size.x - gap * (n - 1)) / n
 	var h := 4.0 if compact else 6.0
@@ -62,6 +73,6 @@ func _draw() -> void:
 	var x := 0.0
 	var col := CareerTheme.AMBER_WARN if stage == "suspended" else CareerTheme.TEXT_PRIMARY
 	if now >= 0 and now < n:
-		text = STAGES[now][1]
+		text = STAGES[now][1] if names.is_empty() else names[now]
 		x = clampf(now * (w + gap), 0.0, maxf(0.0, size.x - font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x))
 	draw_string(font, Vector2(x, 27), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, col)

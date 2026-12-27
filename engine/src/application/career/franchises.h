@@ -165,8 +165,16 @@ namespace greenlight::application::career
         std::int64_t follows_id = 0; // franchise_film; 0: the newest film
         std::int64_t partner_id = 0; // crossover
         std::string title;
-        std::string genre;           // empty: that of the film it follows
+        std::string genre;           // empty: those of the film it follows
+        std::string second_genre;    // T7.9
     };
+    /** A name without spaces around it; false when it is too long or holds control characters (T7.9). */
+    bool clean_character_name(const std::string& raw, std::string& out);
+    /**
+     * T7.9 the name of a part in a film of a franchise: the character of that name plays, a new one is added. `series` says
+     * whether the film belongs to a franchise at all; nothing happens when it does not.
+     */
+    OpResult name_franchise_part(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, std::int64_t role_id, const std::string& name, bool& series);
     OpResult op_plan_film(StudioContext& ctx, std::int64_t actor, const FilmPlan& plan);
     OpResult op_announce_film(StudioContext& ctx, std::int64_t actor, std::int64_t film_id);
     OpResult op_drop_film(StudioContext& ctx, std::int64_t actor, std::int64_t film_id);

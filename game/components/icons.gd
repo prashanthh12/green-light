@@ -56,6 +56,9 @@ const SHAPES := {
 	"checkbox_on": "<rect x='3.2' y='3.2' width='17.6' height='17.6' rx='4' fill='#8AD4FF' stroke='none'/><path d='m7.5 12.3 3.2 3.2 6-6.8' stroke='#0F0E47' stroke-width='2.6'/>",
 	"radio_off": "<circle cx='12' cy='12' r='7.5' stroke-opacity='0.6'/>",
 	"radio_on": "<circle cx='12' cy='12' r='7.5' stroke='#8AD4FF'/><circle cx='12' cy='12' r='3.6' fill='#8AD4FF' stroke='none'/>",
+	"help": "<circle cx='12' cy='12' r='8.3'/><path d='M9.4 9.7c.2-1.6 1.2-2.4 2.6-2.4 1.5 0 2.6.9 2.6 2.3 0 1.9-2.6 2-2.6 3.9M12 16.3v.1'/>",
+	"knob": "<circle cx='12' cy='12' r='9' fill='#DFE3FF' stroke='none'/>",
+	"knob_off": "<circle cx='12' cy='12' r='9' fill='#505081' stroke='none'/>",
 	"grip": "<path d='M12 7v10' stroke-width='3' stroke-opacity='0.55'/>",
 }
 

@@ -105,10 +105,10 @@ namespace greenlight::application::career
 
         bool deals_in(const Buyer& b, RightsKind kind) { return b.kind == rights_kind_code(kind); }
 
-        std::int64_t taste_bp(const Buyer& b, const std::string& genre)
+        std::int64_t taste_bp(const Buyer& b, const Film& film)
         {
             if (b.genre1.empty()) return 10'000; // the player decides for themselves
-            return genre == b.genre1 ? 12'000 : (genre == b.genre2 ? 11'000 : 9'500);
+            return of_mix(film.genre, film.second_genre, [&b](const std::string& g) -> std::int64_t { return g == b.genre1 ? 12'000 : (g == b.genre2 ? 11'000 : 9'500); });
         }
 
         // ------------------------------------------------------------ what a right is worth
@@ -143,7 +143,7 @@ namespace greenlight::application::career
             reach = scaled(it->second.population, b.strength, 10'000);
             std::int64_t v = scaled(reach, clampv(known_in(f, markets, b.market_id) + 300, 0, 10'000), 10'000);
             v = scaled(v, scaled(interest_of(appeal), kTvReachBp, 10'000), 10'000);
-            v = scaled(v, taste_bp(b, f.genre), 10'000);
+            v = scaled(v, taste_bp(b, f), 10'000);
             if (it->second.language != f.language) v = scaled(v, kTvForeignBp, 10'000);
             v = scaled(v, freshness_at(f, at), 10'000);
             bool streams = false;
@@ -175,9 +175,9 @@ namespace greenlight::application::career
             const bool music = kind == RightsKind::Music;
             std::int64_t rate = (music ? kAlbumBuyersPpm : kProductBuyersPpm) * 1'000 * money_scale_of(markets); // per thousand million
             rate = scaled(rate, interest_of(appeal), 10'000);
-            rate = scaled(rate, music ? music_genre_bp(f.genre) : goods_genre_bp(f.genre), 10'000);
+            rate = scaled(rate, music ? music_genre_bp(f.genre, f.second_genre) : goods_genre_bp(f.genre, f.second_genre), 10'000);
             rate = scaled(rate, b.strength, 10'000);
-            rate = scaled(rate, taste_bp(b, f.genre), 10'000);
+            rate = scaled(rate, taste_bp(b, f), 10'000);
             if (!music) rate = scaled(rate, franchise_goods_bp(f.franchise_standing, f.franchise_films), 10'000);
             Sales sales;
             for (std::int64_t m : territory)
@@ -233,7 +233,7 @@ namespace greenlight::application::career
             if (kind == RightsKind::Satellite)
             {
                 std::int64_t star = 0, genre = 0, viewers = 0, reach = 0;
-                if (!film_star_power(conn, f.movie_id, b.market_id, star, e) || !film_genre_fit(conn, b.market_id, f.genre, genre, e) ||
+                if (!film_star_power(conn, f.movie_id, b.market_id, star, e) || !film_genre_fit(conn, b.market_id, f.genre, f.second_genre, genre, e) ||
                     !first_airing(conn, f, b, markets, t.starts_at, appeal_from(f.audience, star, genre), viewers, reach, e))
                 {
                     return false;
@@ -1290,7 +1290,7 @@ namespace greenlight::application::career
                 if (!cached_film(conn, cache, movie, now, f, e)) return false;
                 if (!f->has_value() || (b.owner != 0 && (*f)->owner_id == b.owner)) continue; // its owner comes to it
                 if (kind == RightsKind::Satellite && !(*f)->first_public.has_value()) continue;
-                if (kind == RightsKind::Merchandise && goods_genre_bp((*f)->genre) < 4'000) continue;
+                if (kind == RightsKind::Merchandise && goods_genre_bp((*f)->genre, (*f)->second_genre) < 4'000) continue;
                 bool free = false;
                 if (!may_ask(conn, kind, movie, b, now, free, e)) return false;
                 if (!free) continue;
@@ -1383,8 +1383,9 @@ namespace greenlight::application::career
         constexpr std::array<std::int64_t, 12> kGoodsMonths = {2'400, 1'700, 1'300, 1'000, 800, 700, 600, 500, 400, 250, 200, 150};
     }
 
-    std::int64_t music_genre_bp(const std::string& genre) noexcept
+    std::int64_t music_genre_bp(const std::string& genre, const std::string& second) noexcept
     {
+        if (!second.empty()) return mixed(music_genre_bp(genre), music_genre_bp(second));
         for (const GenreSales& g : kGenreSales)
         {
             if (genre == g.genre) return g.music;
@@ -1392,8 +1393,9 @@ namespace greenlight::application::career
         return 8'000;
     }
 
-    std::int64_t goods_genre_bp(const std::string& genre) noexcept
+    std::int64_t goods_genre_bp(const std::string& genre, const std::string& second) noexcept
     {
+        if (!second.empty()) return mixed(goods_genre_bp(genre), goods_genre_bp(second));
         for (const GenreSales& g : kGenreSales)
         {
             if (genre == g.genre) return g.goods;
@@ -1828,7 +1830,7 @@ namespace greenlight::application::career
         if (g->kind == RightsKind::Satellite)
         {
             std::int64_t star = 0, genre = 0;
-            if (!film_star_power(conn, g->movie_id, at.buyer->market_id, star, e) || !film_genre_fit(conn, at.buyer->market_id, at.film->genre, genre, e)) return false;
+            if (!film_star_power(conn, g->movie_id, at.buyer->market_id, star, e) || !film_genre_fit(conn, at.buyer->market_id, at.film->genre, at.film->second_genre, genre, e)) return false;
             appeal = appeal_from((at.film->audience + quality) / 2, star, genre);
         }
         else
@@ -1863,7 +1865,7 @@ namespace greenlight::application::career
                 // What was released as a song before is known already.
                 std::int64_t unheard = 10'000;
                 if (!songs_unheard_bp(conn, g->project_id, unheard, e)) return false;
-                const std::int64_t gain = scaled(150 + scaled(appeal, music_genre_bp(at.film->genre), 10'000) * 8 / 100, unheard, 10'000);
+                const std::int64_t gain = scaled(150 + scaled(appeal, music_genre_bp(at.film->genre, at.film->second_genre), 10'000) * 8 / 100, unheard, 10'000);
                 for (const auto& [m, facts] : at.markets)
                 {
                     std::int64_t aw = 0, an = 0;

@@ -97,6 +97,7 @@ namespace greenlight::application::career
             std::int64_t story_order = 1;
             std::string title;
             std::string genre;
+            std::string second_genre;
             std::optional<std::int64_t> announced;
             std::optional<std::int64_t> dropped;
             std::int64_t project = 0;
@@ -108,11 +109,13 @@ namespace greenlight::application::career
 
         constexpr const char* kEntryById =
             "SELECT f.id,f.franchise_id,f.relation,COALESCE(f.follows_id,0),COALESCE(f.partner_id,0),f.continuity,f.story_order,COALESCE(mv.title,p.working_title,f.title),"
-            "COALESCE(mv.genre_code,p.genre_code,f.genre_code),f.announced_at,f.dropped_at,COALESCE(f.project_id,0),COALESCE(mv.id,0),COALESCE(p.stage,''),f.cast_counted_at,f.buzz "
+            "COALESCE(mv.genre_code,p.genre_code,f.genre_code),f.announced_at,f.dropped_at,COALESCE(f.project_id,0),COALESCE(mv.id,0),COALESCE(p.stage,''),f.cast_counted_at,f.buzz"
+            ",CASE WHEN mv.id IS NOT NULL THEN mv.second_genre_code WHEN p.id IS NOT NULL THEN p.second_genre_code ELSE f.second_genre_code END "
             "FROM franchise_film f LEFT JOIN project p ON p.id=f.project_id LEFT JOIN movie mv ON mv.project_id=f.project_id WHERE f.id=?;";
         constexpr const char* kEntryByProject =
             "SELECT f.id,f.franchise_id,f.relation,COALESCE(f.follows_id,0),COALESCE(f.partner_id,0),f.continuity,f.story_order,COALESCE(mv.title,p.working_title,f.title),"
-            "COALESCE(mv.genre_code,p.genre_code,f.genre_code),f.announced_at,f.dropped_at,COALESCE(f.project_id,0),COALESCE(mv.id,0),COALESCE(p.stage,''),f.cast_counted_at,f.buzz "
+            "COALESCE(mv.genre_code,p.genre_code,f.genre_code),f.announced_at,f.dropped_at,COALESCE(f.project_id,0),COALESCE(mv.id,0),COALESCE(p.stage,''),f.cast_counted_at,f.buzz"
+            ",CASE WHEN mv.id IS NOT NULL THEN mv.second_genre_code WHEN p.id IS NOT NULL THEN p.second_genre_code ELSE f.second_genre_code END "
             "FROM franchise_film f LEFT JOIN project p ON p.id=f.project_id LEFT JOIN movie mv ON mv.project_id=f.project_id WHERE f.project_id=?;";
 
         bool read_entry(SqliteConnection& conn, const char* sql, std::int64_t key, std::optional<Entry>& out, std::string* e)
@@ -139,6 +142,7 @@ namespace greenlight::application::career
                 x.stage = q.col_t(13);
                 x.cast_counted = q.col_opt(14);
                 x.buzz = q.col_i(15);
+                x.second_genre = q.col_t(16);
                 out = std::move(x);
             }
             return q.ok() ? true : q.fail_into(e);
@@ -768,13 +772,19 @@ namespace greenlight::application::career
             if (taken > 0) return OpResult::error("invalid_command", "There is already a franchise called " + name + ".");
         }
         std::int64_t project = 0, lead = 0;
-        std::string title, genre;
+        std::string title, genre, second_genre;
+        struct Known
+        {
+            std::string name, kind;
+            std::int64_t person = 0, billing = 0;
+        };
+        std::vector<Known> known; // the characters of the film, besides the lead's
         if (movie_id != 0)
         {
             Sql q(conn,
                 "SELECT p.id,p.lead_company_id,mv.title,mv.genre_code,"
                 "COALESCE((SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=p.id),''),"
-                "COALESCE((SELECT mc.person_id FROM movie_credit mc WHERE mc.movie_id=mv.id AND mc.role_kind='lead_actor' AND mc.billing_order=1),0) "
+                "COALESCE((SELECT mc.person_id FROM movie_credit mc WHERE mc.movie_id=mv.id AND mc.role_kind='lead_actor' AND mc.billing_order=1),0),COALESCE(mv.second_genre_code,'') "
                 "FROM movie mv JOIN project p ON p.id=mv.project_id WHERE mv.id=?;");
             q.i(movie_id);
             if (!q.next()) return q.ok() ? OpResult::error("not_found", "Film not found.") : from_error(q.error());
@@ -784,6 +794,20 @@ namespace greenlight::application::career
             title = q.col_t(2);
             genre = q.col_t(3);
             lead = q.col_i(5);
+            second_genre = q.col_t(6);
+        }
+        if (movie_id != 0)
+        {
+            Sql q(conn, "SELECT character_name,role_kind,person_id,billing_order FROM movie_credit WHERE movie_id=? AND character_name IS NOT NULL ORDER BY role_kind,billing_order;");
+            q.i(movie_id);
+            while (q.next())
+            {
+                Known k{q.col_t(0), q.col_t(1), q.col_i(2), q.col_i(3)};
+                if (k.kind != "lead_actor" || k.billing != 1) known.push_back(std::move(k));
+                else if (hero.empty() || !c.is_player) hero = k.name;
+            }
+            if (!q.ok()) return from_error(q.error());
+            if (!c.is_player) known.clear(); // rivals carry on with their hero alone
         }
         Sql ins(conn, "INSERT INTO franchise(name,theme,owner_id,origin,created_at,standing,rule_version_id) VALUES(?,?,?,'career',?,NULL,?);");
         ins.t(name).t(theme).i(actor).i(ctx.now()).i(kRuleFranchise);
@@ -794,10 +818,18 @@ namespace greenlight::application::career
         if (movie_id != 0)
         {
             Sql film(conn,
-                "INSERT INTO franchise_film(franchise_id,relation,continuity,story_order,title,genre_code,created_at,project_id) VALUES(?,'original',1,1,?,?,?,?);");
-            film.i(id).t(title).t(genre).i(ctx.now()).i(project);
+                "INSERT INTO franchise_film(franchise_id,relation,continuity,story_order,title,genre_code,second_genre_code,created_at,project_id) VALUES(?,'original',1,1,?,?,NULLIF(?,''),?,?);");
+            film.i(id).t(title).t(genre).t(second_genre).i(ctx.now()).i(project);
             if (!film.exec(&e)) return from_error(e);
             if (character != 0 && lead != 0 && !add_appearance(conn, movie_id, character, lead, "lead_actor", 1, &e)) return from_error(e);
+            for (const Known& k : known)
+            {
+                std::int64_t taken = 0, more = 0;
+                Sql q(conn, "SELECT count(*) FROM story_character WHERE franchise_id=? AND name=? COLLATE NOCASE;");
+                q.i(id).t(k.name);
+                if (!q.one(taken, &e)) return from_error(e);
+                if (taken == 0 && (!add_character(conn, id, k.name, ctx.now(), more, &e) || !add_appearance(conn, movie_id, more, k.person, k.kind, k.billing, &e))) return from_error(e);
+            }
             std::int64_t score = -1;
             {
                 Sql q(conn, "SELECT audience_score FROM public_release WHERE movie_id=?;");
@@ -898,7 +930,7 @@ namespace greenlight::application::career
             if (ok == 0) return OpResult::error("invalid_command", "This phase belongs to another franchise.");
         }
         std::int64_t continuity = 1, order = 1, follows = 0;
-        std::string genre = plan.genre;
+        std::string genre = plan.genre, second_genre = plan.second_genre;
         if (plan.relation == FilmRelation::Original)
         {
             if (live > 0) return OpResult::error("invalid_command", f.name + " already has its first film. Choose how the new film relates to it.");
@@ -926,7 +958,11 @@ namespace greenlight::application::career
             {
                 return OpResult::error("invalid_command", "Choose a film of " + f.name + " that this one grows out of.");
             }
-            if (genre.empty()) genre = before->genre;
+            if (genre.empty())
+            {
+                genre = before->genre;
+                second_genre = before->second_genre;
+            }
             if (plan.relation == FilmRelation::Reboot)
             {
                 Sql q(conn, "SELECT max(continuity)+1 FROM franchise_film WHERE franchise_id=?;");
@@ -945,6 +981,14 @@ namespace greenlight::application::career
             q.t(genre);
             if (!q.one(known, &e)) return from_error(e);
             if (known == 0) return OpResult::error("invalid_command", "Unknown genre.");
+            if (second_genre == genre) return OpResult::error("invalid_command", "Choose two different genres, or only one.");
+            if (!second_genre.empty())
+            {
+                Sql other(conn, "SELECT count(*) FROM genre WHERE code=?;");
+                other.t(second_genre);
+                if (!other.one(known, &e)) return from_error(e);
+                if (known == 0) return OpResult::error("invalid_command", "Unknown genre.");
+            }
         }
         if (plan.relation == FilmRelation::Crossover)
         {
@@ -965,10 +1009,10 @@ namespace greenlight::application::career
             if (!q.exec(&e)) return from_error(e);
         }
         Sql ins(conn,
-            "INSERT INTO franchise_film(franchise_id,phase_id,relation,follows_id,partner_id,continuity,story_order,title,genre_code,created_at) VALUES(?,?,?,?,?,?,?,?,?,?);");
+            "INSERT INTO franchise_film(franchise_id,phase_id,relation,follows_id,partner_id,continuity,story_order,title,genre_code,second_genre_code,created_at) VALUES(?,?,?,?,?,?,?,?,?,NULLIF(?,''),?);");
         ins.i(f.id).opt(plan.phase_id != 0 ? std::optional<std::int64_t>(plan.phase_id) : std::nullopt).t(relation_code(plan.relation))
             .opt(follows != 0 ? std::optional<std::int64_t>(follows) : std::nullopt).opt(plan.partner_id != 0 ? std::optional<std::int64_t>(plan.partner_id) : std::nullopt)
-            .i(continuity).i(order).t(title).t(genre).i(ctx.now());
+            .i(continuity).i(order).t(title).t(genre).t(second_genre).i(ctx.now());
         if (!ins.exec(&e)) return from_error(e);
         const std::int64_t id = pc::last_insert_id(conn);
         return OpResult::success(id, "{\"film_id\":" + num(id) + "}");
@@ -1055,13 +1099,47 @@ namespace greenlight::application::career
                 return OpResult::error("invalid_stage", "Ask " + partner->owner + " for permission first: the characters of " + partner->name + " are theirs.");
             }
         }
-        r = studio_detail::create_project(ctx, actor, x.title, x.genre, budget_tier,
-                                          logline.empty() && !before.empty() ? default_logline(x.relation) + ("\"" + before + "\".") : logline, "franchise");
+        studio_detail::NewProject film;
+        film.title = x.title;
+        film.genre = x.genre;
+        film.second_genre = x.second_genre;
+        film.budget_tier = budget_tier;
+        film.logline = logline.empty() && !before.empty() ? default_logline(x.relation) + ("\"" + before + "\".") : logline;
+        film.origin_kind = "franchise";
+        r = studio_detail::create_project(ctx, actor, film);
         if (!r.ok) return r;
         Sql u(conn, "UPDATE franchise_film SET project_id=? WHERE id=?;");
         u.i(r.entity_id).i(film_id);
         if (!u.exec(&e) || !first_parts(conn, x, r.entity_id, &e)) return from_error(e);
         return r;
+    }
+
+    bool clean_character_name(const std::string& raw, std::string& out) { return clean_text(raw, kMaxCharacterName, out); }
+
+    OpResult name_franchise_part(StudioContext& ctx, std::int64_t actor, std::int64_t project_id, std::int64_t role_id, const std::string& name, bool& series)
+    {
+        SqliteConnection& conn = ctx.conn();
+        std::string e;
+        std::optional<Entry> x;
+        series = false;
+        if (!entry_of_project(conn, project_id, x, &e)) return from_error(e);
+        if (!x.has_value()) return OpResult::success(role_id);
+        series = true;
+        if (name.empty()) return op_cast_character(ctx, actor, role_id, 0);
+        std::int64_t character = 0;
+        {
+            Sql q(conn, "SELECT id FROM story_character WHERE franchise_id IN(?1,?2) AND name=?3 COLLATE NOCASE ORDER BY franchise_id<>?1 LIMIT 1;");
+            q.i(x->franchise_id).i(x->partner).t(name);
+            if (q.next()) character = q.col_i(0);
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (character == 0)
+        {
+            const OpResult added = op_add_character(ctx, actor, x->franchise_id, name, 0, 0);
+            if (!added.ok) return added;
+            character = added.entity_id;
+        }
+        return op_cast_character(ctx, actor, role_id, character);
     }
 
     OpResult op_cast_character(StudioContext& ctx, std::int64_t actor, std::int64_t role_id, std::int64_t character_id)

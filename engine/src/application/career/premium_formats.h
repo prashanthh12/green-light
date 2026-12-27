@@ -125,7 +125,9 @@ namespace greenlight::application::career
     bool load_run_masters(persistence::sqlite::SqliteConnection& conn, std::map<std::int64_t, FormatAmounts>& out, std::string* error_message);
 
     /** Share (bp) of a film's audience in a market whose first choice is each premium format. Index 0 stays 0. */
-    FormatAmounts premium_preferences(const std::string& genre_code, const FormatAmounts& masters, const MarketFormats& market) noexcept;
+    FormatAmounts premium_preferences(const std::string& genre_code, const FormatAmounts& masters, const MarketFormats& market, const std::string& second_genre = {}) noexcept;
+    /** How well a film of one or two genres suits a format (bp). */
+    std::int64_t format_fit_bp(const FormatRule& rule, const std::string& genre_code, const std::string& second_genre) noexcept;
 
     // ------------------------------------------------------------ what a studio can order
     struct FormatOption

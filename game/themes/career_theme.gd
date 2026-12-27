@@ -128,7 +128,7 @@ static func build_theme() -> Theme:
 	var off := Color(TEXT_MUTED, 0.42)
 	var faint := make_box(Color(CONTROL, 0.32), CLEAR, 0, RADIUS, 14, 8)
 	_button_type(th, "Button", make_box(CONTROL, CLEAR, 0, RADIUS, 14, 8), make_box(BG_ACCENT, CLEAR, 0, RADIUS, 14, 8),
-		make_box(BG_PANEL, CLEAR, 0, RADIUS, 14, 8), faint, TEXT_PRIMARY, TEXT_PRIMARY, ICE_PASS, off)
+		make_box(BG_PANEL, ICE_PASS, 1, RADIUS, 14, 8), faint, TEXT_PRIMARY, TEXT_PRIMARY, ICE_PASS, off) # what is chosen has an outline, not only another colour
 	_button_type(th, "PrimaryButton", make_box(Color("#DFE3FF"), CLEAR, 0, RADIUS, 18, 8), make_box(Color.WHITE, CLEAR, 0, RADIUS, 18, 8),
 		make_box(BORDER_SOFT, CLEAR, 0, RADIUS, 18, 8), make_box(Color(CONTROL, 0.32), CLEAR, 0, RADIUS, 18, 8), BG_BASE, BG_BASE, BG_BASE, off)
 	th.set_font("font", "PrimaryButton", bold_font())
@@ -237,6 +237,16 @@ static func build_theme() -> Theme:
 	th.set_stylebox("background", "ProgressBar", make_box(BG_DEEP, CLEAR, 0, 4, 0, 0))
 	th.set_stylebox("fill", "ProgressBar", make_box(ICE_PASS, CLEAR, 0, 4, 0, 0))
 	th.set_color("font_color", "ProgressBar", BG_BASE)
+
+	# Sliders: a line that is filled up to the knob.
+	var groove := make_box(BG_DEEP, LINE, 1, 4, 0, 4)
+	th.set_stylebox("slider", "HSlider", groove)
+	for part in ["grabber_area", "grabber_area_highlight"]:
+		th.set_stylebox(part, "HSlider", make_box(ICE_PASS, CLEAR, 0, 4, 0, 4))
+	th.set_stylebox("focus", "HSlider", _ring())
+	th.set_icon("grabber", "HSlider", Icons.tex("knob", 20))
+	th.set_icon("grabber_highlight", "HSlider", Icons.tex("knob", 22))
+	th.set_icon("grabber_disabled", "HSlider", Icons.tex("knob_off", 20))
 
 	var rule := StyleBoxLine.new()
 	rule.color = LINE

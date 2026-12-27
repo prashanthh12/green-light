@@ -1,0 +1,87 @@
+#ifndef GREENLIGHT_APPLICATION_CAREER_CASTING_DESK_H
+#define GREENLIGHT_APPLICATION_CAREER_CASTING_DESK_H
+
+#include "studio_operations.h"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+/**
+ * T7.9 who could play a part (ADR 0034). For the casting page: it reads, and changes nothing.
+ *
+ * Everything shown is public: fame, films, audience scores, what somebody
+ * asks for and whether they are free. Craft and ambition stay hidden, so the
+ * chance of a yes is what a studio can expect of somebody it knows nothing
+ * else about.
+ */
+namespace greenlight::application::career
+{
+    enum class CastingOrder : std::uint8_t
+    {
+        BestFit = 0, // fame, films of this kind, audience scores, and a fee that suits the film
+        MostFamous = 1,
+        LowestFee = 2,
+        KnowsTheKind = 3 // most films of these genres
+    };
+    const char* casting_order_code(CastingOrder order) noexcept;
+    bool parse_casting_order(const std::string& code, CastingOrder& out) noexcept;
+
+    inline constexpr std::int64_t kCastingLooksAt = 140; // people weighed against each other for the best fit
+    inline constexpr std::int64_t kCastingMost = 120;    // people in one answer
+
+    struct CastingSearch
+    {
+        std::int64_t role_id = 0;
+        CastingOrder order = CastingOrder::BestFit;
+        std::string name;                // part of a name; then nobody is left out
+        std::int64_t market_id = 0;      // only people from this country; 0: from everywhere
+        std::int64_t most_fee_minor = 0; // 0: any fee
+        bool also_busy = false;          // people who cannot come, with the reason
+        std::int64_t count = 24;
+    };
+
+    struct Candidate
+    {
+        std::int64_t person_id = 0;
+        std::string name, market_code, market_name;
+        std::int64_t age = 0;
+        std::int64_t fame = 0;       // 0..10000 at home
+        std::int64_t asks_minor = 0; // without a share
+        std::int64_t films = 0;      // the public has seen, in any job
+        std::int64_t score = -1;     // audiences' average for them, 0..100
+        std::int64_t kind_films = 0; // of the genres of this film
+        std::int64_t kind_score = -1;
+        std::int64_t with_you = 0;   // films made for the player's studio
+        bool share_likely = false;   // famous enough to ask for a part of the film
+        bool returning = false;      // played this character last time
+        std::int64_t fit = 0;        // 0..10000: how the list is ordered
+        std::string problem;         // why they cannot be asked now
+    };
+
+    // Offers in percent of what somebody asks, for which the page names the chance of a yes.
+    inline constexpr std::int64_t kOfferFromPct = 50, kOfferToPct = 160, kOfferStepPct = 5;
+
+    struct CastingDesk
+    {
+        std::int64_t role_id = 0, project_id = 0;
+        std::string role_kind, character;
+        std::int64_t from = 0, until = 0; // when they are needed
+        std::int64_t available_minor = 0;
+        std::int64_t making_minor = 0;    // what the film costs without its people
+        std::string problem;              // why nobody can be asked for this part now
+        bool more = false;                // there are more people than were asked for
+        /** Chances of a yes (bp) for offers from kOfferFromPct on, one for every kOfferStepPct. */
+        std::array<std::int64_t, (kOfferToPct - kOfferFromPct) / kOfferStepPct + 1> chances{};
+        std::vector<Candidate> people;
+    };
+
+    /** The chance (bp) that somebody accepts this part of what they ask, for a studio of this reputation. Everybody's ambition is unknown. */
+    std::int64_t chance_of_yes_bp(std::int64_t offered_bp, std::int64_t reputation) noexcept;
+
+    bool casting_desk(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t now, const CastingSearch& search, CastingDesk& out, std::string* error_message);
+}
+
+#endif

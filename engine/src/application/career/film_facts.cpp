@@ -157,7 +157,7 @@ namespace greenlight::application::career::rights_detail
         Film f;
         {
             Sql q(conn,
-                "SELECT mv.id,mv.project_id,p.lead_company_id,mv.title,mv.genre_code,mv.language_code,l.name,p.stage,mv.created_at,co.home_market_id "
+                "SELECT mv.id,mv.project_id,p.lead_company_id,mv.title,mv.genre_code,mv.language_code,l.name,p.stage,mv.created_at,co.home_market_id,COALESCE(mv.second_genre_code,'') "
                 "FROM movie mv JOIN project p ON p.id=mv.project_id JOIN company co ON co.id=p.lead_company_id JOIN language l ON l.code=mv.language_code WHERE mv.id=?;");
             q.i(movie_id);
             if (!q.next()) return q.ok() ? true : q.fail_into(e);
@@ -171,6 +171,7 @@ namespace greenlight::application::career::rights_detail
             f.stage = q.col_t(7);
             f.created_at = q.col_i(8);
             f.owner_market = q.col_i(9);
+            f.second_genre = q.col_t(10);
         }
         auto public_from = [&](std::int64_t at)
         {

@@ -4,6 +4,7 @@
 #include "../../core/hash/fnv1a.h"
 #include "archive.h"
 #include "exchange_rates.h"
+#include "film_plan.h"
 #include "long_term.h"
 #include "world_data_pack.h"
 
@@ -354,6 +355,7 @@ namespace greenlight::application::career
             if (!persistence::career::insert_market_snapshot(ctx.conn(), n, error_message)) return false;
         }
         PriceMemory::forget(ctx.conn());
+        if (!plans_at_todays_prices(ctx.conn(), error_message)) return false; // T7.9
         if (!review_exchange_rates(ctx.conn(), at, error_message)) return false;
         if (!archive_month(ctx.conn(), at, error_message)) return false; // old details of rivals (T7.1); changes nothing the simulation reads
         return ctx.schedule(cal::start_of_next_month(at), kPriorityMarketReview, "market.monthly_review", std::nullopt, "{}", error_message);

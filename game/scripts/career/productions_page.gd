@@ -14,6 +14,11 @@ const StageTrack = preload("res://components/stage_track.gd")
 const EffectsSection = preload("res://scripts/career/effects_section.gd")
 const OfferTerms = preload("res://scripts/career/offer_terms.gd")
 const PublicitySection = preload("res://scripts/career/publicity_section.gd")
+const NewFilmPage = preload("res://scripts/career/new_film_page.gd")
+const CastingPage = preload("res://scripts/career/casting_page.gd")
+const ShootPlanSection = preload("res://scripts/career/shoot_plan_section.gd")
+const Words = preload("res://scripts/career/film_words.gd")
+const UiSettings = preload("res://scripts/career/ui_settings.gd")
 
 const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-production", "shooting": "Shooting",
 	"postproduction": "Post-production", "suspended": "Suspended", "release_ready": "Ready for release",
@@ -23,9 +28,6 @@ const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": 
 const CREW_WORK := {"cinematographer": "The DOP (director of photography) decides how the film looks.",
 	"composer": "The music director writes the songs and the score. A famous one makes more people wait for the film, in India above all, and sells its soundtrack.",
 	"editor": "The editor gives the film its pace."}
-const ROLE_PROFESSION := {"director": "director", "writer": "writer", "lead_actor": "actor", "supporting_actor": "actor",
-	"cinematographer": "cinematographer", "composer": "composer", "editor": "editor"}
-const TIER_LABELS := {"micro": "Micro", "low": "Low", "mid": "Mid", "high": "High", "tentpole": "Tentpole", "mega": "Mega"}
 const TASK_LABELS := {"preproduction": "Pre-production", "shooting": "Shooting", "postproduction": "Post-production"}
 const PART_LABELS := {"director": "Second Director", "lead_actor": "Lead", "supporting_actor": "Supporting Part"}
 const SLATE_FILTERS := [["Active slate", "active"], ["Finished films", "finished"], ["Cancelled", "cancelled"], ["Everything", ""]]
@@ -43,27 +45,20 @@ var _money: Dictionary = {"symbol": "", "scale": 2}
 var _catalogue: Dictionary = {}
 var _pitch_btn: Button
 
-var _new_dialog: ConfirmationDialog
-var _new_title: LineEdit
-var _new_genre: OptionButton
-var _new_tier: OptionButton
-var _new_logline: LineEdit
+var _slate: VBoxContainer # the list and the film beside it
+var _view: Control = null # a page over them: a new film, or casting
+var _shoot = null         # how the film on screen is made, or null
+var drafts := {}          # project -> a plan of the shoot that is not in use yet
 
-var _cast_dialog: AcceptDialog
-var _cast_table = null
-var _cast_role: Dictionary = {}
-var _cast_person: Dictionary = {}
-var _cast_terms = null
+var _green_dialog: ConfirmationDialog
+var _green_text: Label
+var _green_project := 0
+
 var _terms_dialog: ConfirmationDialog
 var _terms = null
 var _terms_note: Label
 var _terms_offer := 0
 var _terms_person := ""
-var _cast_info: Label
-var _cast_pct: SpinBox
-var _cast_offer_btn: Button
-var _cast_audition_btn: Button
-
 var _pitch_dialog: AcceptDialog
 var _pitch_table = null
 var _pitch_row: Dictionary = {}
@@ -119,9 +114,13 @@ func money(amount_minor: int) -> String:
 # ------------------------------------------------------------------ layout
 
 func _build() -> void:
+	_slate = VBoxContainer.new()
+	_slate.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_slate.add_theme_constant_override("separation", 10)
+	add_child(_slate)
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 10)
-	add_child(head)
+	_slate.add_child(head)
 	var title := CareerTheme.heading("Productions", 24)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
@@ -130,17 +129,17 @@ func _build() -> void:
 	_pitch_btn.pressed.connect(_open_pitches)
 	head.add_child(_pitch_btn)
 	var new_btn := Button.new()
-	new_btn.text = "New Project"
+	new_btn.text = "New Film"
 	CareerTheme.style_button(new_btn, "", "plus")
 	new_btn.custom_minimum_size = Vector2(140, 40)
-	new_btn.pressed.connect(_open_new_project)
+	new_btn.pressed.connect(open_new_film)
 	head.add_child(new_btn)
 	_update_pitch_button()
 
-	var filters: HBoxContainer = hq._filters(self)
+	var filters: HBoxContainer = hq._filters(_slate)
 	var split := HSplitContainer.new()
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	add_child(split)
+	_slate.add_child(split)
 	var left := VBoxContainer.new()
 	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left.size_flags_stretch_ratio = 1.0
@@ -149,7 +148,7 @@ func _build() -> void:
 		{"key": "title", "title": "Title", "sort": "title", "width": 150, "art": "poster"},
 		{"key": "stage", "title": "Stage", "sort": "stage", "width": 116, "expand": false, "labels": STAGE_LABELS,
 			"tones": {"suspended": CareerTheme.AMBER_WARN, "cancelled": CareerTheme.TEXT_MUTED}},
-		{"key": "budget_minor", "title": "Budget", "fmt": "money", "sort": "budget", "width": 114, "expand": false, "spare": 1},
+		{"key": "budget_minor", "title": "Making", "fmt": "money", "sort": "budget", "width": 114, "expand": false, "spare": 1},
 	], "created", false, 25)
 	hq._option(filters, SLATE_FILTERS, func(v) -> void: _projects.set_filter("role", v))
 	hq._search(filters, _projects)
@@ -171,8 +170,90 @@ func _build() -> void:
 
 
 func refresh() -> void:
+	if _view != null:
+		_view.refresh()
+		return
 	_update_pitch_button()
 	_render_detail()
+
+
+# ------------------------------------------------------------- pages over it
+
+## The head of such a page: a way back and its name.
+func view_head(parent: Control, title: String) -> HBoxContainer:
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	parent.add_child(head)
+	var back := Button.new()
+	back.name = "Back"
+	back.text = "Back"
+	back.custom_minimum_size = Vector2(0, 40)
+	CareerTheme.style_button(back, "ghost", "chevron_left")
+	back.pressed.connect(close_view)
+	head.add_child(back)
+	var name_lbl := CareerTheme.one_line(CareerTheme.heading(title, 24))
+	name_lbl.name = "Title"
+	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(name_lbl)
+	return head
+
+
+func _open_view(v: Control) -> void:
+	if _view != null:
+		remove_child(_view)
+		_view.queue_free()
+	_view = v
+	_slate.visible = false
+	add_child(v)
+
+
+## Back to the list. False when there was nothing to go back from.
+func close_view() -> bool:
+	if _view == null:
+		return false
+	remove_child(_view)
+	_view.queue_free()
+	_view = null
+	_slate.visible = true
+	_projects.refresh()
+	refresh()
+	return true
+
+
+func open_new_film() -> void:
+	var v := NewFilmPage.new()
+	_open_view(v)
+	v.setup(self)
+	UiSettings.begin_typing(v.title_edit)
+
+
+## The people for one film; without a part, the first that is still open.
+func open_casting(project_id: int, role_id: int = 0) -> void:
+	_selected_id = project_id
+	hq.selected_project_id = project_id
+	var v := CastingPage.new()
+	_open_view(v)
+	v.setup(self, project_id, role_id)
+
+
+## A new film goes straight on to the people it needs.
+func film_created(project_id: int) -> void:
+	if project_id > 0:
+		open_casting(project_id)
+
+
+## "Lead 2" for every part of a film; a part in the middle can be gone.
+func part_names(roles: Array) -> Dictionary:
+	var counts := {}
+	for r in roles:
+		counts[String(r.get("role_kind", ""))] = int(counts.get(String(r.get("role_kind", "")), 0)) + 1
+	var number := {}
+	var names := {}
+	for r in roles:
+		var kind := String(r.get("role_kind", ""))
+		number[kind] = int(number.get(kind, 0)) + 1
+		names[int(r.get("id", 0))] = Words.part_name(String(ROLE_LABELS.get(kind, kind)), int(number[kind]), int(counts[kind]), kind in ["lead_actor", "supporting_actor"])
+	return names
 
 
 func _update_pitch_button() -> void:
@@ -197,6 +278,7 @@ func _clear_detail() -> void:
 
 func _render_detail() -> void:
 	_clear_detail()
+	_shoot = null
 	if _selected_id <= 0:
 		_detail.add_child(CareerTheme.muted("Select a project, start a new one, or answer a director's pitch. Your studio develops, casts and shoots films through the same rules as every rival studio.", 13))
 		return
@@ -219,7 +301,7 @@ func _render_detail() -> void:
 	var name_lbl := CareerTheme.heading(String(p.get("title", "")), 26)
 	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	about.add_child(name_lbl)
-	about.add_child(CareerTheme.muted("%s, %s budget, %s" % [p.get("genre_name", ""), String(TIER_LABELS.get(String(p.get("budget_tier", "")), "")).to_lower(),
+	about.add_child(CareerTheme.muted("%s, %s, %s" % [p.get("genre_name", ""), Words.a_film(p.get("budget_tier")),
 		{"director_pitch": "pitched by a director", "franchise": "from your franchise plan"}.get(String(p.get("origin_kind", "")), "studio concept")], 13))
 	if p.get("franchise_id") != null:
 		about.add_child(CareerTheme.muted(_franchise_text(p), 13))
@@ -238,7 +320,7 @@ func _render_detail() -> void:
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 8)
 	_detail.add_child(grid)
-	_fact(grid, "Production budget", money(int(p.get("budget_minor", 0))), "")
+	_fact(grid, "Cost of the making", money(int(p.get("budget_minor", 0))), "%s film%s" % [Words.size_word(p.get("budget_tier")), ", our suggestion" if stage == "development" and int(p.get("shoot_planned", 1) if p.get("shoot_planned") != null else 1) == 0 else ""])
 	_fact(grid, "Spent so far", money(int(p.get("spent_minor", 0))), "Reserved: %s" % money(int(p.get("committed_minor", 0))))
 	_fact(grid, "Script", _estimate(p, "script_low", "script_high"),
 		"%d draft(s) · %d rewrite(s)%s" % [int(p.get("drafts", 0)), int(p.get("revisions_requested", 0)),
@@ -259,8 +341,13 @@ func _render_detail() -> void:
 	if not _publicity.setup(self, p):
 		_publicity.queue_free()
 		_publicity = null
-	_render_formats(p)
 	_render_team(p)
+	_shoot = ShootPlanSection.new()
+	_detail.add_child(_shoot)
+	if not _shoot.setup(self, p):
+		_shoot.queue_free()
+		_shoot = null
+	_render_formats(p)
 	_effects = EffectsSection.new()
 	_detail.add_child(_effects)
 	if not _effects.setup(self, p, _catalogue.get("effects", {})):
@@ -310,11 +397,15 @@ func _render_actions(parent: Control, p: Dictionary) -> void:
 		var rewrite := _action(row, "Request Rewrite", "request_revision", p)
 		rewrite.disabled = not drafted or writing or int(p.get("revisions_requested", 0)) >= 3
 		rewrite.tooltip_text = "The writer revises the script (up to three rewrites; costs part of the writer's fee)."
-		var go := _action(row, "Greenlight", "greenlight", p)
+		var go := Button.new()
+		go.text = "Greenlight…"
+		go.custom_minimum_size = Vector2(0, 38)
+		go.pressed.connect(func() -> void: ask_greenlight(p))
+		row.add_child(go)
 		go.disabled = not drafted or writing or int(p.get("required_open", 1)) > 0
 		if not go.disabled:
 			CareerTheme.style_button(go, "primary", "check")
-		go.tooltip_text = "Needs a delivered script and a signed director, writer and lead. Reserves the production budget."
+		go.tooltip_text = "Needs a finished script and a signed director, writer and lead. You see what it costs before you decide."
 	if stage == "suspended":
 		_action(row, "Resume Production", "resume_project", p)
 	if stage in ["development", "preproduction", "shooting", "postproduction", "release_ready"] and p.get("announced_at") == null:
@@ -506,7 +597,20 @@ func _confirm_format_order() -> void:
 
 
 func _render_team(p: Dictionary) -> void:
-	_detail.add_child(CareerTheme.heading("Cast & crew", 17))
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 10)
+	_detail.add_child(top)
+	var cap := CareerTheme.heading("Cast & crew", 17)
+	cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(cap)
+	if String(p.get("stage", "")) in ["development", "preproduction", "shooting", "postproduction"]:
+		var hire := Button.new()
+		hire.name = "OpenCasting"
+		hire.text = "Open Casting"
+		CareerTheme.style_button(hire, "primary" if int(p.get("required_open", 0)) > 0 else "", "talent")
+		var film := int(p.get("id", 0))
+		hire.pressed.connect(func() -> void: open_casting(film))
+		top.add_child(hire)
 	var roles: Dictionary = client.query({"kind": "project_roles", "entity_id": int(p.get("id", 0)), "limit": 20})
 	var castable := String(p.get("stage", "")) == "development"
 	var characters: Array = _characters_for(p) if castable and p.get("franchise_id") != null else []
@@ -514,7 +618,7 @@ func _render_team(p: Dictionary) -> void:
 	var counts := {}
 	for r in roles.get("rows", []):
 		counts[String(r.get("role_kind", ""))] = int(counts.get(String(r.get("role_kind", "")), 0)) + 1
-	var number := {}
+	var names := part_names(roles.get("rows", []))
 	var parts_shown := not castable
 	for r in roles.get("rows", []):
 		if CREW_WORK.has(String(r.get("role_kind", ""))) and not parts_shown:
@@ -525,10 +629,9 @@ func _render_team(p: Dictionary) -> void:
 		_detail.add_child(line)
 		var kind := String(r.get("role_kind", ""))
 		var crew := CREW_WORK.has(kind)
-		number[kind] = int(number.get(kind, 0)) + 1 # a part in the middle can be gone
-		var label := "%s%s" % [ROLE_LABELS.get(kind, kind), " %d" % number[kind] if kind in ["lead_actor", "supporting_actor"] or int(counts[kind]) > 1 else ""]
+		var plays := String(r.get("character_name", "")) if r.get("character_name") != null else ""
 		var role_lbl := Label.new()
-		role_lbl.text = label + (" *" if int(r.get("required", 0)) == 1 else "")
+		role_lbl.text = String(names.get(int(r.get("id", 0)), "")) + (" *" if int(r.get("required", 0)) == 1 else "")
 		role_lbl.custom_minimum_size = Vector2(122, 32)
 		if crew:
 			role_lbl.tooltip_text = CREW_WORK[kind]
@@ -544,7 +647,7 @@ func _render_team(p: Dictionary) -> void:
 		if r.get("contract_id") != null:
 			var part := int(r.get("share_bp", 0)) if r.get("share_bp") != null else 0
 			var since := String(r.get("share_from", "")) if part > 0 else ""
-			who.text = "%s%s, %s%s" % [r.get("person_name", ""), " as %s" % r.get("character_name") if r.get("character_name") != null and not castable else "", money(int(r.get("fee_minor", 0))),
+			who.text = "%s%s, %s%s" % [r.get("person_name", ""), " as %s" % plays if plays != "" else "", money(int(r.get("fee_minor", 0))),
 				OfferTerms.share_short(part, since)]
 			if part > 0:
 				who.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -564,7 +667,7 @@ func _render_team(p: Dictionary) -> void:
 			if r.get("counter_round") != null:
 				_render_counter(r, String(p.get("title", "")))
 		else:
-			who.text = "Open" if r.get("performer_name") == null else "Open, last played by %s" % r.get("performer_name")
+			who.text = ("Open" if plays == "" else "%s, open" % plays) if r.get("performer_name") == null else "%s, last played by %s" % [plays if plays != "" else "Open", r.get("performer_name")]
 			if crew:
 				who.text = "Open. Without one, your studio's own people do it" if int(r.get("can_fill", 0)) == 1 else "Your studio's own people"
 			who.tooltip_text = who.text
@@ -573,8 +676,8 @@ func _render_team(p: Dictionary) -> void:
 			if int(r.get("can_fill", 0)) == 1:
 				var cast := Button.new()
 				cast.text = "Hire…" if crew else "Cast…"
-				var role_row: Dictionary = r
-				cast.pressed.connect(func() -> void: _open_cast(role_row, String(p.get("title", ""))))
+				var part := int(r.get("id", 0))
+				cast.pressed.connect(func() -> void: open_casting(int(p.get("id", 0)), part))
 				line.add_child(cast)
 			if castable and ranges.has(kind) and int(r.get("required", 0)) == 0:
 				var drop := Button.new()
@@ -591,7 +694,7 @@ func _render_team(p: Dictionary) -> void:
 
 
 # What somebody asks for instead of the studio's offer (T7.7).
-func _render_counter(r: Dictionary, project_title: String) -> void:
+func _render_counter(r: Dictionary, project_title: String, parent: Control = null) -> void:
 	var name := String(r.get("offer_person_name", ""))
 	var until := String(client.native.describe_minute(int(r.get("counter_until", 0))).get("long_date", ""))
 	var offer := money(int(r.get("offer_fee_minor", 0))) + OfferTerms.share_short(int(r.get("offer_share_bp", 0)), String(r.get("offer_share_from", "")))
@@ -599,13 +702,15 @@ func _render_counter(r: Dictionary, project_title: String) -> void:
 	var asked := money(int(r.get("counter_fee_minor", 0)))
 	if int(r.get("counter_share_bp", 0)) > 0:
 		asked += " and " + OfferTerms.share_words(int(r.get("counter_share_bp", 0)), String(r.get("counter_share_from", "")))
-	_detail.add_child(CareerTheme.muted("%s would do it for %s. %s Answer by %s." % [name, asked,
+	if parent == null:
+		parent = _detail
+	parent.add_child(CareerTheme.muted("%s would do it for %s. %s Answer by %s." % [name, asked,
 		"If you refuse, they sign for your offer of %s." % offer if signs else "If you refuse, they will not do the film; your offer was %s." % offer, until], 13))
 	var row := HFlowContainer.new()
 	row.name = "Counter%d" % int(r.get("offer_id", 0))
 	row.add_theme_constant_override("h_separation", 8)
 	row.add_theme_constant_override("v_separation", 6)
-	_detail.add_child(row)
+	parent.add_child(row)
 	var oid := int(r.get("offer_id", 0))
 	var accept := Button.new()
 	accept.text = "Accept"
@@ -815,7 +920,7 @@ func _render_history(p: Dictionary) -> void:
 
 # ---------------------------------------------------------------- commands
 
-func _submit(action: String, args: Dictionary, label: String, on_ok: Callable = Callable()) -> void:
+func _submit(action: String, args: Dictionary, label: String, on_ok: Callable = Callable(), on_fail: Callable = Callable()) -> void:
 	var done := func(r: Dictionary) -> void:
 		if bool(r.get("ok", false)):
 			app.toast("%s: done." % label, CareerTheme.ICE_PASS)
@@ -823,89 +928,69 @@ func _submit(action: String, args: Dictionary, label: String, on_ok: Callable = 
 				on_ok.call(r)
 		else:
 			app.toast("%s: %s" % [label, r.get("error", "rejected")], CareerTheme.CORAL_ERR, 6.0)
+			if on_fail.is_valid():
+				on_fail.call()
 		if is_inside_tree():
 			refresh()
 	if not client.studio_command(action, args, done):
 		app.toast("The engine is busy.", CareerTheme.AMBER_WARN)
+		if on_fail.is_valid():
+			on_fail.call()
+
+
+## Shows what the green light costs before it is given. A plan of the shoot that waits on the page is used first.
+func ask_greenlight(p: Dictionary) -> void:
+	var pid := int(p.get("id", 0))
+	if _shoot != null and _shoot.project_id == pid and _shoot.changed():
+		_submit("plan_shoot", _shoot.args(), "Plan of the shoot", func(_r: Dictionary) -> void:
+			drafts.erase(pid)
+			ask_greenlight.call_deferred(p))
+		return
+	var plan: Dictionary = client.native.get_shoot_plan(pid)
+	var total := int(plan.get("total_minor", 0))
+	var free := int(plan.get("available_minor", 0))
+	var lines: PackedStringArray = ["%s for the making is set aside: this is %s, shot in %d days." % [money(total), Words.a_film(plan.get("size")), int(plan.get("days", 0))],
+		"%s stays free to spend afterwards." % money(free - total) if free >= total else "Your studio has only %s free: %s is missing." % [money(free), money(total - free)]]
+	var roles: Array = client.query({"kind": "project_roles", "entity_id": pid, "limit": 30}).get("rows", [])
+	var names := part_names(roles)
+	var open: PackedStringArray = []
+	var later := false
+	for r in roles:
+		if r.get("contract_id") != null:
+			continue
+		if CREW_WORK.has(String(r.get("role_kind", ""))):
+			later = true
+		else:
+			open.append(String(names.get(int(r.get("id", 0)), "")))
+	if not open.is_empty():
+		lines.append("Nobody has signed for %s. After the green light nobody can be cast any more." % (" and ".join(open) if open.size() < 3 else ", ".join(open.slice(0, -1)) + " and " + open[-1]))
+	if later:
+		lines.append("People behind the camera can still be hired later.")
+	if int(plan.get("effects_expected", 0)) > 0 and not bool(plan.get("effects_signed", false)):
+		lines.append("Nobody makes the visual effects yet. They have to be ordered before the shoot ends.")
+	if not bool(plan.get("chosen", true)):
+		lines.append("The plan of the shoot is our suggestion. You can still change it under How It Is Made.")
+	lines.append("How the film is made is settled then, and the work begins.")
+	_green_project = pid
+	_green_dialog.title = "Give %s the green light?" % p.get("title", "")
+	_green_text.text = "\n\n".join(lines)
+	_green_dialog.get_ok_button().disabled = free < total
+	_green_dialog.popup_centered()
 
 
 # ------------------------------------------------------------------ dialogs
 
 func _build_dialogs() -> void:
-	# New project
-	_new_dialog = ConfirmationDialog.new()
-	_new_dialog.title = "New Project"
-	_new_dialog.ok_button_text = "Create"
-	_new_dialog.min_size = Vector2i(520, 300)
-	var form := GridContainer.new()
-	form.columns = 2
-	form.add_theme_constant_override("h_separation", 12)
-	form.add_theme_constant_override("v_separation", 10)
-	_new_dialog.add_child(form)
-	form.add_child(_label("Working title"))
-	_new_title = LineEdit.new()
-	_new_title.max_length = 80
-	_new_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	form.add_child(_new_title)
-	form.add_child(_label("Genre"))
-	_new_genre = OptionButton.new()
-	for g in _catalogue.get("genres", []):
-		_new_genre.add_item(String(g.get("name", "")))
-		_new_genre.set_item_metadata(_new_genre.item_count - 1, String(g.get("code", "")))
-	form.add_child(_new_genre)
-	form.add_child(_label("Budget"))
-	_new_tier = OptionButton.new()
-	for t in _catalogue.get("budget_tiers", []):
-		_new_tier.add_item("%s (%s)" % [TIER_LABELS.get(String(t.get("key", "")), ""), hq.home_money_short(int(t.get("cost_minor", 0)))])
-		_new_tier.set_item_metadata(_new_tier.item_count - 1, String(t.get("key", "")))
-	_new_tier.select(1)
-	form.add_child(_new_tier)
-	form.add_child(_label("Logline"))
-	_new_logline = LineEdit.new()
-	_new_logline.max_length = 200
-	_new_logline.placeholder_text = "Optional - one sentence"
-	form.add_child(_new_logline)
-	_new_dialog.confirmed.connect(_create_project)
-	add_child(_new_dialog)
-
-	# Casting
-	_cast_dialog = AcceptDialog.new()
-	_cast_dialog.title = "Casting"
-	_cast_dialog.ok_button_text = "Close"
-	_cast_dialog.min_size = Vector2i(900, 480)
-	var cast_box := VBoxContainer.new()
-	cast_box.add_theme_constant_override("separation", 8)
-	_cast_dialog.add_child(cast_box)
-	var cast_filters := HBoxContainer.new()
-	cast_box.add_child(cast_filters)
-	_cast_table = PagedTable.new()
-	_cast_table.money_lookup = hq._money_lookup
-	cast_box.add_child(_cast_table)
-	_cast_table.configure(client, {"kind": "people", "role": "actor", "state": "working"}, [
-		{"key": "name", "title": "Name", "sort": "name", "width": 200},
-		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
-		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100, "bar": true},
-		{"key": "credits", "title": "Credits", "fmt": "int", "sort": "credits", "width": 80},
-	], "popularity", false, 25)
-	hq._search(cast_filters, _cast_table)
-	_cast_table.row_selected.connect(_on_cast_pick)
-	_cast_terms = OfferTerms.new()
-	cast_box.add_child(_cast_terms)
-	_cast_terms.setup(client.native, money)
-	_cast_info = _cast_terms.info
-	_cast_pct = _cast_terms.fee_pct
-	var offer_row: Control = _cast_terms.buttons
-	_cast_audition_btn = Button.new()
-	_cast_audition_btn.text = "Hold Audition"
-	_cast_audition_btn.tooltip_text = "Costs a little, but gives your own read on their fit for the part."
-	_cast_audition_btn.pressed.connect(_audition)
-	offer_row.add_child(_cast_audition_btn)
-	_cast_offer_btn = Button.new()
-	_cast_offer_btn.text = "Make Offer"
-	CareerTheme.style_button(_cast_offer_btn, "primary")
-	_cast_offer_btn.pressed.connect(_make_offer)
-	offer_row.add_child(_cast_offer_btn)
-	add_child(_cast_dialog)
+	# The green light
+	_green_dialog = ConfirmationDialog.new()
+	_green_dialog.ok_button_text = "Greenlight"
+	_green_dialog.min_size = Vector2i(560, 200)
+	_green_text = Label.new()
+	_green_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_green_text.custom_minimum_size = Vector2(520, 0)
+	_green_dialog.add_child(_green_text)
+	_green_dialog.confirmed.connect(func() -> void: _submit("greenlight", {"project_id": _green_project}, "Greenlight"))
+	add_child(_green_dialog)
 
 	# New terms (T7.7)
 	_terms_dialog = ConfirmationDialog.new()
@@ -936,7 +1021,7 @@ func _build_dialogs() -> void:
 		{"key": "title", "title": "Title", "width": 200, "art": "poster"},
 		{"key": "genre_name", "title": "Genre", "width": 90},
 		{"key": "director_name", "title": "Director", "width": 160},
-		{"key": "budget_tier", "title": "Budget", "width": 80, "labels": TIER_LABELS},
+		{"key": "budget_tier", "title": "Size", "width": 80, "labels": Words.SIZES},
 		{"key": "open_until", "title": "Answer by", "fmt": "date", "width": 100, "expand": false},
 	], "proposed", false, 25)
 	_pitch_table.row_selected.connect(_on_pitch_pick)
@@ -1064,7 +1149,7 @@ func _build_dialogs() -> void:
 	_format_dialog.add_child(_format_text)
 	_format_dialog.confirmed.connect(_confirm_format_order)
 	add_child(_format_dialog)
-	for d in [_new_dialog, _cast_dialog, _pitch_dialog, _campaign_dialog, _release_dialog, _tease_dialog, _format_dialog, _terms_dialog]:
+	for d in [_green_dialog, _pitch_dialog, _campaign_dialog, _release_dialog, _tease_dialog, _format_dialog, _terms_dialog]:
 		CareerTheme.settle_dialog(d)
 
 
@@ -1076,73 +1161,6 @@ func _label(text: String) -> Label:
 
 static func _group(n: int) -> String:
 	return PagedTable._group(n)
-
-
-func _open_new_project() -> void:
-	_new_title.text = ""
-	_new_logline.text = ""
-	_new_dialog.popup_centered()
-	_new_title.grab_focus()
-
-
-func _create_project() -> void:
-	var title := _new_title.text.strip_edges()
-	if title == "":
-		app.toast("A project needs a working title.", CareerTheme.AMBER_WARN)
-		return
-	var args := {"title": title, "genre": String(_new_genre.get_item_metadata(_new_genre.selected)),
-		"budget_tier": String(_new_tier.get_item_metadata(_new_tier.selected)), "logline": _new_logline.text.strip_edges()}
-	_submit("create_project", args, "New project", func(r: Dictionary) -> void:
-		_selected_id = int(r.get("entity_id", 0))
-		hq.selected_project_id = _selected_id
-		_projects.refresh())
-
-
-func _open_cast(role_row: Dictionary, project_title: String) -> void:
-	_cast_role = role_row
-	_cast_person = {}
-	var kind := String(role_row.get("role_kind", ""))
-	_cast_dialog.title = "%s - %s for %s" % ["Hiring" if CREW_WORK.has(kind) else "Casting", ROLE_LABELS.get(kind, kind), project_title]
-	_cast_table.set_filter("role", ROLE_PROFESSION.get(kind, "actor"))
-	_cast_audition_btn.visible = kind == "lead_actor" or kind == "supporting_actor"
-	_update_cast_info()
-	_cast_dialog.popup_centered()
-
-
-func _on_cast_pick(r: Dictionary) -> void:
-	_cast_person = r
-	_cast_terms.choose(_cast_role, int(r.get("id", 0)), String(r.get("name", "")))
-	_update_cast_info()
-
-
-func _update_cast_info() -> void:
-	_cast_offer_btn.disabled = not _cast_terms.ready_to_offer()
-	_cast_audition_btn.disabled = _cast_person.is_empty()
-	if _cast_person.is_empty():
-		_cast_terms.clear(_cast_role, "%sPick someone to see their asking fee. Popularity and past audience reception drive what they ask." % (
-			String(CREW_WORK.get(String(_cast_role.get("role_kind", "")), "")) + " " if CREW_WORK.has(String(_cast_role.get("role_kind", ""))) else ""))
-		_cast_offer_btn.disabled = true
-
-
-func _make_offer() -> void:
-	if _cast_person.is_empty():
-		return
-	var args: Dictionary = _cast_terms.args()
-	args["role_id"] = int(_cast_role.get("id", 0))
-	args["person_id"] = int(_cast_person.get("id", 0))
-	_submit("make_offer", args, "Offer to %s" % _cast_person.get("name", ""), func(_r: Dictionary) -> void: _cast_dialog.hide())
-
-
-func _audition() -> void:
-	if _cast_person.is_empty():
-		return
-	var name := String(_cast_person.get("name", ""))
-	var args := {"role_id": int(_cast_role.get("id", 0)), "person_id": int(_cast_person.get("id", 0))}
-	_submit("audition", args, "Audition with %s" % name, func(r: Dictionary) -> void:
-		var detail = JSON.parse_string(String(r.get("detail_json", "{}")))
-		if detail is Dictionary and detail.has("estimate_low"):
-			_cast_info.text = "Audition: you rate %s %d - %d for this part. %s" % [name, int(detail.get("estimate_low", 0)) / 100,
-				int(detail.get("estimate_high", 0)) / 100, "Asking fee %s." % money(_cast_terms.asking()) if _cast_terms.asking() > 0 else ""])
 
 
 func _open_pitches() -> void:
@@ -1159,8 +1177,8 @@ func _on_pitch_pick(r: Dictionary) -> void:
 	_pitch_accept.disabled = false
 	_pitch_decline.disabled = false
 	var pitch_logline := String(r.get("logline", "")).replace("[", "[lb]")
-	_pitch_info.text = "[b]%s[/b] - %s, %s budget\nDirector: %s%s\n\n%s" % [String(r.get("title", "")).replace("[", "[lb]"), r.get("genre_name", ""),
-		TIER_LABELS.get(String(r.get("budget_tier", "")), ""), r.get("director_name", ""),
+	_pitch_info.text = "[b]%s[/b] - %s, %s\nDirector: %s%s\n\n%s" % [String(r.get("title", "")).replace("[", "[lb]"), r.get("genre_name", ""),
+		Words.a_film(r.get("budget_tier")), r.get("director_name", ""),
 		" · writer: %s" % r.get("writer_name", "") if r.get("writer_name") != null else "", pitch_logline]
 
 

@@ -11,6 +11,7 @@
 #include "../../core/math/wide_arithmetic.h"
 #include "../../persistence/career/career_ledger.h"
 #include "../../persistence/career/sql_query.h"
+#include "../../persistence/career/genre_sql.h"
 
 #include <algorithm>
 #include <limits>
@@ -524,7 +525,7 @@ namespace greenlight::application::career
         out.clear();
         std::map<std::int64_t, std::size_t> at;
         Sql q(conn,
-            "SELECT p.id,COALESCE(mv.id,0),COALESCE(mv.title,p.working_title),g.name,p.stage,COALESCE(pl.production_budget_minor,0),r.verdict,CASE WHEN r.status IN('playing','completed') THEN r.release_at END,"
+            "SELECT p.id,COALESCE(mv.id,0),COALESCE(mv.title,p.working_title)," GREENLIGHT_GENRE_NAMES("p", ", ") ",p.stage,COALESCE(pl.production_budget_minor,0),r.verdict,CASE WHEN r.status IN('playing','completed') THEN r.release_at END,"
             "COALESCE((SELECT sum(k.remaining_minor) FROM commitment k WHERE k.project_id=p.id AND k.company_id=?1 AND k.status='open'),0) FROM project p JOIN genre g ON g.code=p.genre_code "
             "LEFT JOIN movie mv ON mv.project_id=p.id LEFT JOIN project_plan pl ON pl.project_id=p.id LEFT JOIN release_run r ON r.project_id=p.id AND r.kind='original' AND r.status<>'cancelled' "
             "WHERE p.lead_company_id=?1 AND p.origin='career' ORDER BY p.id;");

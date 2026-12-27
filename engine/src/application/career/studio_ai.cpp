@@ -1,5 +1,6 @@
 #include "cast_size.h"
 #include "crew.h"
+#include "film_plan.h"
 #include "publicity.h"
 #include "studio_operations.h"
 
@@ -14,6 +15,7 @@
 #include "rereleases.h"
 #include "studio_economy.h"
 
+#include "../../core/hash/fnv1a.h"
 #include "../../core/calendar/civil_calendar.h"
 #include "../../persistence/career/career_ledger.h"
 #include "../../persistence/career/sql_query.h"
@@ -127,6 +129,7 @@ namespace greenlight::application::career
             std::optional<std::int64_t> writer;
             std::string title;
             std::string genre;
+            std::string second_genre;
             std::string logline;
             std::string tier;
             std::int64_t attempt = 1;
@@ -136,9 +139,9 @@ namespace greenlight::application::career
         bool insert_pitch(StudioContext& ctx, const PitchDraft& d, std::int64_t to_company, bool& player_pitched, std::string* e)
         {
             Sql ins(ctx.conn(),
-                "INSERT INTO project_pitch(director_person_id,writer_person_id,title,genre_code,logline,budget_tier,to_company_id,attempt,"
-                "status,proposed_at,previous_pitch_id) VALUES(?,?,?,?,?,?,?,?,'pending',?,?);");
-            ins.i(d.director).opt(d.writer).t(d.title).t(d.genre).t(d.logline).t(d.tier).i(to_company).i(d.attempt).i(ctx.now()).opt(d.previous);
+                "INSERT INTO project_pitch(director_person_id,writer_person_id,title,genre_code,second_genre_code,logline,budget_tier,to_company_id,attempt,"
+                "status,proposed_at,previous_pitch_id) VALUES(?,?,?,?,NULLIF(?,''),?,?,?,?,'pending',?,?);");
+            ins.i(d.director).opt(d.writer).t(d.title).t(d.genre).t(d.second_genre).t(d.logline).t(d.tier).i(to_company).i(d.attempt).i(ctx.now()).opt(d.previous);
             if (!ins.exec(e)) return false;
             const std::int64_t pitch_id = pc::last_insert_id(ctx.conn());
             if (to_company != ctx.state().player_company_id) return true;
@@ -180,7 +183,7 @@ namespace greenlight::application::career
             std::vector<std::int64_t> retry_ids;
             {
                 Sql q(conn,
-                    "SELECT p.id,p.director_person_id,p.writer_person_id,p.title,p.genre_code,p.logline,p.budget_tier,p.attempt FROM project_pitch p "
+                    "SELECT p.id,p.director_person_id,p.writer_person_id,p.title,p.genre_code,p.logline,p.budget_tier,p.attempt,COALESCE(p.second_genre_code,'') FROM project_pitch p "
                     "WHERE p.status IN('declined','expired') AND p.attempt<? AND p.chain_closed=0 "
                     "AND NOT EXISTS(SELECT 1 FROM project_pitch n WHERE n.previous_pitch_id=p.id) ORDER BY p.id;");
                 q.i(kPitchAttempts);
@@ -195,6 +198,7 @@ namespace greenlight::application::career
                     d.tier = q.col_t(6);
                     d.attempt = q.col_i(7) + 1;
                     d.previous = q.col_i(0);
+                    d.second_genre = q.col_t(8);
                     retries.push_back(d);
                 }
                 if (!q.ok()) return q.fail_into(e);
@@ -293,6 +297,11 @@ namespace greenlight::application::career
                 if (with_writer == 1 && !writers.empty()) d.writer = writers[uniform_index(ctx.rng(), writers.size())];
                 const auto& g = genres[uniform_index(ctx.rng(), genres.size())];
                 d.genre = g.code;
+                {
+                    // Which films mix two genres comes from a dice of its own, so the rest of the world stays as it was (T7.9).
+                    core::random::RandomEngine mix(core::hash::derive_seed32(ctx.state().seed, "t7.mix.pitch", static_cast<std::uint64_t>(director * 1'000'003 + now)));
+                    if (!choose_second_genre(conn, mix, d.genre, "", d.second_genre, e)) return false;
+                }
                 d.title = make_movie_title(ctx.rng());
                 d.logline = make_logline(ctx.rng(), g.name);
                 CompanyInfo c;
@@ -757,6 +766,10 @@ namespace greenlight::application::career
             StudioArgs args;
             args.title = make_movie_title(ctx.rng());
             args.genre = genre;
+            {
+                core::random::RandomEngine mix(core::hash::derive_seed32(ctx.state().seed, "t7.mix.film", static_cast<std::uint64_t>(c.id * 1'000'003 + ctx.now())));
+                if (!choose_second_genre(ctx.conn(), mix, genre, genre == prof.genre1 ? prof.genre2 : prof.genre1, args.second_genre, e)) return false;
+            }
             args.budget_tier = budget_tier_name(size);
             (void)apply_studio_action(ctx, c.id, StudioAction::CreateProject, args);
             return true;

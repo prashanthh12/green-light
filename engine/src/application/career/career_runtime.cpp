@@ -195,6 +195,44 @@ namespace greenlight::application::career
         return ok;
     }
 
+    bool CareerRuntime::genre_outlook_for_player(const std::string& genre, const std::string& second, GenreOutlook& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t, std::string* e) { return genre_outlook(c, player, genre, second, out, e); }, error);
+    }
+
+    bool CareerRuntime::plan_view_for_player(std::int64_t project_id, PlanView& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t, std::string* e) { return plan_view(c, player, project_id, out, e); }, error);
+    }
+
+    bool CareerRuntime::plan_quote_for_player(std::int64_t project_id, const ShootPlan& plan, PlanQuote& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t, std::string* e) { return quote_plan(c, player, project_id, plan, out, e); }, error);
+    }
+
+    bool CareerRuntime::casting_desk_for_player(const CastingSearch& search, CastingDesk& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t now, std::string* e) { return casting_desk(c, player, now, search, out, e); }, error);
+    }
+
+    bool CareerRuntime::character_ideas_for_player(std::uint32_t seed, std::size_t count, std::vector<std::string>& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked(
+            [&](SqliteConnection& c, std::int64_t player, std::int64_t, std::string* e)
+            {
+                studio_detail::CompanyInfo studio;
+                if (!studio_detail::load_company(c, player, studio, e)) return false;
+                out = character_ideas(seed, name_style_of_market(c, studio.home_market_id), count);
+                return true;
+            },
+            error);
+    }
+
     bool CareerRuntime::team_fame_for_player(std::int64_t project_id, std::int64_t& out_main, std::int64_t& out_more, std::string& error)
     {
         out_main = out_more = 0;

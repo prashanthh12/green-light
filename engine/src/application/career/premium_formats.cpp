@@ -200,15 +200,19 @@ namespace greenlight::application::career
         return q.ok() ? true : q.fail_into(e);
     }
 
-    FormatAmounts premium_preferences(const std::string& genre, const FormatAmounts& masters, const MarketFormats& market) noexcept
+    std::int64_t format_fit_bp(const FormatRule& rule, const std::string& genre, const std::string& second) noexcept
+    {
+        return of_mix(genre, second, [&rule](const std::string& g) { return rule.fit_bp[static_cast<std::size_t>(genre_group(g))]; });
+    }
+
+    FormatAmounts premium_preferences(const std::string& genre, const FormatAmounts& masters, const MarketFormats& market, const std::string& second) noexcept
     {
         FormatAmounts out{};
-        const auto group = static_cast<std::size_t>(genre_group(genre));
         std::int64_t sum = 0;
         for (std::size_t f = 1; f < kFormatCount; ++f)
         {
             if (masters[f] <= 0) continue;
-            std::int64_t p = kFormats[f].preference_bp * kFormats[f].fit_bp[group] / 10'000;
+            std::int64_t p = kFormats[f].preference_bp * format_fit_bp(kFormats[f], genre, second) / 10'000;
             p = p * market[f].appetite_bp / 10'000;
             p = p * (5'000 + clampv(masters[f], 0, 10'000) / 2) / 10'000;
             out[f] = p;
@@ -285,7 +289,6 @@ namespace greenlight::application::career
         const bool finished = p.stage == "release_ready" || p.stage == "released" || p.stage == "catalogue";
         bool restore_first = false;
         if (finished && !needs_restoring(conn, project_id, now, restore_first, e)) return false;
-        const auto group = static_cast<std::size_t>(genre_group(p.genre));
         const std::int64_t runtime = out.runtime > 0 ? out.runtime : kReferenceRuntime;
         for (std::size_t f = 1; f < kFormatCount; ++f)
         {
@@ -306,7 +309,7 @@ namespace greenlight::application::career
                 if (!q.ok()) return q.fail_into(e);
             }
             o.launched = o.partner_id != 0 && o.launches_at <= now;
-            o.fit_bp = rule.fit_bp[group];
+            o.fit_bp = format_fit_bp(rule, p.genre, p.second_genre);
             o.home_screens = home_screens[f];
             o.home_price_bp = home[f].price_bp;
             o.capture_offered = rule.capture_bp > 0;
@@ -376,7 +379,7 @@ namespace greenlight::application::career
 
             FormatAmounts one{};
             one[f] = expected;
-            o.audience_bp = premium_preferences(p.genre, one, home)[f];
+            o.audience_bp = premium_preferences(p.genre, one, home, p.second_genre)[f];
             out.formats.push_back(std::move(o));
         }
         return true;

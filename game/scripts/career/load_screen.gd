@@ -165,3 +165,9 @@ func _open(uuid: String, button: Button) -> void:
 		else:
 			button.text = "Open"
 			app.toast("Could not open career: %s" % r.get("error", ""), CareerTheme.CORAL_ERR, 6.0))
+
+
+## Esc and the back gesture lead to the main menu.
+func go_back() -> bool:
+	app.show_main_menu()
+	return true

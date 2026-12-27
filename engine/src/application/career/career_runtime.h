@@ -10,6 +10,8 @@
 #include "crew.h"
 #include "publicity.h"
 #include "cast_size.h"
+#include "casting_desk.h"
+#include "film_plan.h"
 #include "film_shares.h"
 #include "studio_economy.h"
 #include "finance_reports.h"
@@ -121,6 +123,12 @@ namespace greenlight::application::career
         bool share_quote_for_player(std::int64_t role_id, std::int64_t person_id, ShareQuote& out, std::string& error);
         /** How much the names signed for one of the player's films pull at home, 0..10000 each (read connection). */
         bool team_fame_for_player(std::int64_t project_id, std::int64_t& out_main, std::int64_t& out_more, std::string& error);
+        // T7.9 planning a film and casting it (film_plan.h, casting_desk.h; read connection)
+        bool genre_outlook_for_player(const std::string& genre, const std::string& second, GenreOutlook& out, std::string& error);
+        bool plan_view_for_player(std::int64_t project_id, PlanView& out, std::string& error);
+        bool plan_quote_for_player(std::int64_t project_id, const ShootPlan& plan, PlanQuote& out, std::string& error);
+        bool casting_desk_for_player(const CastingSearch& search, CastingDesk& out, std::string& error);
+        bool character_ideas_for_player(std::uint32_t seed, std::size_t count, std::vector<std::string>& out, std::string& error);
         /** What a film of each budget class costs the player to make (read connection). Classes this career does not have are left out. */
         bool budgets_for_player(std::vector<std::pair<std::string, std::int64_t>>& out, std::string& error);
         /** Whether a distributor would take the player's film in a market, from public forecasts (read connection). */

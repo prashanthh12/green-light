@@ -854,6 +854,24 @@ namespace
     {
         const std::string id = base().uuid;
         const std::string good = read_bytes(base().root / id / "career.sqlite3");
+        {
+            // One word that no column may hold: SQLite does not see it through a read-only connection.
+            const fs::path root = from_base("sv013");
+            const std::string file = u8(root / id / "career.sqlite3");
+            CHECK(pc::validate_career_file(file).ok, "the save is whole");
+            {
+                SqliteConnection c;
+                CHECK(c.open(file) && c.execute("PRAGMA ignore_check_constraints=1;") && c.execute("UPDATE company SET is_player=7 WHERE id=(SELECT max(id) FROM company);"), "a value that cannot be: " + c.last_error());
+            }
+            const pc::CareerFileCheck check = pc::validate_career_file(file);
+            CHECK(!check.ok && check.error.find("CHECK constraint") != std::string::npos, "is found: " + check.error);
+            std::string e;
+            ac::CareerService svc(root);
+            svc.keep_copies(at_once());
+            CHECK(svc.open_career(id, &e), e);
+            svc.copy_keeper().wait_until_idle();
+            CHECK(svc.copy_keeper().report().state == ac::CopyState::Damaged, "and the player is told: " + n(static_cast<int>(svc.copy_keeper().report().state)));
+        }
         std::uint64_t x = 5ULL;
         int noticed = 0, played = 0, refused = 0, imported = 0;
         for (int k = 0; k < 40; ++k)

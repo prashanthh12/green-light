@@ -51,6 +51,8 @@ cpp_sources = [
     "../../src/application/career/publicity.cpp",
     "../../src/application/career/studio_economy.cpp",
     "../../src/application/career/cast_size.cpp",
+    "../../src/application/career/casting_desk.cpp",
+    "../../src/application/career/film_plan.cpp",
     "../../src/application/career/film_shares.cpp",
     "../../src/application/career/businesses.cpp",
     "../../src/application/career/finance_reports.cpp",

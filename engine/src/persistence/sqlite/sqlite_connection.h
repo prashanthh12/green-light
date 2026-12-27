@@ -47,6 +47,12 @@ namespace greenlight::persistence::sqlite
         SqliteConnection& operator=(SqliteConnection&& other) noexcept;
 
         bool open(const std::string& path, bool read_write_create = true);
+        /**
+         * For checking a file from beginning to end: nothing can be written through it. A connection that is
+         * read-only will not do, because SQLite leaves out the CHECK constraints there: integrity_check on it
+         * calls a file sound whose columns hold values that no column may have.
+         */
+        bool open_for_check(const std::string& path);
         void close() noexcept;
 
         bool is_open() const noexcept;
@@ -79,6 +85,8 @@ namespace greenlight::persistence::sqlite
         std::size_t cached_statement_count() const noexcept { return cache_.size(); }
 
     private:
+        bool open_with(const std::string& path, int mode);
+
         /** A statement of the cache. acquire_cached hands out its base, so release_cached finds it without a search. */
         struct CachedStatement : SqliteStatement
         {
