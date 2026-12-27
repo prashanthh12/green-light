@@ -2,6 +2,8 @@
 
 #include "cast_size.h"
 #include "film_facts.h"
+#include "film_plan.h"
+#include "franchise_phases.h"
 #include "world_data_pack.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -550,7 +552,34 @@ namespace greenlight::application::career
             if (!p.exec(e)) return false;
             Sql u(conn, "UPDATE franchise_film SET dropped_at=? WHERE id=? AND project_id IS NULL AND dropped_at IS NULL;");
             u.i(now).i(film_id);
-            return u.exec(e);
+            return u.exec(e) && settle_phase(conn, film_id, now, e);
+        }
+
+        /** A phase of this franchise that a film can still join. */
+        OpResult open_phase(SqliteConnection& conn, std::int64_t franchise_id, std::int64_t phase_id)
+        {
+            Sql q(conn, "SELECT name,announced_at IS NOT NULL FROM franchise_phase WHERE id=? AND franchise_id=?;");
+            q.i(phase_id).i(franchise_id);
+            if (!q.next()) return q.ok() ? OpResult::error("invalid_command", "This phase belongs to another franchise.") : from_error(q.error());
+            if (q.col_i(1) != 0) return OpResult::error("invalid_stage", "The films of " + q.col_t(0) + " are public already. Add a new phase for more films.");
+            return OpResult::success(phase_id);
+        }
+
+        /** Two different genres that exist, or only one. */
+        OpResult known_genres(SqliteConnection& conn, const std::string& genre, const std::string& second)
+        {
+            if (second == genre) return OpResult::error("invalid_command", "Choose two different genres, or only one.");
+            for (const std::string* code : {&genre, &second})
+            {
+                if (code == &second && second.empty()) continue;
+                std::int64_t known = 0;
+                std::string e;
+                Sql q(conn, "SELECT count(*) FROM genre WHERE code=?;");
+                q.t(*code);
+                if (!q.one(known, &e)) return from_error(e);
+                if (known == 0) return OpResult::error("invalid_command", "Unknown genre.");
+            }
+            return OpResult::success(0);
         }
 
         /** Ends talks without a signature. An NPC studio then gives up the crossover it had in mind. */
@@ -923,11 +952,8 @@ namespace greenlight::application::career
         if (open >= kMaxPlannedFilms) return OpResult::error("invalid_command", "A franchise has at most " + num(kMaxPlannedFilms) + " films in planning.");
         if (plan.phase_id != 0)
         {
-            std::int64_t ok = 0;
-            Sql q(conn, "SELECT count(*) FROM franchise_phase WHERE id=? AND franchise_id=?;");
-            q.i(plan.phase_id).i(f.id);
-            if (!q.one(ok, &e)) return from_error(e);
-            if (ok == 0) return OpResult::error("invalid_command", "This phase belongs to another franchise.");
+            r = open_phase(conn, f.id, plan.phase_id);
+            if (!r.ok) return r;
         }
         std::int64_t continuity = 1, order = 1, follows = 0;
         std::string genre = plan.genre, second_genre = plan.second_genre;
@@ -975,21 +1001,8 @@ namespace greenlight::application::career
                 order = plan.relation == FilmRelation::Prequel ? before->story_order : before->story_order + 1;
             }
         }
-        {
-            std::int64_t known = 0;
-            Sql q(conn, "SELECT count(*) FROM genre WHERE code=?;");
-            q.t(genre);
-            if (!q.one(known, &e)) return from_error(e);
-            if (known == 0) return OpResult::error("invalid_command", "Unknown genre.");
-            if (second_genre == genre) return OpResult::error("invalid_command", "Choose two different genres, or only one.");
-            if (!second_genre.empty())
-            {
-                Sql other(conn, "SELECT count(*) FROM genre WHERE code=?;");
-                other.t(second_genre);
-                if (!other.one(known, &e)) return from_error(e);
-                if (known == 0) return OpResult::error("invalid_command", "Unknown genre.");
-            }
-        }
+        r = known_genres(conn, genre, second_genre);
+        if (!r.ok) return r;
         if (plan.relation == FilmRelation::Crossover)
         {
             std::optional<Franchise> partner;
@@ -1016,6 +1029,46 @@ namespace greenlight::application::career
         if (!ins.exec(&e)) return from_error(e);
         const std::int64_t id = pc::last_insert_id(conn);
         return OpResult::success(id, "{\"film_id\":" + num(id) + "}");
+    }
+
+    OpResult op_change_plan(StudioContext& ctx, std::int64_t actor, const PlanChange& change)
+    {
+        SqliteConnection& conn = ctx.conn();
+        Franchise f;
+        Entry x;
+        OpResult r = own_plan(ctx, actor, change.film_id, f, x);
+        if (!r.ok) return r;
+        std::string e, title;
+        if (!clean_text(change.title, 80U, title) || title.empty()) return OpResult::error("invalid_command", "A title needs 1-80 characters.");
+        if (title != x.title && x.announced.has_value()) return OpResult::error("invalid_stage", "The public knows this film as \"" + x.title + "\". The title stays.");
+        const std::string genre = change.genre.empty() ? x.genre : change.genre, second = change.genre.empty() ? x.second_genre : change.second_genre;
+        r = known_genres(conn, genre, second);
+        if (!r.ok) return r;
+        std::int64_t phase = 0, told = 0;
+        std::string phase_name;
+        {
+            Sql q(conn, "SELECT COALESCE(x.phase_id,0),h.announced_at IS NOT NULL,COALESCE(h.name,'') FROM franchise_film x LEFT JOIN franchise_phase h ON h.id=x.phase_id WHERE x.id=?;");
+            q.i(x.id);
+            if (q.next())
+            {
+                phase = q.col_i(0);
+                told = q.col_i(1);
+                phase_name = q.col_t(2);
+            }
+            if (!q.ok()) return from_error(q.error());
+        }
+        if (change.phase_id != phase)
+        {
+            if (told != 0) return OpResult::error("invalid_stage", "\"" + x.title + "\" was promised as part of " + phase_name + " and stays in it.");
+            if (change.phase_id != 0)
+            {
+                r = open_phase(conn, f.id, change.phase_id);
+                if (!r.ok) return r;
+            }
+        }
+        Sql u(conn, "UPDATE franchise_film SET title=?,genre_code=?,second_genre_code=NULLIF(?,''),phase_id=NULLIF(?,0) WHERE id=?;");
+        u.t(title).t(genre).t(second).i(change.phase_id).i(x.id);
+        return u.exec(&e) ? OpResult::success(x.id) : from_error(e);
     }
 
     OpResult op_announce_film(StudioContext& ctx, std::int64_t actor, std::int64_t film_id)
@@ -1526,7 +1579,9 @@ namespace greenlight::application::career
             if (!u.exec(e)) return false;
             x->announced = now;
         }
-        if (x->relation == FilmRelation::Original) return true;
+        std::int64_t promised = 0; // T7.10: part of a phase that was announced as a whole
+        if (!phase_hopes(conn, x->id, promised, e)) return false;
+        if (x->relation == FilmRelation::Original) return promised == 0 || add_phase_hopes(conn, project_id, now, e);
 
         std::optional<Franchise> own, partner;
         std::map<std::int64_t, MarketFacts> markets;
@@ -1562,7 +1617,7 @@ namespace greenlight::application::career
         }
         std::int64_t standing = own->standing.value_or(kNeutralStanding);
         if (partner.has_value()) standing = (standing + partner->standing.value_or(kNeutralStanding)) / 2;
-        const std::int64_t hopes = (standing - kNeutralStanding) * kFranchiseHopesPct / 100 * pull / 100 + x->buzz + (waited_for ? kPlannedHopes : 0);
+        const std::int64_t hopes = (standing - kNeutralStanding) * kFranchiseHopesPct / 100 * pull / 100 + x->buzz + (waited_for ? kPlannedHopes : 0) + promised;
         known.emplace(studio.home_market_id, 0);
         for (const auto& [market, people] : known)
         {
@@ -1611,9 +1666,10 @@ namespace greenlight::application::career
         if (!x.has_value()) return true;
         Recent r;
         if (!fatigue_in(conn, x->id, x->franchise_id, x->partner, x->relation, market_id, release_at, r, e)) return false;
-        if (r.loss <= 0) return true;
-        loss = r.loss;
-        return add_interest(conn, project_id, market_id, now, 0, -r.loss, &anticipation, e);
+        Promise promise; // T7.10: much later than the studio had promised
+        if (!promise_of(conn, x->id, release_at, promise, e)) return false;
+        loss = r.loss + promise.loss;
+        return loss <= 0 || add_interest(conn, project_id, market_id, now, 0, -loss, &anticipation, e);
     }
 
     bool franchise_judged(SqliteConnection& conn, std::int64_t movie_id, std::int64_t score, std::int64_t now, std::string& note, std::string* e)
@@ -1652,6 +1708,7 @@ namespace greenlight::application::career
                 note = " Standing of " + f->name + (f->standing.has_value() ? " " + points(*f->standing) + " -> " : " is now ") + points(after) + ".";
             }
         }
+        if (!settle_phase(conn, x->id, now, e)) return false; // T7.10: it may have been the last film of a phase
         std::int64_t teased = 0;
         bool cameo = false;
         {
@@ -1721,6 +1778,11 @@ namespace greenlight::application::career
             if (!fatigue_in(conn, x.id, x.franchise_id, x.partner, x.relation, id, release_at, r, e)) return false;
             out.markets.push_back(FranchiseOutlook::Market{id, facts.name, r.loss, r.title, r.days});
         }
+        if (x.id == 0) return true;
+        Promise promise;
+        if (!promise_of(conn, x.id, release_at, promise, e)) return false;
+        out.planned_for = promise.planned_for;
+        out.late_loss = promise.loss;
         return true;
     }
 
@@ -1736,7 +1798,73 @@ namespace greenlight::application::career
             std::int64_t films = 0;
             std::int64_t last_opening = 0;
             std::int64_t newest_film = 0;
+            std::int64_t standing = 0;
         };
+
+        /** T7.10: a series that people like gets a whole phase, two or three films announced at once. Work on each begins in time for its quarter. */
+        bool npc_new_phase(StudioContext& ctx, std::int64_t company_id, const Series& series, bool& announced, std::string* e)
+        {
+            SqliteConnection& conn = ctx.conn();
+            announced = false;
+            std::string root;
+            if (!root_title(conn, series.id, root, e)) return false;
+            const auto does = [&](StudioAction action, const StudioArgs& a, OpResult& r)
+            {
+                r = apply_studio_action(ctx, company_id, action, a);
+                return r.ok || r.code != "failed" || fail(e, r.message);
+            };
+            OpResult r;
+            StudioArgs a;
+            a.franchise_id = series.id;
+            a.title = make_movie_title(ctx.rng());
+            if (!does(StudioAction::AddPhase, a, r)) return false;
+            if (!r.ok) return true; // it has had all the phases a franchise can have
+            StudioArgs all;
+            all.phase_id = r.entity_id;
+            const std::int64_t films = kPhaseFewestFilms + uniform_i64(ctx.rng(), 0, 1);
+            std::int64_t follows = series.newest_film, quarter = quarter_of(ctx.now() + kNpcPhaseFirstDays * kDay);
+            for (std::int64_t i = 0; i < films; ++i)
+            {
+                const std::int64_t roll = i == 0 ? 0 : uniform_i64(ctx.rng(), 0, 99); // the story goes on first
+                const FilmRelation relation = roll < 80 ? FilmRelation::Sequel : (roll < 88 ? FilmRelation::Prequel : FilmRelation::SpinOff);
+                StudioArgs plan;
+                plan.franchise_id = series.id;
+                plan.phase_id = all.phase_id;
+                plan.follows_id = follows;
+                plan.relation = relation_code(relation);
+                plan.title = second_title(ctx.rng(), root, relation, series.films + 1 + i, "");
+                if (!does(StudioAction::PlanFilm, plan, r)) return false;
+                if (!r.ok) continue;
+                all.assignments.emplace_back(r.entity_id, quarter);
+                if (relation == FilmRelation::Sequel) follows = r.entity_id;
+                quarter = quarter_of(quarter + kNpcPhaseGapDays * kDay);
+            }
+            if (!does(StudioAction::AnnouncePhase, all, r)) return false;
+            announced = r.ok;
+            return true;
+        }
+
+        /** T7.10: a film in which two series meet has something of both, where people like the mix. */
+        bool crossover_genres(StudioContext& ctx, std::int64_t follows_id, std::int64_t partner_id, std::string& genre, std::string& second, std::string* e)
+        {
+            std::string other;
+            {
+                Sql q(ctx.conn(),
+                    "SELECT x.genre_code,(SELECT o.genre_code FROM franchise_film o WHERE o.franchise_id=?2 AND o.dropped_at IS NULL ORDER BY o.relation='original' DESC,o.id LIMIT 1) FROM franchise_film x WHERE x.id=?1;");
+                q.i(follows_id).i(partner_id);
+                if (q.next())
+                {
+                    genre = q.col_t(0);
+                    other = q.col_t(1);
+                }
+                if (!q.ok()) return q.fail_into(e);
+            }
+            std::int64_t gain = -1;
+            if (!other.empty() && other != genre && !mix_gain(ctx.conn(), genre, other, gain, e)) return false;
+            if (gain >= 0) second = other;
+            else genre.clear(); // both genres of the film it follows
+            return true;
+        }
 
         /** A new film in an own franchise, started at once; a crossover with another studio waits for its permission. */
         bool npc_next_film(StudioContext& ctx, std::int64_t company_id, const Series& series, const std::string& budget_tier, bool& started, std::string* e)
@@ -1779,6 +1907,7 @@ namespace greenlight::application::career
             a.partner_id = plan.partner_id;
             a.relation = relation_code(plan.relation);
             a.title = plan.title;
+            if (partner.has_value() && !crossover_genres(ctx, plan.follows_id, plan.partner_id, a.genre, a.second_genre, e)) return false;
             OpResult r = apply_studio_action(ctx, company_id, StudioAction::PlanFilm, a);
             if (!r.ok) return r.code == "failed" ? fail(e, r.message) : true;
             const std::int64_t film = r.entity_id;
@@ -1808,14 +1937,14 @@ namespace greenlight::application::career
         started = false;
         SqliteConnection& conn = ctx.conn();
         const std::int64_t now = ctx.now();
-        // 1. A plan that is ready, such as a crossover that was allowed.
+        // 1. A plan that is ready, such as a crossover that was allowed, or a film of a phase whose quarter comes near.
         std::int64_t ready = 0;
         {
             Sql q(conn,
                 "SELECT x.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id LEFT JOIN franchise o ON o.id=x.partner_id LEFT JOIN franchise_film b ON b.id=x.follows_id "
-                "WHERE f.owner_id=?1 AND x.project_id IS NULL AND x.dropped_at IS NULL AND (x.follows_id IS NULL OR b.project_id IS NOT NULL) AND (o.id IS NULL OR o.owner_id=?1 OR "
-                "EXISTS(SELECT 1 FROM crossover_permit k WHERE k.film_id=x.id AND k.state='active' AND k.ends_at>?2)) ORDER BY x.id LIMIT 1;");
-            q.i(company_id).i(now + 120 * kDay);
+                "WHERE f.owner_id=?1 AND x.project_id IS NULL AND x.dropped_at IS NULL AND (x.planned_for IS NULL OR x.planned_for<=?3) AND (x.follows_id IS NULL OR b.project_id IS NOT NULL) AND (o.id IS NULL OR o.owner_id=?1 OR "
+                "EXISTS(SELECT 1 FROM crossover_permit k WHERE k.film_id=x.id AND k.state='active' AND k.ends_at>?2)) ORDER BY x.planned_for IS NULL,x.planned_for,x.id LIMIT 1;");
+            q.i(company_id).i(now + 120 * kDay).i(now + kNpcPhaseStartDays * kDay);
             if (q.next()) ready = q.col_i(0);
             if (!q.ok()) return q.fail_into(e);
         }
@@ -1840,7 +1969,7 @@ namespace greenlight::application::career
                 "WHERE x.franchise_id=f.id AND x.dropped_at IS NULL AND (x.project_id IS NULL OR p.stage NOT IN('catalogue')))) "
                 "WHERE last_opening<=?2 AND newest IS NOT NULL AND (standing>=?3 OR last_opening<=?4) ORDER BY standing DESC,id LIMIT 3;");
             q.i(company_id).i(now - kNpcRestDays * kDay).i(kNpcMinStanding).i(now - kNpcRebootYears * kYear);
-            while (q.next()) series.push_back(Series{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3)});
+            while (q.next()) series.push_back(Series{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_i(4)});
             if (!q.ok()) return q.fail_into(e);
         }
         std::vector<std::pair<std::int64_t, std::string>> hits;
@@ -1855,7 +1984,17 @@ namespace greenlight::application::career
         }
         if (series.empty() && hits.empty()) return true;
         const std::int64_t roll = uniform_i64(ctx.rng(), 0, 99);
-        if (!series.empty() && roll < kNpcNextFilmPct) return npc_next_film(ctx, company_id, series[uniform_index(ctx.rng(), series.size())], budget_tier, started, e);
+        if (!series.empty() && roll < kNpcNextFilmPct)
+        {
+            const Series& next = series[uniform_index(ctx.rng(), series.size())];
+            if (next.standing >= kNpcPhaseStanding && next.films >= kNpcPhaseSeries && now - next.last_opening <= kNpcRebootYears * kYear && uniform_i64(ctx.rng(), 0, 99) < kNpcPhasePct)
+            {
+                bool announced = false;
+                if (!npc_new_phase(ctx, company_id, next, announced, e)) return false;
+                if (announced) return true; // the studio makes something else in the meantime
+            }
+            return npc_next_film(ctx, company_id, next, budget_tier, started, e);
+        }
         if (hits.empty() || roll < kNpcNextFilmPct || roll >= kNpcNextFilmPct + kNpcFoundPct) return true;
 
         const auto& hit = hits[uniform_index(ctx.rng(), hits.size())];

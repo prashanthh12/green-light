@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <fstream>
 #include <system_error>
 #include <utility>
@@ -189,13 +190,13 @@ namespace greenlight::application::career
         }
     }
 
-    std::string utc_file_stamp()
+    std::string utc_file_stamp(std::int64_t unix_seconds)
     {
-        std::string s = pc::utc_timestamp_now();
-        for (char& c : s)
-        {
-            if (c == ':' || c == '-') c = '_';
-        }
+        const std::int64_t day = unix_seconds / 86'400, second = unix_seconds % 86'400;
+        const core::calendar::CivilDate d = core::calendar::civil_from_days_unix(day);
+        char s[40] = {};
+        std::snprintf(s, sizeof(s), "%04d_%02u_%02uT%02d_%02d_%02dZ", static_cast<int>(d.year), static_cast<unsigned>(d.month), static_cast<unsigned>(d.day), static_cast<int>(second / 3'600),
+            static_cast<int>(second / 60 % 60), static_cast<int>(second % 60));
         return s;
     }
 
@@ -243,10 +244,14 @@ namespace greenlight::application::career
     {
         std::error_code ec;
         fs::create_directories(career_dir / kCopies, ec);
+        // The clock of a device can be set back. A new version must still be the newest, or it would be listed below older ones and thrown away first.
+        std::int64_t made = unix_now();
+        const std::vector<SaveCopy> there = list_save_copies(career_dir, false);
+        if (!there.empty() && there.front().made_unix > made) made = there.front().made_unix + 1;
         std::string name;
         for (const KindName& k : kKinds)
         {
-            if (k.kind == kind) name = k.prefix + utc_file_stamp();
+            if (k.kind == kind) name = k.prefix + utc_file_stamp(made);
         }
         fs::path p = career_dir / kCopies / (name + kExtension);
         for (int more = 2; fs::exists(p, ec) && more < 1'000; ++more) p = career_dir / kCopies / (name + "_" + std::to_string(more) + kExtension);

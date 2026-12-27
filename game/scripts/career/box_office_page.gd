@@ -17,7 +17,8 @@ const RUN_LABELS := {"planned": "Planned", "booking": "Booking open", "playing":
 const RUN_TONES := {"playing": CareerTheme.ICE_PASS, "booking": CareerTheme.ICE_PASS, "cancelled": CareerTheme.TEXT_MUTED}
 const KIND_LABELS := {"original": "New", "re_release": "Return"}
 const VERDICT_LABELS := {"blockbuster": "Blockbuster", "hit": "Hit", "average": "Average", "flop": "Flop", "disaster": "Disaster"}
-const TABS := ["Weekly Chart", "Your Releases", "Release Calendar", "Cinemas", "Premium Formats"]
+const TABS := ["Weekly Chart", "All Countries", "Your Releases", "Release Calendar", "Cinemas", "Premium Formats"]
+const MOST_SHARES := 7 # countries with a bar of their own
 const MANY_COUNTRIES := 6 # a film in more countries than this lists them in a table
 
 var hq = null
@@ -32,6 +33,7 @@ var _tabs: TabContainer
 var _chart_table = null
 var _chart_note: Label
 var _runs_table = null
+var _totals_table = null
 var _run_detail: VBoxContainer
 var _selected_run: int = 0
 var _calendar_table = null
@@ -98,9 +100,11 @@ func _build() -> void:
 	_chart_table.page_loaded.connect(func(_t: int) -> void: _update_chart_note())
 	_chart_table.row_activated.connect(func(r: Dictionary) -> void: hq.show_movie(int(r.get("movie_id", 0))))
 
+	_build_totals()
+
 	# The player's releases, with a detail pane (markets, CineBook, daily grosses, settlements).
 	var mine := HSplitContainer.new()
-	mine.name = TABS[1]
+	mine.name = TABS[2]
 	_tabs.add_child(mine)
 	var left := VBoxContainer.new()
 	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -109,7 +113,8 @@ func _build() -> void:
 		{"key": "title", "title": "Film", "sort": "title", "width": 146, "art": "poster"},
 		{"key": "status", "title": "Status", "width": 122, "labels": RUN_LABELS, "tones": RUN_TONES, "spare": 1},
 		{"key": "release_at", "title": "Opens", "fmt": "date", "sort": "release", "width": 100, "expand": false, "spare": 2},
-		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100, "spare": 3},
+		{"key": "total_minor", "title": "Total collection", "fmt": "money", "sort": "total", "currency_key": "total_currency", "width": 116, "spare": 3},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100, "spare": 4},
 	], "release", false, 25)
 	_runs_table.row_selected.connect(func(r: Dictionary) -> void:
 		if _selected_run != int(r.get("id", 0)):
@@ -127,7 +132,7 @@ func _build() -> void:
 	scroll.add_child(_run_detail)
 
 	var cal := VBoxContainer.new()
-	cal.name = TABS[2]
+	cal.name = TABS[3]
 	_tabs.add_child(cal)
 	cal.add_child(CareerTheme.muted("Every film dated to open, yours and your rivals'. Films open on Fridays; CineBook opens bookings a week before.", 13))
 	_calendar_table = _table(cal, {"kind": "release_calendar", "market_id": _market_id}, [
@@ -143,7 +148,7 @@ func _build() -> void:
 	cal.add_child(CareerTheme.muted("Double-click a film for its profile.", 12))
 
 	var cinemas := VBoxContainer.new()
-	cinemas.name = TABS[3]
+	cinemas.name = TABS[4]
 	_tabs.add_child(cinemas)
 	cinemas.add_child(CareerTheme.muted("Cinema circuits programme films week by week (Friday to Thursday) from bookings and forecasts. Screens are aggregated per circuit.", 13))
 	_circuits_table = _table(cinemas, {"kind": "circuits", "market_id": _market_id}, [
@@ -158,7 +163,7 @@ func _build() -> void:
 
 	# Premium formats: the market's screens and prices beside the films that use them (public figures).
 	var premium := HSplitContainer.new()
-	premium.name = TABS[4]
+	premium.name = TABS[5]
 	_tabs.add_child(premium)
 	var nets := VBoxContainer.new()
 	nets.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -207,6 +212,31 @@ func _table(parent: Control, request: Dictionary, columns: Array, sort: String, 
 	t.configure(client, request, columns, sort, ascending, page_size)
 	(_detail_tables if detail else _tables).append(t)
 	return t
+
+
+# T7.10: what films took in all countries together, whatever the country chosen above.
+func _build_totals() -> void:
+	var all := VBoxContainer.new()
+	all.name = TABS[1]
+	all.add_theme_constant_override("separation", 8)
+	_tabs.add_child(all)
+	var filters: HBoxContainer = hq._filters(all)
+	var home_is_dollars := String(hq._summary().get("currency_code", "")) == "USD"
+	_totals_table = _table(all, {"kind": "collections", "role": "playing"}, [
+		{"key": "title", "title": "Film", "width": 160, "art": "poster"},
+		{"key": "studio_name", "title": "Studio", "width": 110},
+		{"key": "total_minor", "title": "Total collection", "fmt": "money", "sort": "total", "currency_key": "total_currency", "width": 126, "bar": true},
+	] + ([] if home_is_dollars else [{"key": "total_cents", "title": "In dollars", "fmt": "money", "currency": "USD", "width": 110, "spare": 3}]) + [
+		{"key": "total_home_minor", "title": "Of it at home", "fmt": "money", "currency_key": "total_currency", "width": 110, "spare": 2},
+		{"key": "lifetime_admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100, "spare": 1},
+		{"key": "countries", "title": "Countries", "fmt": "int", "sort": "countries", "width": 74},
+		{"key": "first_opened_at", "title": "Opened", "fmt": "date", "sort": "opened", "width": 95, "expand": false, "spare": 4},
+	], "total", false, 50)
+	_totals_table._empty.text = "No film to show here yet."
+	hq._option(filters, [["In cinemas now", "playing"], ["Opened this year", "year"], ["Of all time", ""], ["Your films", "mine"]], func(v) -> void: _totals_table.set_filter("role", v))
+	hq._search(filters, _totals_table)
+	_totals_table.row_activated.connect(func(r: Dictionary) -> void: hq.show_movie(int(r.get("movie_id", 0))))
+	all.add_child(CareerTheme.muted("Every country together, in your money. A running film counts at today's exchange rates; when its run ends, the total stays as it is. Double-click a film for its profile.", 12))
 
 
 func refresh() -> void:
@@ -304,10 +334,11 @@ func _render_run() -> void:
 	about.add_child(CareerTheme.muted("%s, %s %s in %s" % [run.get("genre_name", ""), opening, String(run.get("release_at_date", "")), "one country" if number == 1 else "%d countries" % number], 13))
 	about.add_child(CareerTheme.heading(RUN_LABELS.get(status, status), 17, RUN_TONES.get(status, CareerTheme.TEXT_PRIMARY)))
 	var grid := GridContainer.new()
-	grid.columns = 3
+	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 8)
 	_run_detail.add_child(grid)
+	_fact(grid, "Total collection", _money(int(run.get("total_minor", 0)), String(run.get("total_currency", ""))), "All countries together, tickets with tax")
 	_fact(grid, "Admissions", PagedTable._group(int(run.get("admissions", 0))), "All markets, final days")
 	_fact(grid, "Your receipts", _money(int(run.get("receipts_minor", 0)), currency), "Settled producer share (TEST-ONLY terms)")
 	if run.get("verdict") != null:
@@ -330,6 +361,7 @@ func _render_run() -> void:
 		about.add_child(withdraw)
 
 	var markets: Array = client.query({"kind": "release_markets", "entity_id": _selected_run, "limit": 100}).get("rows", [])
+	_render_country_shares(markets)
 	_run_detail.add_child(CareerTheme.heading("Markets", 17))
 	if markets.size() > MANY_COUNTRIES:
 		var countries = _table(_run_detail, {"kind": "release_markets", "entity_id": _selected_run}, [
@@ -437,6 +469,38 @@ func _render_run() -> void:
 		{"key": "exchange_rate", "title": "Rate", "width": 118, "spare": 4},
 		{"key": "policy_code", "title": "Terms", "width": 130, "spare": 3},
 	], "period", false, 25, true)
+
+
+# Where the total collection came from: the largest countries, and all others together.
+func _render_country_shares(markets: Array) -> void:
+	var paid: Array = markets.filter(func(m: Dictionary) -> bool: return int(m.get("worth_minor", 0)) > 0)
+	if paid.size() < 2:
+		return
+	paid.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["worth_minor"]) > int(b["worth_minor"]))
+	var total := 0
+	for m in paid:
+		total += int(m["worth_minor"])
+	var rows: Array = []
+	var others := 0
+	for i in paid.size():
+		if i < MOST_SHARES or paid.size() == MOST_SHARES + 1:
+			rows.append([String(paid[i].get("market_name", "")), int(paid[i]["worth_minor"])])
+		else:
+			others += int(paid[i]["worth_minor"])
+	if others > 0:
+		rows.append(["%d other countries" % (paid.size() - MOST_SHARES), others])
+	_run_detail.add_child(CareerTheme.heading("Where the money came from", 17))
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 4)
+	_run_detail.add_child(grid)
+	var currency := String(paid[0].get("worth_currency", ""))
+	for r in rows:
+		_cell(grid, r[0], CareerTheme.TEXT_PRIMARY)
+		grid.add_child(_meter(float(r[1]) / float(rows[0][1] if others < rows[0][1] else others), CareerTheme.ICE_PASS))
+		_cell(grid, _money(r[1], currency), CareerTheme.TEXT_PRIMARY, true)
+		_cell(grid, "%.0f%%" % CareerTheme.rounded(100.0 * float(r[1]) / float(total)), CareerTheme.TEXT_MUTED, true)
 
 
 # How the run's audience divides over its formats, all markets: [[name, share 0..1]]; empty while it plays in 2D only.

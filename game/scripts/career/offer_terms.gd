@@ -162,7 +162,7 @@ func _changed() -> void:
 			if asked_bp > 0:
 				text += " They asked for %s%% of the film as well." % percent(asked_bp)
 			elif bool(quote.get("possible", false)):
-				text += " %s is famous enough to ask for a lower fee and a share of the film, usually %s%% after costs." % [person, percent(int(quote.get("usual_bp", 0)))]
+				text += " %s is a big star, and this film goes on from another: they may ask for a lower fee and a share of it, usually %s%% after costs." % [person, percent(int(quote.get("usual_bp", 0)))]
 		info.text = text
 	changed.emit()
 

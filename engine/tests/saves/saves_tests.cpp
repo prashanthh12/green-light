@@ -365,6 +365,32 @@ namespace
         return true;
     }
 
+    bool sv018_clock_set_back(std::string& why)
+    {
+        const fs::path dir = fresh_dir("sv018") / "00000000-0000-4000-8000-000000000001";
+        fs::create_directories(dir / "backups");
+        CHECK(ac::utc_file_stamp(1'796'464'800) == "2026_12_05T10_00_00Z" && ac::utc_file_stamp(1'830'297'599) == "2027_12_31T23_59_59Z", "the form of a time: " + ac::utc_file_stamp(1'830'297'599));
+        // Three versions from before, made while the clock was ahead by an hour and more.
+        const std::int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        std::set<std::string> before;
+        for (int k = 1; k <= 3; ++k)
+        {
+            const std::string file = "auto_" + ac::utc_file_stamp(now + 3'600 * k) + ".sqlite3";
+            write_bytes(dir / "backups" / file, "x");
+            before.insert(file);
+        }
+        const fs::path fresh = ac::new_save_copy_path(dir, ac::CopyKind::Automatic);
+        write_bytes(fresh, "x");
+        std::vector<ac::SaveCopy> all = ac::list_save_copies(dir, false);
+        CHECK(all.size() == 4U && all[0].file == u8(fresh.filename()) && all[0].made_unix == now + 3'600 * 3 + 1, "a new version is the newest");
+        ac::trim_save_copies(dir, ac::CopyRules());
+        all = ac::list_save_copies(dir, false);
+        CHECK(all.size() == 3U && all[0].file == u8(fresh.filename()) && all.back().file != *before.begin(), "and it is the oldest that goes");
+        write_bytes(ac::new_save_copy_path(dir, ac::CopyKind::BeforeReturn), "x");
+        CHECK(ac::list_save_copies(dir, false).front().kind == ac::CopyKind::BeforeReturn, "for every kind");
+        return true;
+    }
+
     // ------------------------------------------------------------------ going back and deleting
 
     bool sv004_going_back(std::string& why)
@@ -1057,7 +1083,7 @@ namespace
         svc.close_career();
         const auto before = of_kind(ac::CareerService::list_copies(root, id), ac::CopyKind::BeforeUpdate);
         CHECK(before.size() == 1U && before[0].readable && before[0].current_minute == day_of(40), "kept before the update");
-        CHECK(svc.return_to_copy(id, before[0].file, &e) && svc.open_career(id, &e), "back to before the update: " + e);
+        CHECK(svc.return_to_copy(id, before[0].file, &e) && svc.open_career(id, &e), "back to before the update: " + e + " " + svc.last_technical());
         REQUIRE(advance_to(svc, day_of(55), why));
         CHECK(fingerprint_of(svc) == at_55, "updated again, with the same future");
         return true;
@@ -1119,6 +1145,7 @@ namespace
         {"SV-015", "the game's jobs: going back, deleting, codes for the pages, room on the device", sv015_runtime, false},
         {"SV-016", "closing does not wait for a copy; the copy from before an update works", sv016_closing_is_quick, false},
         {"SV-017", "a step larger than the memory for taking it back is done, or taken back, as a whole", sv017_large_step, false},
+        {"SV-018", "a clock that was set back does not make a new version the oldest", sv018_clock_set_back, false},
     };
 }
 

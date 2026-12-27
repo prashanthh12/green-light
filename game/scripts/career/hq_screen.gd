@@ -22,6 +22,8 @@ const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
 const Ceremony = preload("res://scripts/career/ceremony.gd")
 const ShowcaseShow = preload("res://scripts/career/showcase_show.gd")
+const PhaseShow = preload("res://scripts/career/phase_show.gd")
+const TalentPage = preload("res://scripts/career/talent_page.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const FirstSteps = preload("res://scripts/career/first_steps.gd")
 const LoadScreen = preload("res://scripts/career/load_screen.gd")
@@ -148,6 +150,8 @@ var _news = null
 var selected_showcase_id: int = 0
 var selected_rumour_id: int = 0
 var _showcase_show = null
+var _phase_show = null
+var _talent = null
 
 var _inbox_detail: RichTextLabel
 var _inbox_actions: HBoxContainer
@@ -210,6 +214,9 @@ func _build_layout() -> void:
 	add_child(_showcase_show)
 	_showcase_show.setup(self)
 	_showcase_show.finished.connect(_refresh_page)
+	_phase_show = PhaseShow.new()
+	add_child(_phase_show)
+	_phase_show.setup(self)
 
 
 # The studio's own strip: crest and name, the pages, and the way out.
@@ -505,6 +512,7 @@ func show_page(idx: int) -> void:
 	_companies = null
 	_franchises = null
 	_catalogue = null
+	_talent = null
 	_awards = null
 	_news = null
 	var page := VBoxContainer.new()
@@ -595,6 +603,8 @@ func _refresh_page() -> void:
 		_franchises.refresh()
 	if _catalogue != null and is_instance_valid(_catalogue):
 		_catalogue.refresh()
+	if _talent != null and is_instance_valid(_talent):
+		_talent.refresh()
 	if _awards != null and is_instance_valid(_awards):
 		_awards.refresh()
 	if _news != null and is_instance_valid(_news):
@@ -1012,7 +1022,7 @@ func next_steps() -> Array:
 		match status:
 			"planned": text = "%s %s on %s; CineBook starts selling a week before." % [r.get("title", ""), "returns to cinemas" if String(r.get("run_kind", "")) == "re_release" else "opens", String(r.get("release_at_date", ""))]
 			"booking": text = "CineBook is selling tickets for %s, opening %s." % [r.get("title", ""), String(r.get("release_at_date", ""))]
-			_: text = "%s is in cinemas: %s admissions so far." % [r.get("title", ""), PagedTable._group(int(r.get("admissions", 0)))]
+			_: text = "%s is in cinemas: %s collected in all countries so far." % [r.get("title", ""), money_text(int(r.get("total_minor", 0)), String(r.get("total_currency", "")))]
 		if int(r.get("seats_short", 0) if r.get("seats_short") != null else 0) == 1:
 			steps.append(seats_step(r))
 		elif status == "playing":
@@ -1089,6 +1099,7 @@ func next_steps() -> Array:
 	_franchise_steps(steps)
 	var uuid := String(_summary().get("uuid", ""))
 	_showcase_steps(steps, uuid)
+	_wish_steps(steps, projects)
 	var now := int(_summary().get("current_minute", 0))
 	# Entries closing within 45 days for which the player has a qualifying film not yet entered.
 	for e in client.query({"kind": "award_editions", "role": "open", "sort": "entries", "ascending": true, "limit": 100}).get("rows", []):
@@ -1164,6 +1175,16 @@ func _franchise_steps(steps: Array) -> void:
 	for m in client.query({"kind": "franchise_candidates", "sort": "score", "ascending": false, "limit": 1}).get("rows", []):
 		if m.get("audience_score") != null and int(m.get("audience_score", 0)) >= 60:
 			steps.append({"text": "Audiences liked %s: it could begin a franchise." % m.get("title", ""), "page": "Franchises", "button": "See How"})
+
+
+# Somebody from the wishlist could have an open part in one of the studio's films.
+func _wish_steps(steps: Array, projects: Array) -> void:
+	if not projects.any(func(p: Dictionary) -> bool: return String(p.get("stage", "")) == "development"):
+		return
+	var able: Array = client.native.get_wishes().get("people", []).filter(func(w: Dictionary) -> bool: return int(w.get("parts", 0)) > 0 and int(w.get("busy_until", 0)) == 0)
+	if not able.is_empty():
+		steps.append({"text": "%s from your wishlist could have a part in one of your films." % ("%s" % able[0].get("name", "") if able.size() == 1 else "%s and %d more" % [able[0].get("name", ""), able.size() - 1]),
+			"page": "Talent", "button": "Offer a Part", "wish": int(able[0].get("person_id", 0))})
 
 
 # The studio's own showcase: the day it is on, then the evening itself.
@@ -1243,6 +1264,9 @@ func _follow_step(st: Dictionary) -> void:
 	if String(st.get("page", "")) == "Finances":
 		open_finances(String(st.get("tab", "Bank")))
 		return
+	if int(st.get("wish", 0)) > 0:
+		open_wishlist(int(st.get("wish", 0)))
+		return
 	show_page_named(String(st.get("page", "Home")))
 	if _productions != null and String(st.get("view", "")) == "casting":
 		_productions.open_casting(selected_project_id)
@@ -1269,6 +1293,12 @@ func _cheapest_budget_minor() -> int:
 func home_money_short(minor: int) -> String:
 	var sm := _summary()
 	return client.native.format_money_short(minor, int(sm.get("minor_scale", 2)), String(sm.get("currency_symbol", "")))
+
+
+## An amount in any currency, in short form.
+func money_text(minor: int, currency: String) -> String:
+	var info: Dictionary = _money_lookup.get(currency, {"symbol": currency, "scale": 2})
+	return client.native.format_money(minor, int(info.get("scale", 2)), String(info.get("symbol", currency)))
 
 
 func _home_money(minor: int) -> String:
@@ -1395,6 +1425,19 @@ func _show_mail(r: Dictionary) -> void:
 		visit.text = "See Offer" if offer else "Open Franchises"
 		visit.pressed.connect(func() -> void: open_franchise(world_id, FranchisesPage.TABS[2] if offer else ""))
 		_inbox_actions.add_child(visit)
+		var phase := int(world.get("phase_id", 0)) if world is Dictionary else 0
+		if phase > 0:
+			var watch := Button.new()
+			watch.text = "Watch the Announcement"
+			watch.pressed.connect(func() -> void: watch_phase(world_id, phase))
+			_inbox_actions.add_child(watch)
+	elif kind.begins_with("wish."):
+		var wish = JSON.parse_string(String(r.get("payload_json", "{}")))
+		var wished := int(wish.get("person_id", 0)) if wish is Dictionary else 0
+		var to_list := Button.new()
+		to_list.text = "Open Wishlist"
+		to_list.pressed.connect(func() -> void: open_wishlist(wished))
+		_inbox_actions.add_child(to_list)
 	elif kind.begins_with("media."):
 		var press = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var film := int(press.get("movie_id", 0)) if press is Dictionary else 0
@@ -1684,6 +1727,17 @@ func watch_showcase(showcase_id: int, speed: float = 1.0) -> bool:
 	return _showcase_show.play(showcase_id, speed)
 
 
+func phase_show():
+	return _phase_show
+
+
+## Plays the announcement of a phase of a franchise.
+func watch_phase(franchise_id: int, phase_id: int, speed: float = 1.0) -> bool:
+	if _phase_show == null or _phase_show.is_playing():
+		return false
+	return _phase_show.play(franchise_id, phase_id, speed)
+
+
 func _page_industry(page: VBoxContainer) -> void:
 	_industry = IndustryPage.new()
 	page.add_child(_industry)
@@ -1824,26 +1878,39 @@ func _page_companies(page: VBoxContainer) -> void:
 
 
 func _page_talent(page: VBoxContainer) -> void:
-	page.add_child(CareerTheme.heading("Talent", 24))
-	var filters := _filters(page)
-	var table = _table(page, {"kind": "people", "state": "working"}, [
-		{"key": "name", "title": "Name", "sort": "name", "width": 184},
-		{"key": "market_code", "title": "Market", "width": 70, "expand": false},
-		{"key": "primary_profession", "title": "Known for", "width": 124, "labels": IndustryPage.PROFESSION_LABELS, "whole": true},
-		{"key": "age", "title": "Age", "fmt": "int", "sort": "born", "width": 60},
-		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100, "bar": true},
-		{"key": "credits", "title": "Credits", "fmt": "int", "sort": "credits", "width": 80},
-		{"key": "debut_at", "title": "Debut", "fmt": "date", "sort": "debut", "width": 110, "expand": false},
-		{"key": "stops_at", "title": "Stops on", "fmt": "date", "width": 110, "expand": false, "blank": true, "spare": 1},
-	], "popularity", false)
-	_option(filters, [["Everyone", ""], ["Actors", "actor"], ["Directors", "director"], ["Writers", "writer"],
-		["DOPs", "cinematographer"], ["Music directors", "composer"], ["Editors", "editor"]],
-		func(v) -> void: table.set_filter("role", v))
-	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
-	_option(filters, [["Working", "working"], ["Saying goodbye", "leaving"], ["Retired", "retired"], ["Everybody", ""]], func(v) -> void: table.set_filter("state", v))
-	_search(filters, table)
-	page.add_child(CareerTheme.muted("Popularity is shown for your home market unless you pick another. Double-click a person for their profile.", 12))
-	table.row_activated.connect(func(r: Dictionary) -> void: show_person(int(r.get("id", 0))))
+	_talent = TalentPage.new()
+	page.add_child(_talent)
+	_talent.setup(self)
+
+
+func talent():
+	return _talent
+
+
+## The wishlist on the Talent page, with the parts for one person open.
+func open_wishlist(person_id: int = 0) -> void:
+	show_page_named("Talent")
+	_talent.show_wish(person_id)
+
+
+## Puts somebody on the wishlist or takes them off; every page shows it at once.
+func toggle_wish(person_id: int, person_name: String, on: bool) -> void:
+	var done := func(r: Dictionary) -> void:
+		if bool(r.get("ok", false)):
+			app.toast("%s %s your wishlist." % [person_name, "is on" if on else "is off"], CareerTheme.ICE_PASS)
+		else:
+			app.toast(String(r.get("error", "The engine refused.")), CareerTheme.CORAL_ERR, 6.0)
+		if is_inside_tree():
+			_refresh_page()
+			_profile.refresh()
+	if not client.studio_command("add_wish" if on else "remove_wish", {"person_id": person_id}, done):
+		app.toast("The engine is busy.", CareerTheme.AMBER_WARN)
+
+
+## The casting page of a film, for one part, with the offer to one person open.
+func offer_part(project_id: int, role_id: int, person_id: int) -> void:
+	open_project(project_id)
+	_productions.open_casting(project_id, role_id, person_id)
 
 
 func show_person(person_id: int) -> void:
@@ -1871,8 +1938,9 @@ func _page_films(page: VBoxContainer) -> void:
 		{"key": "studio_name", "title": "Studio", "width": 125},
 		{"key": "market_code", "title": "Market", "width": 60, "expand": false, "spare": 1},
 		{"key": "released_at", "title": "Released", "fmt": "date", "sort": "released", "width": 105, "expand": false},
-		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100},
-		{"key": "gross_minor", "title": "Gross", "fmt": "money", "sort": "gross", "width": 125},
+		{"key": "total_minor", "title": "Total collection", "fmt": "money", "sort": "total", "currency_key": "total_currency", "width": 128, "bar": true},
+		{"key": "admissions", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 100, "spare": 2},
+		{"key": "gross_minor", "title": "At home", "fmt": "money", "sort": "gross", "width": 120, "spare": 1},
 		{"key": "audience_score", "title": "Score", "fmt": "int", "sort": "score", "width": 60},
 		{"key": "director", "title": "Director", "width": 120, "spare": 1},
 	], "released", false)
@@ -1881,7 +1949,7 @@ func _page_films(page: VBoxContainer) -> void:
 	_option(filters, _market_items(), func(v) -> void: table.set_filter("market_id", v))
 	_search(filters, table)
 	table.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
-	page.add_child(CareerTheme.muted("Figures are each film's headline market: the producer's home market where it played. Simulated releases join the record when their run ends. Double-click a film for its profile.", 12))
+	page.add_child(CareerTheme.muted("Total collection is what a film took in all countries together, in your money. Admissions and \"At home\" are its headline market. Double-click a film for its profile.", 12))
 
 
 func _page_finances(page: VBoxContainer) -> void:
@@ -1934,7 +2002,7 @@ func _on_settings() -> void:
 func _input(event: InputEvent) -> void:
 	if not event is InputEventKey or not event.pressed or event.echo or not event.is_command_or_control_pressed() or event.alt_pressed:
 		return
-	if _ceremony.visible or _showcase_show.visible:
+	if _ceremony.visible or _showcase_show.visible or _phase_show.visible:
 		return
 	match event.keycode:
 		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5: _advance(ADVANCES[event.keycode - KEY_1])
@@ -1966,7 +2034,7 @@ func first_focus() -> Control:
 
 ## One step back: out of a show, stop time, home. False on Home.
 func go_back() -> bool:
-	for show in [_ceremony, _showcase_show]:
+	for show in [_ceremony, _showcase_show, _phase_show]:
 		if show.visible:
 			show.close()
 			return true

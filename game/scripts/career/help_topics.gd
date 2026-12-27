@@ -68,7 +68,8 @@ const TOPICS := [
 		"- An audition gives you an idea how somebody would be in a part.",
 		"- Everybody needs free dates. Somebody who is busy cannot sign.",
 		"# Shares of a film",
-		"- A famous director or lead may answer your offer with other terms: a lower fee and a share of what the film earns in cinemas.",
+		"- In a first film nobody asks for a share. Everybody works for a fee.",
+		"- In a sequel, or any other film that goes on from an earlier one, a big star may answer your offer with other terms: a lower fee and a share of what the film earns in cinemas. Those who were in the series before ask more often.",
 		"- Most shares count only what is left after the film has earned back its costs. The greatest stars can ask for one from the first day.",
 		"- You can accept, refuse, or answer with new terms of your own: more fee, a smaller share, or no share at all.",
 		"- All shares of one film together can never be more than 5%. A studio never offers a share by itself."]},
@@ -88,6 +89,7 @@ const TOPICS := [
 	{"key": "words", "title": "Words you will meet", "group": "How it works", "page": "", "text": [
 		"- Admissions: how many tickets were sold.",
 		"- Box office, or gross: what people paid for those tickets.",
+		"- Total collection: the box office of all countries together, in your own money.",
 		"- Net: the box office without taxes.",
 		"- Receipts: the part that reaches your studio.",
 		"- After costs: only what is left when the film has earned back everything it cost.",
@@ -135,8 +137,13 @@ const TOPICS := [
 	{"key": "Franchises", "title": "Franchises", "group": "The pages", "page": "Franchises", "text": [
 		"A franchise is a family of films with the same characters or the same world.",
 		"- Start one from a film you have made. Then plan sequels, prequels, spin-offs, reboots and crossovers.",
+		"- Each film can have one genre or a mix of two. A plan can still be changed until the film is started.",
 		"- People who know the earlier films hear of the next one sooner. They also remember a bad one, and grow tired of films that come too quickly.",
-		"- For a crossover with another studio's characters you need its permission, and pay for it."]},
+		"- For a crossover with another studio's characters you need its permission, and pay for it.",
+		"# Phases",
+		"- A phase groups films that belong together. Add one, plan its films, then announce all of them at once, each for a quarter of a year.",
+		"- People then look forward to every film of the phase. But a promise binds: a film that comes much too late disappoints them, and dropping one costs standing.",
+		"- When every film came as promised, people think better of the franchise. Rivals announce phases too."]},
 	{"key": "CineBook", "title": "CineBook", "group": "The pages", "page": "CineBook", "text": [
 		"The ticket service. It sells tickets for every film, yours and your rivals', from a week before the opening.",
 		"- Watch the figures by the hour with 1 Hour at the bottom.",
@@ -145,7 +152,8 @@ const TOPICS := [
 	{"key": "Box Office", "title": "Box Office", "group": "The pages", "page": "Box Office", "text": [
 		"What the films in cinemas earn.",
 		"- Weekly Chart ranks all films of a country.",
-		"- Your Releases shows every day of your own films, by country and by format.",
+		"- All Countries ranks films by their total collection: every country together, in your own money.",
+		"- Your Releases shows every day of your own films, by country and by format, and where the money came from.",
 		"- Release Calendar lists what opens when. Look here before you choose a date.",
 		"- A small drop from week to week means that people recommend the film."]},
 	{"key": "Back Catalogue", "title": "Back Catalogue", "group": "The pages", "page": "Back Catalogue", "text": [
@@ -189,9 +197,11 @@ const TOPICS := [
 	{"key": "Talent", "title": "Talent", "group": "The pages", "page": "Talent", "text": [
 		"Directors, writers, actors and crew. Search for a name, or sort by a column.",
 		"- Popularity is different in each country. Choose the country at the top.",
+		"- Wishlist holds people you would like to work with. It shows who is free, what they ask today and which open parts of your films suit them, and you can make an offer from there. Nobody else sees it.",
+		"- You get a letter when somebody on it is free again, or is about to stop working.",
 		"- A profile shows somebody's films, prizes and dates. How good they really are is not written anywhere; their films tell you."]},
 	{"key": "Film Library", "title": "Film Library", "group": "The pages", "page": "Film Library", "text": [
-		"Every film of this world, old and new.",
+		"Every film of this world, old and new, with its total collection in all countries.",
 		"Double-click a film for its cast, its reviews, its box office and its prizes."]},
 	{"key": "Finances", "title": "Finances", "group": "The pages", "page": "Finances", "text": [
 		"Your books, in ten sections.",

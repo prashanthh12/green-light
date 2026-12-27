@@ -1,11 +1,13 @@
 #include "release_operations.h"
 #include "awards.h"
 #include "businesses.h"
+#include "film_collections.h"
 #include "film_plan.h"
 #include "crew.h"
 
 #include "cinebook.h"
 #include "exchange_rates.h"
+#include "franchise_phases.h"
 #include "franchises.h"
 #include "career_outcomes.h"
 #include "cast_size.h"
@@ -2162,6 +2164,15 @@ namespace greenlight::application::career
                     u.i(t.today).i(costs).t(verdict).i(run_id);
                     if (!u.exec(e)) return false;
                 }
+                // T7.10: what it sold in all countries together, at the rates of today
+                if (!record_collection(t.conn, run_id, t.today, e)) return false;
+                std::string collected;
+                {
+                    Sql k(t.conn, "SELECT countries,total_minor,currency_code FROM run_collection WHERE run_id=?;");
+                    k.i(run_id);
+                    if (k.next()) collected = " Its total collection is " + money(t.conn, k.col_i(1), k.col_t(2)) + (k.col_i(0) == 1 ? ", all of it in one country." : ", in " + num(k.col_i(0)) + " countries together.");
+                    if (!k.ok()) return k.fail_into(e);
+                }
                 Sql c(t.conn, "UPDATE distribution_contract SET status='completed',ended_at=? WHERE run_id=? AND status IN('signed','active');");
                 c.i(t.today).i(run_id);
                 if (!c.exec(e)) return false;
@@ -2177,7 +2188,7 @@ namespace greenlight::application::career
                     std::string note;
                     if (!rerelease_report(t.conn, run_id, note, e)) return false;
                     t.notify(producer, "release.completed", title + ": the return to cinemas is over",
-                             title + " has left cinemas again. Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs of " +
+                             title + " has left cinemas again." + collected + " Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs of " +
                                  money(t.conn, costs, prod.currency) + " for this return. " + note + " Settlement terms were TEST-ONLY.",
                              "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + "}");
                     continue;
@@ -2199,7 +2210,7 @@ namespace greenlight::application::career
                     moves += (i == 0U ? " Popularity: " : ", ") + m.name + " " + points(m.before) + " -> " + points(m.after);
                 }
                 t.notify(producer, "release.completed", title + ": theatrical run complete (" + verdict + ")",
-                                   title + " has left cinemas. Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs " +
+                                   title + " has left cinemas." + collected + " Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs " +
                                        money(t.conn, costs, prod.currency) + ". Audience score " + num(outcome.audience_score) +
                                        ". Studio reputation " + points(outcome.reputation_before) + " -> " + points(outcome.reputation_after) + "." +
                                        (moves.empty() ? std::string() : moves + ".") + standing +
@@ -2800,6 +2811,14 @@ namespace greenlight::application::career
         studio_detail::ProjectInfo p;
         if (!studio_detail::load_project(conn, project_id, p, e)) return false;
         if (p.id == 0 || p.stage != "release_ready") return true;
+        // A film that was promised for a quarter does not come before it (T7.10).
+        std::int64_t promised = 0;
+        {
+            Sql q(conn, "SELECT COALESCE(max(planned_for),0) FROM franchise_film WHERE project_id=?;");
+            q.i(project_id);
+            if (!q.one(promised, e)) return false;
+            if (promised > ctx.now() + kNpcPhasePlanDays * kDay) return true;
+        }
         CompanyLite c;
         if (!load_company_lite(conn, company_id, c, e)) return false;
         std::map<std::int64_t, MarketParams> markets;
@@ -2877,6 +2896,7 @@ namespace greenlight::application::career
         std::int64_t premiere = 0;
         if (!npc_premiere(ctx, company_id, project_id, premiere, e)) return false;
         std::int64_t day = std::max(cal::start_of_day(ctx.now()) + kNpcReleaseLeadDays * kDay, cal::start_of_day(premiere) + (premiere > 0 ? kDay : 0));
+        day = std::max(day, promised);
         while (cal::weekday_from_minute(day) != kWeekdayFriday) day += kDay;
         for (int attempt = 0; attempt < 8; ++attempt)
         {

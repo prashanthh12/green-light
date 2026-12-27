@@ -790,22 +790,24 @@ func _clash_row(f: Dictionary, peak: int, slots: int) -> PanelContainer:
 	row.add_theme_constant_override("separation", 10)
 	panel.add_child(row)
 	row.add_child(FilmPoster.make(String(f.get("title", "")), f.get("genre_name"), 46.0))
-	var name_box := _clash_cell(row, 110, 2.0)
+	var name_box := _clash_cell(row, 100, 2.0)
 	name_box.add_child(CareerTheme.one_line(CareerTheme.heading(String(f.get("title", "")), 17)))
 	name_box.add_child(CareerTheme.one_line(CareerTheme.muted("%s, %s" % ["Yours" if mine else String(f.get("studio_name", "")), f.get("genre_name", "")], 13)))
 	var opens: String = client.native.describe_minute(int(f.get("release_at", 0))).get("date", "")
 	name_box.add_child(CareerTheme.one_line(CareerTheme.muted(("Returns this week" if bool(f.get("returning", false)) else "Opens this week") if bool(f.get("opens_here", false)) else "In cinemas since %s" % opens, 13)))
-	var sells := _clash_cell(row, 160, 1.2)
+	var sells := _clash_cell(row, 150, 1.2)
 	sells.add_child(CareerTheme.muted("Expected tickets", 12))
 	var range_lbl := Label.new()
 	range_lbl.text = _between(int(f.get("tickets_low", 0)), int(f.get("tickets_high", 0)))
 	range_lbl.add_theme_font_override("font", CareerTheme.bold_font())
+	range_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # millions of tickets on a narrow page
 	sells.add_child(range_lbl)
 	sells.add_child(CareerTheme.muted("%d%% fewer than alone" % int(f.get("lost_pct", 0)) if int(f.get("lost_pct", 0)) > 0 else "As many as alone", 13))
 	var halls := _clash_cell(row, 108, 1.1)
 	halls.add_child(CareerTheme.muted("Screens", 12))
 	var count := Label.new()
 	count.text = BarStrip._group(int(f.get("screens", 0))) if int(f.get("screens", 0)) > 0 else "Not given out yet"
+	count.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	halls.add_child(count)
 	var special: PackedStringArray = []
 	for p in f.get("premium", []):
@@ -825,7 +827,7 @@ func _clash_row(f: Dictionary, peak: int, slots: int) -> PanelContainer:
 		strip.tooltip_text = "Tickets sold per day before the opening day"
 		ahead.add_child(strip)
 		ahead.add_child(CareerTheme.one_line(CareerTheme.muted(_about(total), 12)))
-	var effect := _clash_cell(row, 108, 1.1)
+	var effect := _clash_cell(row, 100, 1.1)
 	if mine:
 		effect.add_child(CareerTheme.muted("Your film", 13))
 	elif int(f.get("costs_mine_pct", 0)) > 0:

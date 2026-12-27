@@ -6,7 +6,9 @@
 #include "crew.h"
 #include "publicity.h"
 #include "cast_size.h"
+#include "film_collections.h"
 #include "film_plan.h"
+#include "franchise_phases.h"
 #include "film_shares.h"
 #include "studio_economy.h"
 #include "premium_formats.h"
@@ -471,6 +473,8 @@ namespace greenlight::application::career
             if (!ensure_cast_size(conn, &e)) return e;
             if (!ensure_film_shares(conn, &e)) return e;
             if (!ensure_film_plan(conn, &e)) return e;
+            if (!ensure_collections(conn, &e)) return e;
+            if (!ensure_franchise_phases(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -622,6 +626,11 @@ namespace greenlight::application::career
             return fail(error_message, e);
         }
         if (!ensure_film_plan(writer_, &e)) // careers that predate T7.9
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_collections(writer_, &e) || !ensure_franchise_phases(writer_, &e)) // careers that predate T7.10
         {
             close_career();
             return fail(error_message, e);

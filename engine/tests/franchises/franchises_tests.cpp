@@ -714,7 +714,7 @@ namespace
 
     bool fr001_history(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 25, "migration 024 is the latest");
+        CHECK(pc::latest_career_schema_version() == 26, "migration 024 is the latest");
         const fs::path root = fresh_dir("fr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -876,7 +876,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 25, "upgraded to schema 24");
+        CHECK(scalar(c, "PRAGMA user_version;") == 26, "upgraded to schema 24");
         CHECK(text_scalar(c, digest) == before, "every title, entry, plan and snapshot is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE origin='generated_history';") >= 5, "series are found among the old films");
         REQUIRE(check_all(c, why));
@@ -1541,9 +1541,9 @@ namespace
         CHECK(founded >= 2 && judged >= 3, "hits become series, and audiences judge them");
         CHECK(returning >= 2, "faces return");
         CHECK(scalar(c, "SELECT count(*) FROM franchise WHERE owner_id=" + kPlayer + ";") == 0, "nobody founds one for the player");
-        CHECK(scalar(c, "SELECT count(*) FROM franchise_film x WHERE x.project_id IS NULL AND x.dropped_at IS NULL AND NOT EXISTS(SELECT 1 FROM crossover_talk t WHERE t.film_id=x.id AND "
+        CHECK(scalar(c, "SELECT count(*) FROM franchise_film x WHERE x.project_id IS NULL AND x.dropped_at IS NULL AND x.planned_for IS NULL AND NOT EXISTS(SELECT 1 FROM crossover_talk t WHERE t.film_id=x.id AND "
                         "(t.status='open' OR EXISTS(SELECT 1 FROM crossover_permit k WHERE k.film_id=x.id AND k.state='active')));") <= 2,
-              "rivals do not collect dead plans");
+              "rivals do not collect dead plans; films of an announced phase wait for their quarter");
         return true;
     }
     bool fr013_npc_world(std::string& why) { return npc_world(why, "fr013", 4242U); }

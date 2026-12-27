@@ -213,6 +213,30 @@ namespace greenlight::application::career
         return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t, std::string* e) { return quote_plan(c, player, project_id, plan, out, e); }, error);
     }
 
+    bool CareerRuntime::wishes_for_player(std::vector<Wish>& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t now, std::string* e) { return wish_list(c, player, now, out, e); }, error);
+    }
+
+    bool CareerRuntime::wish_parts_for_player(std::int64_t person_id, std::vector<WishPart>& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t now, std::string* e) { return wish_parts(c, player, now, person_id, out, e); }, error);
+    }
+
+    bool CareerRuntime::phase_choices_for_player(std::int64_t phase_id, std::vector<PhaseFilm>& out, std::int64_t& now_out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked(
+            [&](SqliteConnection& c, std::int64_t player, std::int64_t now, std::string* e)
+            {
+                now_out = now;
+                return phase_choices(c, player, now, phase_id, out, e);
+            },
+            error);
+    }
+
     bool CareerRuntime::casting_desk_for_player(const CastingSearch& search, CastingDesk& out, std::string& error)
     {
         std::lock_guard<std::mutex> lock(reader_mutex_);

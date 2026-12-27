@@ -27,6 +27,8 @@
  * paid for them stays paid, against the owners' equity.
  * And before T7.9 a film had one genre, characters had names only in franchises
  * and its cost was chosen: remove_film_plan.
+ * And before T7.10 nobody had a wishlist, no film a total for all countries and
+ * no phase was announced: remove_wishes.
  * And before T7.2 studios paid no offices and borrowed nothing: remove_economy
  * gives the owners what is left of it, so that every studio keeps its cash.
  */
@@ -114,10 +116,43 @@ namespace older_saves
         }
     }
 
+    /** Takes wishlists, total collections and announced phases out of a closed career, which is one of schema 25 then. */
+    template <class Connection>
+    bool remove_wishes(Connection& c, std::string* why)
+    {
+        for (const char* sql : {"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE talent_wish;", "DROP TABLE run_collection;", "DROP INDEX franchise_phase_announced;", "DROP INDEX franchise_phase_ended;",
+                                "DROP INDEX franchise_film_by_phase;", "ALTER TABLE franchise_phase DROP COLUMN outcome;", "ALTER TABLE franchise_phase DROP COLUMN ended_at;", "ALTER TABLE franchise_phase DROP COLUMN announced_at;",
+                                "ALTER TABLE franchise_film DROP COLUMN planned_for;", "CREATE TEMP TABLE kept_standing AS SELECT * FROM franchise_standing WHERE reason<>'phase_kept';", "DROP TABLE franchise_standing;",
+                                "CREATE TABLE franchise_standing(\n"
+                                "  id INTEGER PRIMARY KEY,\n"
+                                "  franchise_id INTEGER NOT NULL REFERENCES franchise(id),\n"
+                                "  film_id INTEGER NOT NULL REFERENCES franchise_film(id),\n"
+                                "  reason TEXT NOT NULL CHECK(reason IN('film','dropped_plan')),\n"
+                                "  at_minute INTEGER NOT NULL,\n"
+                                "  before_standing INTEGER CHECK(before_standing BETWEEN 0 AND 10000),\n"
+                                "  after_standing INTEGER NOT NULL CHECK(after_standing BETWEEN 0 AND 10000),\n"
+                                "  UNIQUE(franchise_id,film_id,reason)\n"
+                                ");",
+                                "INSERT INTO franchise_standing SELECT * FROM temp.kept_standing ORDER BY id;", "DROP TABLE temp.kept_standing;",
+                                "CREATE INDEX franchise_standing_by_time ON franchise_standing(franchise_id,at_minute);",
+                                "CREATE TRIGGER franchise_standing_immutable BEFORE UPDATE ON franchise_standing\n"
+                                "BEGIN SELECT RAISE(ABORT,'franchise standing records are immutable'); END;",
+                                "CREATE TRIGGER franchise_standing_no_delete BEFORE DELETE ON franchise_standing\n"
+                                "BEGIN SELECT RAISE(ABORT,'franchise standing records are immutable'); END;",
+                                "DELETE FROM rule_version WHERE id=38;", "DELETE FROM migration_history WHERE version=26;", "PRAGMA user_version=25;", "COMMIT;", "PRAGMA foreign_keys=ON;"})
+        {
+            if (c.execute(sql)) continue;
+            *why = "remove wishes, totals and phases: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        return true;
+    }
+
     /** Takes second genres, names of characters and plans of shoots out of a closed career, which is one of schema 24 then. */
     template <class Connection>
     bool remove_film_plan(Connection& c, std::string* why)
     {
+        if (!remove_wishes(c, why)) return false;
         for (const char* sql : {"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE shoot_plan;", "ALTER TABLE project DROP COLUMN second_genre_code;", "ALTER TABLE movie DROP COLUMN second_genre_code;",
                                 "ALTER TABLE project_pitch DROP COLUMN second_genre_code;", "ALTER TABLE franchise_film DROP COLUMN second_genre_code;", "ALTER TABLE project_role DROP COLUMN character_name;",
                                 "ALTER TABLE movie_credit DROP COLUMN character_name;", "DELETE FROM rule_version WHERE id=37;", "DELETE FROM migration_history WHERE version=25;", "PRAGMA user_version=24;", "COMMIT;",

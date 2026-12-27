@@ -283,6 +283,10 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_format_options", "project_id"), &GreenlightCareer::get_format_options);
     ClassDB::bind_method(D_METHOD("get_license_quote", "args"), &GreenlightCareer::get_license_quote);
     ClassDB::bind_method(D_METHOD("get_rights_quote", "args"), &GreenlightCareer::get_rights_quote);
+    ClassDB::bind_method(D_METHOD("get_wishes"), &GreenlightCareer::get_wishes);
+    ClassDB::bind_method(D_METHOD("get_wish_parts", "person_id"), &GreenlightCareer::get_wish_parts);
+    ClassDB::bind_method(D_METHOD("get_phase_choices", "phase_id"), &GreenlightCareer::get_phase_choices);
+    ClassDB::bind_method(D_METHOD("quarter_text", "minute"), &GreenlightCareer::quarter_text);
     ClassDB::bind_method(D_METHOD("get_franchise_outlook", "project_id", "franchise_id", "release_at"), &GreenlightCareer::get_franchise_outlook);
     ClassDB::bind_method(D_METHOD("get_rerelease_outlook", "args"), &GreenlightCareer::get_rerelease_outlook);
     ClassDB::bind_method(D_METHOD("get_edition_options", "movie_id"), &GreenlightCareer::get_edition_options);
@@ -659,6 +663,13 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
         const Dictionary entry = assignments[i];
         a.assignments.emplace_back(int64_t(entry.get("market_id", int64_t(0))), int64_t(entry.get("distributor_id", int64_t(0))));
     }
+    // T7.10 announce_phase: phase_id and films [{film_id, planned_for}, ...], each for the first day of a quarter.
+    const Array films = args.get("films", Array());
+    for (int64_t i = 0; i < films.size(); ++i)
+    {
+        const Dictionary entry = films[i];
+        a.assignments.emplace_back(int64_t(entry.get("film_id", int64_t(0))), int64_t(entry.get("planned_for", int64_t(0))));
+    }
     return submit(std::move(job));
 }
 
@@ -841,6 +852,7 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
     s.market_id = int64_t(options.get("market_id", int64_t(0)));
     s.most_fee_minor = int64_t(options.get("most_fee_minor", int64_t(0)));
     s.also_busy = bool(options.get("also_busy", false));
+    s.only_wished = bool(options.get("only_wished", false));
     s.count = int64_t(options.get("count", int64_t(24)));
     ac::CastingDesk c;
     std::string error;
@@ -879,6 +891,7 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
         p["with_you"] = x.with_you;
         p["share_likely"] = x.share_likely;
         p["returning"] = x.returning;
+        p["wished"] = x.wished;
         p["fit"] = x.fit;
         p["problem"] = to_godot(x.problem);
         people.push_back(p);
@@ -1135,7 +1148,127 @@ Dictionary GreenlightCareer::get_franchise_outlook(int64_t project_id, int64_t f
         markets.push_back(md);
     }
     d["markets"] = markets;
+    d["planned_for"] = o.planned_for;
+    d["planned_for_text"] = o.planned_for != 0 ? to_godot(ac::quarter_text(o.planned_for)) : String();
+    d["late_loss"] = o.late_loss;
     return d;
+}
+
+Dictionary GreenlightCareer::get_wishes()
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_) return d;
+    std::vector<ac::Wish> wishes;
+    std::string error;
+    d["ok"] = runtime_->wishes_for_player(wishes, error);
+    d["error"] = to_godot(error);
+    d["most"] = int64_t(ac::kMostWishes);
+    Array people;
+    for (const ac::Wish &x : wishes)
+    {
+        Dictionary p;
+        p["person_id"] = x.person_id;
+        p["name"] = to_godot(x.name);
+        p["market_code"] = to_godot(x.market_code);
+        p["market_name"] = to_godot(x.market_name);
+        p["profession"] = to_godot(x.profession);
+        p["professions"] = to_godot(x.professions);
+        p["age"] = x.age;
+        p["fame"] = x.fame;
+        p["fame_then"] = x.fame_then;
+        p["added_at"] = x.added_at;
+        p["asks_minor"] = x.asks_minor;
+        p["films"] = x.films;
+        p["score"] = x.score;
+        p["with_you"] = x.with_you;
+        p["busy_until"] = x.busy_until;
+        p["leaves_at"] = x.leaves_at;
+        p["retired"] = x.retired;
+        p["parts"] = x.parts;
+        people.push_back(p);
+    }
+    d["people"] = people;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_wish_parts(int64_t person_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_) return d;
+    std::vector<ac::WishPart> parts;
+    std::string error;
+    d["ok"] = runtime_->wish_parts_for_player(person_id, parts, error);
+    d["error"] = to_godot(error);
+    Array out;
+    for (const ac::WishPart &x : parts)
+    {
+        Dictionary p;
+        p["role_id"] = x.role_id;
+        p["project_id"] = x.project_id;
+        p["title"] = to_godot(x.title);
+        p["role_kind"] = to_godot(x.role_kind);
+        p["character"] = to_godot(x.character);
+        p["number"] = x.number;
+        p["of_kind"] = x.of_kind;
+        p["from"] = x.from;
+        p["until"] = x.until;
+        p["asks_minor"] = x.asks_minor;
+        p["problem"] = to_godot(x.problem);
+        out.push_back(p);
+    }
+    d["parts"] = out;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_phase_choices(int64_t phase_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_) return d;
+    std::vector<ac::PhaseFilm> films;
+    std::string error;
+    std::int64_t now = 0;
+    d["ok"] = runtime_->phase_choices_for_player(phase_id, films, now, error);
+    d["error"] = to_godot(error);
+    d["fewest"] = int64_t(ac::kPhaseFewestFilms);
+    d["most"] = int64_t(ac::kPhaseMostFilms);
+    d["late_days"] = int64_t(ac::kPhaseLateDays);
+    Array out;
+    std::int64_t first = 0;
+    for (const ac::PhaseFilm &x : films)
+    {
+        Dictionary p;
+        p["film_id"] = x.film_id;
+        p["title"] = to_godot(x.title);
+        p["relation"] = to_godot(x.relation);
+        p["state"] = to_godot(x.state);
+        p["in_phase"] = x.in_phase;
+        p["follows_id"] = x.follows_id;
+        p["planned_for"] = x.planned_for;
+        p["soonest"] = x.soonest;
+        p["problem"] = to_godot(x.problem);
+        out.push_back(p);
+        if (first == 0 || x.soonest < first) first = x.soonest;
+    }
+    d["films"] = out;
+    Array quarters; // every quarter a film can be promised for
+    const std::int64_t last = now + ac::kPhaseYears * 365 * 1440;
+    for (std::int64_t q = first; first != 0 && q <= last; q = ac::next_quarter(q))
+    {
+        Dictionary p;
+        p["at"] = q;
+        p["text"] = to_godot(ac::quarter_text(q));
+        quarters.push_back(p);
+    }
+    d["quarters"] = quarters;
+    return d;
+}
+
+String GreenlightCareer::quarter_text(int64_t minute) const
+{
+    return to_godot(ac::quarter_text(minute));
 }
 
 Dictionary GreenlightCareer::get_rerelease_outlook(const Dictionary &args)

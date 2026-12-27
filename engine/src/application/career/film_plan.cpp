@@ -72,6 +72,15 @@ namespace greenlight::application::career
         return kAllTiers[second.empty() ? size(genre) : (2 * size(genre) + size(second) + 1) / 3];
     }
 
+    bool mix_gain(SqliteConnection& conn, const std::string& genre, const std::string& second, std::int64_t& out, std::string* e)
+    {
+        out = 0;
+        Sql q(conn, "SELECT a.affinity,b.affinity FROM market_genre_affinity a JOIN market_genre_affinity b ON b.market_id=a.market_id WHERE a.genre_code=? AND b.genre_code=?;");
+        q.t(genre).t(second);
+        while (q.next()) out += mixed_taste(q.col_i(0), q.col_i(1)) - q.col_i(0);
+        return q.ok() ? true : q.fail_into(e);
+    }
+
     bool choose_second_genre(SqliteConnection& conn, core::random::RandomEngine& rng, const std::string& genre, const std::string& other, std::string& out, std::string* e)
     {
         out.clear();
@@ -81,11 +90,8 @@ namespace greenlight::application::career
         const std::string second = at < pairs.size() ? pairs[at] : other;
         if (second.empty() || second == genre) return true;
         // Mixing by chance alone would pull the films people like best towards the middle.
-        Sql q(conn, "SELECT a.affinity,b.affinity FROM market_genre_affinity a JOIN market_genre_affinity b ON b.market_id=a.market_id WHERE a.genre_code=? AND b.genre_code=?;");
-        q.t(genre).t(second);
         std::int64_t gain = 0;
-        while (q.next()) gain += mixed_taste(q.col_i(0), q.col_i(1)) - q.col_i(0);
-        if (!q.ok()) return q.fail_into(e);
+        if (!mix_gain(conn, genre, second, gain, e)) return false;
         if (gain >= 0) out = second;
         return true;
     }

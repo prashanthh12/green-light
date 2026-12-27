@@ -62,7 +62,7 @@ namespace greenlight::application::career
         std::string current_date;
     };
 
-    std::string utc_file_stamp();
+    std::string utc_file_stamp(std::int64_t unix_seconds);
 
     /** The copies of one career, newest first. `look_inside` opens each of them for its date. */
     std::vector<SaveCopy> list_save_copies(const std::filesystem::path& career_dir, bool look_inside);

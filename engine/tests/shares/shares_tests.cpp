@@ -511,6 +511,18 @@ namespace
                                      n(bp) + ",'" + from + "',fee_minor,share_bp,share_from,0," + n(now) + "," + n(now + 10 * kDay) + " FROM talent_offer WHERE id=" + n(offer_id) + " AND status='pending';").c_str());
     }
 
+    /** Makes a film go on from an earlier one: only then somebody asks for a share (T7.10). */
+    bool make_sequel(ac::CareerService& svc, std::int64_t project)
+    {
+        SqliteConnection& c = svc.writer();
+        const std::string now = n(state_of(svc).current_minute), genre = text_scalar(c, "SELECT genre_code FROM project WHERE id=" + n(project) + ";");
+        const bool one = c.execute(("INSERT INTO franchise(name,owner_id,origin,created_at,rule_version_id) VALUES('Series " + n(project) + "'," + n(player_of(svc)) + ",'career'," + now + "," + n(ac::kRuleFranchise) + ");").c_str());
+        const std::string series = n(scalar(c, "SELECT max(id) FROM franchise;"));
+        const bool two = c.execute(("INSERT INTO franchise_film(franchise_id,relation,continuity,story_order,title,genre_code,created_at) VALUES(" + series + ",'original',1,1,'The first one','" + genre + "'," + now + ");").c_str());
+        const std::string film = n(scalar(c, "SELECT max(id) FROM franchise_film;"));
+        return one && two && c.execute(("INSERT INTO franchise_film(franchise_id,relation,follows_id,continuity,story_order,title,genre_code,created_at,project_id) VALUES(" + series + ",'sequel'," + film + ",1,2,'The next one','" + genre + "'," + now + "," + n(project) + ");").c_str());
+    }
+
     /** The studio offers a fee, they ask for the same fee and a share, and the studio agrees. */
     ac::CommandResult agree_share(ac::CareerService& svc, std::int64_t project, const std::string& kind, int billing, std::int64_t person, std::int64_t pct, std::int64_t bp, const std::string& from = "costs")
     {
@@ -535,6 +547,7 @@ namespace
         CHECK(scalar(c, "SELECT count(*) FROM talent_offer o WHERE o.share_bp>0 AND o.status='accepted' AND NOT EXISTS(SELECT 1 FROM talent_contract k JOIN film_share s ON s.contract_id=k.id WHERE k.offer_id=o.id);") == 0, "every agreed share is written down");
         CHECK(scalar(c, "SELECT count(*) FROM offer_counter n JOIN talent_offer o ON o.id=n.offer_id WHERE n.answer IS NULL AND o.status<>'pending';") == 0, "nobody waits for an answer to an offer that is over");
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM talent_offer WHERE round=1 AND share_bp>0 AND status<>'accepted')+(SELECT count(*) FROM offer_counter WHERE round=1 AND offered_share_bp>0);") == 0, "no studio offers a share by itself");
+        CHECK(scalar(c, "SELECT count(*) FROM film_share s JOIN company co ON co.id=s.company_id AND co.is_player=0 WHERE NOT EXISTS(SELECT 1 FROM franchise_film x WHERE x.project_id=s.project_id AND x.relation<>'original');") == 0, "rivals give shares only in films that go on from another");
         CHECK(scalar(c, "SELECT count(*) FROM film_share s JOIN company co ON co.id=s.company_id AND co.is_player=1 JOIN talent_contract k ON k.id=s.contract_id WHERE NOT EXISTS(SELECT 1 FROM offer_counter n WHERE n.offer_id=k.offer_id "
                         "AND n.share_bp>=s.share_bp AND (n.share_from='first_day' OR s.share_from='costs'));") == 0, "and nobody has more than they asked for");
         CHECK(scalar(c, "SELECT count(*) FROM film_share s WHERE s.paid_minor<>COALESCE((SELECT sum(l.debit_minor) FROM journal_entry e JOIN journal_line l ON l.entry_id=e.id JOIN account a ON a.id=l.account_id AND a.code='5150' "
@@ -587,7 +600,7 @@ namespace
         using T = ac::BudgetTier;
         using F = ac::ShareFrom;
         CHECK(ac::kMostSharesBp == 500, "the owner's limit: 5% of a film for everybody together");
-        CHECK(ac::usual_share_bp(5'999, F::Costs) == 0 && ac::usual_share_bp(6'000, F::Costs) == 100 && ac::usual_share_bp(7'000, F::Costs) == 150 && ac::usual_share_bp(8'000, F::Costs) == 200 && ac::usual_share_bp(9'500, F::Costs) == 300, "more fame, more of the film");
+        CHECK(ac::usual_share_bp(6'999, F::Costs) == 0 && ac::usual_share_bp(7'000, F::Costs) == 150 && ac::usual_share_bp(8'000, F::Costs) == 200 && ac::usual_share_bp(9'500, F::Costs) == 300, "more fame, more of the film");
         CHECK(ac::usual_share_bp(8'499, F::FirstDay) == 0 && ac::usual_share_bp(8'500, F::FirstDay) == 100, "only the greatest get theirs from the first day");
         const std::int64_t budget = 10'000'000'00;
         std::int64_t last = 0;
@@ -606,15 +619,30 @@ namespace
         t.room_bp = 500;
         t.tier = T::Mid;
         t.production_budget = budget;
-        t.shares = true;
+        t.names_terms = true;
+        t.series = true;
         t.ambition = 10'000;
         ac::ShareTerms offer{t.asking, 0, F::Costs};
         const std::int64_t worth = ac::share_worth(T::Mid, budget, 150, F::Costs);
         auto x = ac::counter_to(t, offer, 500, 0);
         CHECK(x.has_value() && x->share_bp == 150 && x->from == F::Costs && x->fee_minor == t.asking - worth, "a good fee: some would rather have less of it and a share");
-        CHECK(!ac::counter_to(t, offer, 500, ac::kAskShareBasePct + ac::kAskShareAmbitionPct).has_value() && ac::counter_to(t, offer, 500, ac::kAskShareBasePct + ac::kAskShareAmbitionPct - 1).has_value(), "half of the most ambitious ask");
+        CHECK(!ac::counter_to(t, offer, 500, ac::kAskShareBasePct + ac::kAskShareAmbitionPct).has_value() && ac::counter_to(t, offer, 500, ac::kAskShareBasePct + ac::kAskShareAmbitionPct - 1).has_value(), "seven in ten of the most ambitious ask");
         t.ambition = 0;
-        CHECK(!ac::counter_to(t, offer, 500, ac::kAskShareBasePct).has_value() && ac::counter_to(t, offer, 500, ac::kAskShareBasePct - 1).has_value(), "and a tenth of the others");
+        CHECK(!ac::counter_to(t, offer, 500, ac::kAskShareBasePct).has_value() && ac::counter_to(t, offer, 500, ac::kAskShareBasePct - 1).has_value(), "and three in ten of the others");
+        t.returning = true;
+        CHECK(ac::counter_to(t, offer, 500, ac::kAskShareBasePct + ac::kAskShareReturningPct - 1).has_value() && !ac::counter_to(t, offer, 500, ac::kAskShareBasePct + ac::kAskShareReturningPct).has_value(), "more of those who were in the series before");
+        t.returning = false;
+        // The owner's rule (2026-12-27): in a first film nobody asks for a share. Who is offered too little names another fee.
+        t.series = false;
+        t.ambition = 10'000;
+        CHECK(!ac::counter_to(t, offer, 500, 0).has_value(), "a first film and a good fee: they sign");
+        x = ac::counter_to(t, offer, -1'000, 0);
+        CHECK(x.has_value() && x->share_bp == 0 && x->from == F::Costs && x->fee_minor == t.asking * 11 / 10, "a first film and too little: they name a fee and no share");
+        t.series = true;
+        t.fame = 6'500;
+        CHECK(!ac::counter_to(t, offer, 500, 0).has_value() && ac::counter_to(t, offer, -1'000, 0)->share_bp == 0, "nor do people ask in a sequel who are known, but no big stars");
+        t.fame = 7'500;
+        t.ambition = 0;
         x = ac::counter_to(t, offer, -1'000, 0);
         CHECK(x.has_value() && x->fee_minor + worth == t.asking * 11 / 10, "too little: they say what would have been enough");
         CHECK(!ac::counter_to(t, offer, -1'000, ac::kAskAfterNoPct).has_value(), "a quarter just say no");
@@ -639,13 +667,13 @@ namespace
         x = ac::counter_to(t, {t.asking, 0, F::Costs}, 500, 0);
         CHECK(x.has_value() && x->from == F::FirstDay && x->share_bp == 100, "the greatest want theirs from the first day");
         t.fame = 5'999;
-        CHECK(!ac::counter_to(t, offer, -1'000, 0).has_value(), "others do not talk about shares");
+        CHECK(!ac::counter_to(t, offer, -1'000, 0).has_value(), "others just say no");
         t.fame = 9'500;
-        t.shares = false;
+        t.names_terms = false;
         CHECK(!ac::counter_to(t, offer, -1'000, 0).has_value(), "nor does the crew");
         for (std::int64_t wants = -9'000; wants <= 3'000; wants += 250)
         {
-            t.shares = true;
+            t.names_terms = true;
             t.fame = 8'000;
             const auto y = ac::counter_to(t, {t.asking * 70 / 100, 0, F::Costs}, wants, 0);
             CHECK(!y.has_value() || (y->fee_minor >= t.asking * ac::kLeastFeePct / 100 && y->share_bp <= 500), "never below 60% of the fee");
@@ -659,16 +687,18 @@ namespace
         ac::CareerService svc(fresh_dir("fs002"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 25 && scalar(c, "PRAGMA user_version;") == 25 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36 AND status='provisional';") == 1, "migration 024 is the latest");
+        CHECK(pc::latest_career_schema_version() == 26 && scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36 AND status='provisional';") == 1, "migration 024 is the latest");
         const std::int64_t film = create_project(svc, "Five of a Hundred", "drama", "mid", why), player = player_of(svc);
         REQUIRE(film != 0);
         for (int i = 0; i < 2; ++i) CHECK(add_part(svc, film, "lead_actor").ok, "leads");
-        const std::int64_t great = star(svc, "director", 0, 9'500, 0), famous = star(svc, "actor", 0, 7'500, 0), third = star(svc, "actor", 1, 6'000, 0), unknown = star(svc, "actor", 2, 4'000, 0);
+        const std::int64_t great = star(svc, "director", 0, 9'500, 0), famous = star(svc, "actor", 0, 7'500, 0), third = star(svc, "actor", 1, 7'200, 0), unknown = star(svc, "actor", 2, 4'000, 0);
         CHECK(great > 0 && famous > 0 && third > 0 && unknown > 0, "four people");
         CHECK(c.execute(("DELETE FROM person_popularity WHERE person_id=" + n(unknown) + " AND market_id<>" + n(home_market(svc)) + ";").c_str()), "known at home only");
         const auto no = [&](const ac::CommandResult& r, const std::string& words) { return !r.ok && r.error_code == "invalid_command" && r.error.find(words) != std::string::npos; };
         ac::ShareQuote q;
         std::string e;
+        CHECK(ac::share_quote(c, player, role_of(c, film, "director", 1), great, q, &e) && !q.possible && q.usual_bp == 0 && q.why_not.find("first film") != std::string::npos, "in a first film not even the greatest asks: " + q.why_not);
+        CHECK(make_sequel(svc, film), std::string("a sequel: ") + c.last_error());
         CHECK(ac::share_quote(c, player, role_of(c, film, "director", 1), great, q, &e) && q.possible && q.fame == 9'500 && q.room_bp == 500 && q.usual_bp == 300, "who may ask, and for how much: " + e);
         CHECK(ac::share_quote(c, player, role_of(c, film, "lead_actor", 1), unknown, q, &e) && !q.possible && !q.why_not.empty() && q.asking_minor > 0, "not everybody");
         CHECK(ac::share_quote(c, player, role_of(c, film, "supporting_actor", 1), famous, q, &e) && !q.possible && q.why_not.find("directors and leads") != std::string::npos, "not for a supporting part");
@@ -727,6 +757,7 @@ namespace
         {
             const std::int64_t film = create_project(svc, "Talks " + n(round), "drama", "mid", why);
             REQUIRE(film != 0);
+            CHECK(make_sequel(svc, film), std::string("a sequel: ") + c.last_error());
             for (int i = 0; i < 2; ++i) CHECK(add_part(svc, film, "lead_actor").ok, "leads");
             std::map<std::int64_t, std::int64_t> pct; // offer -> percent of the asking fee
             for (int billing = 1; billing <= 4; ++billing)
@@ -979,11 +1010,13 @@ namespace
             REQUIRE(check_shares(c, why));
         }
         const std::string famous = "FROM talent_contract k JOIN project_role r ON r.id=k.project_role_id WHERE k.signed_at>" + n(begun) + " AND r.role_kind IN('director','lead_actor') AND "
-                                   "(SELECT max(x.rating) FROM person_popularity x JOIN person p ON p.id=x.person_id WHERE x.person_id=k.person_id AND x.market_id=p.home_market_id AND x.at_minute<=k.signed_at)>=6000";
-        const std::int64_t all = scalar(c, "SELECT count(*) " + famous + ";"), with = scalar(c, "SELECT count(*) " + famous + " AND EXISTS(SELECT 1 FROM film_share s WHERE s.contract_id=k.id);"), shares = scalar(c, "SELECT count(*) FROM film_share;");
+                                   "(SELECT max(x.rating) FROM person_popularity x JOIN person p ON p.id=x.person_id WHERE x.person_id=k.person_id AND x.market_id=p.home_market_id AND x.at_minute<=k.signed_at)>=7000";
+        const std::string follows = " AND EXISTS(SELECT 1 FROM franchise_film f WHERE f.project_id=k.project_id AND f.relation<>'original')";
+        const std::int64_t others = scalar(c, "SELECT count(*) " + famous + ";"), all = scalar(c, "SELECT count(*) " + famous + follows + ";"), with = scalar(c, "SELECT count(*) " + famous + " AND EXISTS(SELECT 1 FROM film_share s WHERE s.contract_id=k.id);"), shares = scalar(c, "SELECT count(*) FROM film_share;");
         const std::int64_t paying = scalar(c, "SELECT count(*) FROM film_share WHERE paid_minor>0;"), done = scalar(c, "SELECT count(*) FROM film_share s JOIN release_run r ON r.project_id=s.project_id AND r.kind='original' AND r.status='completed';");
-        std::printf("       %lld famous directors and leads signed, %lld with a share; %lld shares in all, %lld of films whose run is over, %lld paid something\n", (long long)all, (long long)with, (long long)shares, (long long)done, (long long)paying);
-        CHECK(shares >= 10 && with * 100 >= all * 15 && with * 100 <= all * 85, "some take a share, some do not");
+        std::printf("       %lld big stars signed as directors and leads, %lld of them for a film that goes on from another, %lld of these with a share; %lld shares in all, %lld of films whose run is over, %lld paid something\n", (long long)others, (long long)all, (long long)with, (long long)shares, (long long)done, (long long)paying);
+        CHECK(shares >= 5 && with * 100 >= all * 15 && with * 100 <= all * 90, "in a sequel some big stars take a share, some do not");
+        CHECK(others > all, "and in all other films none of them does");
         CHECK(done > 0 && paying > 0 && scalar(c, "SELECT count(*) FROM film_share s JOIN release_run r ON r.project_id=s.project_id AND r.kind='original' AND r.status='completed' WHERE s.share_from='costs' AND s.paid_minor=0;") > 0, "some films pay, others do not earn enough");
         CHECK(scalar(c, "SELECT count(*) FROM offer_counter;") == 0, "rivals say yes or no at once");
         // Of films whose whole books are still there (those of rivals are condensed after some time). Bills of the minute a run ends in may be booked before or after it.
@@ -1023,7 +1056,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 25 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36;") == 1, "upgraded to schema 24");
+        CHECK(scalar(c, "PRAGMA user_version;") == 26 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36;") == 1, "upgraded to schema 24");
         CHECK(scalar(c, "SELECT count(*) FROM talent_contract;") == contracts && scalar(c, "SELECT count(*) FROM talent_offer WHERE status='pending' AND share_bp=0 AND round=1;") == waiting && waiting > 0 && scalar(c, "SELECT count(*) FROM film_share;") == 0, "contracts and offers stay, for a fee only");
         REQUIRE(advance_days(svc, 8, why));
         CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE project_id=" + n(film) + ";") == 1, "the offer that waited is answered");
@@ -1090,6 +1123,7 @@ namespace
         SqliteConnection& c = svc.writer();
         const std::int64_t film = create_project(svc, "On Paper", "comedy", "mid", why);
         REQUIRE(film != 0);
+        CHECK(make_sequel(svc, film), std::string("a sequel: ") + c.last_error());
         for (int i = 0; i < 2; ++i) CHECK(add_part(svc, film, "lead_actor").ok, "leads");
         const std::int64_t director = star(svc, "director", 0, 9'000, 0);
         const ac::CommandResult asked = offer_share(svc, film, "director", 1, director, 150, 0);

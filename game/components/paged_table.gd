@@ -431,7 +431,7 @@ func _format(row: Dictionary, c: Dictionary) -> String:
 		"datetime":
 			return String(row.get(key + "_date", ""))
 		"money":
-			var code := String(row.get(String(c.get("currency_key", "currency_code")), ""))
+			var code := String(c.get("currency", row.get(String(c.get("currency_key", "currency_code")), "")))
 			var info: Dictionary = money_lookup.get(code, {"symbol": code, "scale": 2})
 			return client.native.format_money_short(int(v), int(info.get("scale", 2)), String(info.get("symbol", code)))
 		"money_exact":

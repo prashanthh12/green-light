@@ -18,6 +18,7 @@ const RightsPage = preload("res://scripts/career/rights_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
 const PublicitySection = preload("res://scripts/career/publicity_section.gd")
+const TalentPage = preload("res://scripts/career/talent_page.gd")
 
 const ROLE_LABELS := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting",
 	"cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
@@ -79,6 +80,12 @@ func show_company(company_id: int) -> void:
 func go_back() -> void:
 	if _stack.size() > 1:
 		_stack.pop_back()
+		_render()
+
+
+## Shows the same profile again after something about it has changed.
+func refresh() -> void:
+	if visible and not _stack.is_empty():
 		_render()
 
 
@@ -213,6 +220,7 @@ func _render_movie(movie_id: int) -> void:
 	var released := m.get("released_at") != null
 	if released:
 		var markets := int(m.get("result_markets", 1)) if m.get("result_markets") != null else 1
+		_total_card(grid, m)
 		_card(grid, "Released", String(m.get("released_at_date", "")), "Headline market: %s" % m.get("market_name", ""))
 		var adm_note := "in %s" % m.get("market_code", "")
 		if m.get("total_admissions") != null and markets > 1:
@@ -225,6 +233,8 @@ func _render_movie(movie_id: int) -> void:
 		var status := String(RUN_STATUS.get(m.get("run_status"), "")) # no run yet: null
 		if status == "":
 			status = String(hq.STAGE_LABELS.get(String(m.get("stage", "")), String(m.get("stage", "")).capitalize()))
+		if int(m.get("total_minor", 0)) > 0:
+			_total_card(grid, m)
 		_card(grid, "Status", status, "%s %s" % ["Opened" if String(m.get("run_status", "")) in ["playing", "completed"] else "Opens", m.get("release_at_date", "")] if m.get("release_at") != null else "Not released yet")
 		_card(grid, "Studio", String(m.get("studio_name", "")), "Producer")
 	if m.get("studio_id") != null:
@@ -329,6 +339,13 @@ func _render_movie(movie_id: int) -> void:
 		], "published", false, 170)
 
 
+# What a film took in all countries together, in the studio's own money and in dollars.
+func _total_card(grid: GridContainer, m: Dictionary) -> void:
+	var countries := int(m.get("total_countries", 0))
+	var dollars := "" if String(m.get("total_currency", "")) == "USD" else "%s, " % client.native.format_money(int(m.get("total_cents", 0)), 2, "$")
+	_card(grid, "Total collection", _money(m.get("total_minor"), String(m.get("total_currency", ""))), "%s%s" % [dollars, "in one country" if countries == 1 else "in %d countries together" % countries])
+
+
 # ------------------------------------------------------------------ person
 
 func _render_person(person_id: int) -> void:
@@ -350,13 +367,21 @@ func _render_person(person_id: int) -> void:
 		var l := CareerTheme.muted(story, 13)
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		about.add_child(l)
+	if status != "retired":
+		var wished := int(p.get("wished", 0)) == 1
+		var star := Button.new()
+		star.text = "Remove from Wishlist" if wished else "Add to Wishlist"
+		CareerTheme.style_button(star, "ghost" if wished else "", "star", 16)
+		star.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		star.pressed.connect(func() -> void: hq.toggle_wish(person_id, String(p.get("name", "")), not wished))
+		about.add_child(star)
 	if p.get("founded_id") != null:
 		var studio_id := int(p.get("founded_id", 0))
 		about.add_child(_link("Founded %s" % p.get("founded_name", ""), func() -> void: show_company(studio_id)))
 
 	var pops: Array = client.query({"kind": "person_popularity", "entity_id": person_id, "limit": 50}).get("rows", [])
 	var home_id: int = hq._home_market_id()
-	var pop_note := "In your home market"
+	var pop_note := "In your home market" if p.get("popularity") != null else "Unknown in your home market"
 	for row in pops:
 		if int(row.get("market_id", 0)) == home_id and int(row.get("change", 0)) != 0:
 			pop_note = "%+.1f on %s" % [CareerTheme.rounded(float(row.get("change", 0)) / 100.0, 1), String(row.get("changed_at_date", ""))]
@@ -384,6 +409,12 @@ func _render_person(person_id: int) -> void:
 	if int(p.get("active_contracts", 0)) > 0:
 		_body.add_child(CareerTheme.muted("Currently under contract on %d project(s)." % int(p.get("active_contracts", 0)), 13))
 
+	if status != "retired" and not client.native.get_wish_parts(person_id).get("parts", []).is_empty():
+		_body.add_child(CareerTheme.heading("Parts in your films", 18))
+		TalentPage.offer_rows(hq, _body, person_id, func() -> void:
+			hide()
+			_clear_stack())
+
 	_body.add_child(CareerTheme.heading("Filmography", 18))
 	var plays_known := false
 	for row in client.query({"kind": "filmography", "entity_id": person_id, "limit": 200}).get("rows", []):
@@ -394,7 +425,7 @@ func _render_person(person_id: int) -> void:
 		{"key": "role_kind", "title": "Role", "width": 124, "labels": ROLE_LABELS},
 	] + ([{"key": "character_name", "title": "Character", "width": 120}] if plays_known else []) + [
 		{"key": "studio_name", "title": "Studio", "width": 170},
-		{"key": "gross_minor", "title": "Gross", "fmt": "money", "width": 130},
+		{"key": "total_minor", "title": "Total collection", "fmt": "money", "currency_key": "total_currency", "width": 130},
 		{"key": "audience_score", "title": "Score", "fmt": "int", "width": 60},
 	], "released", false, 190)
 	fl.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
@@ -474,6 +505,7 @@ func _render_company(company_id: int) -> void:
 			var last: Dictionary = years.back()
 			_card(grid, "Place in %d" % int(last.get("year", 0)), str(int(last.get("place", 0))), "Best so far: %d" % int(c.get("best_place", 0)))
 		_card(grid, "Released films", str(int(c.get("films", 0))), "%s tickets in all" % PagedTable._group(int(c.get("admissions", 0))))
+		_card(grid, "Total collection", _money(int(c.get("total_minor", 0)), String(c.get("total_currency", ""))), "All its films in all countries")
 		_card(grid, "Audience scores", "%d avg" % int(c.get("avg_score", 0)) if c.get("avg_score") != null else "-", "Of its released films")
 	if c.get("effects_teams") != null:
 		_effects_company(c, grid, closed)
@@ -506,7 +538,7 @@ func _render_company(company_id: int) -> void:
 			{"key": "title", "title": "Title", "sort": "title", "width": 220, "art": "poster"},
 			{"key": "genre_name", "title": "Genre", "width": 110},
 			{"key": "director", "title": "Director", "width": 150},
-			{"key": "gross_minor", "title": "Gross", "fmt": "money", "sort": "gross", "width": 130},
+			{"key": "total_minor", "title": "Total collection", "fmt": "money", "sort": "total", "currency_key": "total_currency", "width": 130},
 			{"key": "audience_score", "title": "Score", "fmt": "int", "sort": "score", "width": 60},
 		], "released", false, 190)
 		films.row_activated.connect(func(r: Dictionary) -> void: show_movie(int(r.get("id", 0))))
