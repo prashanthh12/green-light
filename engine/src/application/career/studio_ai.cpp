@@ -1,5 +1,4 @@
 #include "cast_size.h"
-#include "film_shares.h"
 #include "crew.h"
 #include "publicity.h"
 #include "studio_operations.h"
@@ -486,27 +485,7 @@ namespace greenlight::application::career
             StudioArgs args;
             args.role_id = role_id;
             args.person_id = chosen.id;
-            std::int64_t fee = chosen.fee;
-            if (shares_for_role(role_kind))
-            {
-                // T7.7: careful studios would rather pay a star out of what the film earns.
-                std::int64_t fame = 0, room = 0;
-                if (!share_fame(conn, chosen.id, c.id, fame, e)) return false;
-                if (fame >= kShareFame && uniform_i64(ctx.rng(), 0, 99) < kRivalSharePct + (10'000 - prof.risk) * kRivalCarefulPct / 10'000)
-                {
-                    if (!share_room(conn, p.id, 0, room, e)) return false;
-                    const std::int64_t share = std::min(usual_share_bp(fame, ShareFrom::Costs), room / kShareStepBp * kShareStepBp);
-                    BudgetTier tier = BudgetTier::Micro;
-                    parse_budget_tier(p.budget_tier, tier);
-                    if (share > 0)
-                    {
-                        fee = fee_beside_share(fee, share_worth(tier, p.production_budget, share, ShareFrom::Costs));
-                        args.share_bp = share;
-                        args.share_from = share_from_code(ShareFrom::Costs);
-                    }
-                }
-            }
-            args.amount_minor = fee * (100 + prof.risk / 1000) / 100;
+            args.amount_minor = chosen.fee * (100 + prof.risk / 1000) / 100;
             (void)apply_studio_action(ctx, c.id, StudioAction::MakeOffer, args);
             return true;
         }

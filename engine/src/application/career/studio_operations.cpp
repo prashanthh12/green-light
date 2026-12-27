@@ -865,8 +865,8 @@ namespace greenlight::application::career
         {
             return OpResult::error("invalid_command", "The fee is outside the allowed range.");
         }
-        r = check_share(conn, actor, project_id, role_kind, person_id, 0, terms);
-        if (!r.ok) return r;
+        // The owner's rule: whoever wants a share of the film asks for it (T7.7).
+        if (terms.share_bp != 0) return OpResult::error("invalid_command", "A studio offers a fee. Whoever wants a share of the film asks for it.");
 
         std::int64_t start = 0;
         std::int64_t end = 0;

@@ -2503,16 +2503,21 @@ func _run_franchises(uuid: String) -> void:
 			await _borrow_for(int(talk.get("fee_minor", 0)))
 	cash = int(client.summary().get("cash_minor", 0))
 	# In some worlds the studio is too poor by now, and the bank lends no more. Then it cannot sign, and pays nothing.
-	var too_poor: bool = _seed != USUAL_SEED and int(talk.get("fee_minor", 0)) > int(client.summary().get("available_minor", 0))
+	var spendable := int(client.summary().get("available_minor", 0))
+	var too_poor: bool = _seed != USUAL_SEED and int(talk.get("fee_minor", 0)) > spendable
+	# Or it has just enough, and keeps that for the sequel and its cast, which the checks after this one need.
+	var saving: bool = _seed != USUAL_SEED and not too_poor and int(talk.get("fee_minor", 0)) + int(_project_row(project).get("budget_minor", 0)) * 3 / 2 > spendable + int(client.native.get_studio_money(0).get("free_minor", 0))
 	if answered == "mine":
 		page.ask_to_sign(talk)
 		await _frames(3)
 		await _shot("110_crossover_sign")
-		page._confirmed.call()
+		if not saving:
+			page._confirmed.call()
 		page._confirm.hide()
-		await _until(func() -> bool: return str(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash, 120 if too_poor else 600)
+		await _until(func() -> bool: return saving or str(_franchise_film(id, "Smoke and Neighbours").get("permit_state", "")) == "active" and int(client.summary().get("cash_minor", 0)) != cash, 120 if too_poor else 600)
+	too_poor = too_poor or saving
 	if too_poor:
-		print("[INFO] too poor for the characters of another studio")
+		print("[INFO] too poor for the characters of another studio%s" % (", and saving for the sequel" if saving else ""))
 	talk = client.query({"kind": "crossover_talks", "limit": 1}).get("rows", [{}])[0]
 	var paid := cash - int(client.summary().get("cash_minor", 0))
 	_check("GD-T6-033", "a crossover needs the other studio's permission: a low offer is answered with a price, and signing pays exactly that",
@@ -3680,7 +3685,7 @@ func _one_part(project: int, kind: String, billing: int) -> Dictionary:
 	return {}
 
 
-# Offers famous people a share, answers those who name other terms, and looks at what the finances say, all through the pages.
+# Offers famous people a fee, answers those who ask for a share, and looks at what the finances say, all through the pages.
 func _run_shares() -> void:
 	var r := await _wait(client.create_career({"studio_name": "Copper Lamp Films", "founder_name": "Ira Quill", "home_market_code": "IND",
 		"start_year": 2026, "capital_tier": "major", "world_size": "mvp", "seed": 2036}, _cb), 120.0)
@@ -3713,27 +3718,14 @@ func _run_shares() -> void:
 	if famous["director"].is_empty() or famous["actor"].size() < 6 or unknown.is_empty():
 		steps.append("nobody to ask: %d directors, %d actors" % [famous["director"].size(), famous["actor"].size()])
 
-	# The casting window: a fee only, or less of it and a share.
-	prod._open_cast(_one_part(project, "director", 1), "Five of a Hundred")
+	# The casting window offers a fee and nothing else: a studio never offers a share by itself.
+	prod._open_cast(_one_part(project, "lead_actor", 1), "Five of a Hundred")
 	await _frames(2)
-	prod._on_cast_pick(famous["director"][0])
-	await _frames(2)
-	var terms = prod._cast_terms
-	var quote: Dictionary = terms.quote
-	if not terms.how.visible or terms.how.disabled or terms.share.visible or terms.share_bp() != 0 or int(prod._cast_pct.value) != 100:
-		steps.append("it begins with a fee only")
-	terms.how.select(1)
-	terms.how.item_selected.emit(1)
-	await _frames(2)
-	var usual := int(quote.get("usual_bp", 0))
-	if terms.share_bp() != usual or not terms.share.visible or terms.fee() >= terms.asking() or terms.fee() < int(quote.get("least_fee_minor", 0)) or terms.fee() + terms.share_worth() < terms.asking():
-		steps.append("the usual share: %d of %d, fee %d of %d, worth %d" % [terms.share_bp(), usual, terms.fee(), terms.asking(), terms.share_worth()])
-	if terms.info.text.find("%s%% of what the film earns in cinemas above its costs" % terms.percent(usual)) < 0 or terms.info.text.find("at most 5%") < 0 or terms.info.text.find("still give away 5%") < 0:
-		steps.append("told: %s" % terms.info.text)
-	terms.share.value = 2.5
-	await _frames(2)
-	if terms.share_bp() != 250 or absi(terms.share_worth() + terms.fee() - terms.asking()) > terms.asking() / 50 and terms.fee() > int(quote.get("least_fee_minor", 0)) + terms.asking() / 50:
-		steps.append("another share, another fee")
+	prod._on_cast_pick(unknown)
+	await _frames(1)
+	if prod._cast_terms.info.text.find("famous enough") >= 0:
+		steps.append("somebody unknown may ask for a share")
+	prod._cast_dialog.hide()
 	var crowded: PackedStringArray = []
 	for scale in [1.3, 1.0]:
 		UiSettings.apply_scale(get_tree(), scale)
@@ -3743,41 +3735,27 @@ func _run_shares() -> void:
 		prod._open_cast(_one_part(project, "director", 1), "Five of a Hundred")
 		await _frames(2)
 		prod._on_cast_pick(famous["director"][0])
-		terms = prod._cast_terms
-		terms.how.select(1)
-		terms.how.item_selected.emit(1)
-		terms.share.value = 2.5
 		await _frames(4)
-		await _shot("172_share_offer_%d" % int(scale * 100.0))
+		await _shot("172_first_offer_%d" % int(scale * 100.0))
 		if not _dialog_fits(prod._cast_dialog) or not _cut_values(prod._cast_dialog).is_empty():
 			crowded.append("%d%%" % int(scale * 100.0))
+	var terms = prod._cast_terms
+	if terms.how.visible or terms.share.visible or terms.share_bp() != 0 or terms.args().has("share_bp") or int(prod._cast_pct.value) != 100:
+		steps.append("the window offers a share")
+	if terms.info.text.find("famous enough to ask for a lower fee and a share of the film, usually %s%% after costs" % terms.percent(int(terms.quote.get("usual_bp", 0)))) < 0:
+		steps.append("told: %s" % terms.info.text)
+	r = await _wait(client.studio_command("make_offer", {"role_id": int(_one_part(project, "director", 1).get("id", 0)), "person_id": int(famous["director"][0].get("id", 0)),
+		"amount_minor": terms.asking(), "share_bp": 100, "share_from": "costs"}, _cb))
+	if bool(r.get("ok", false)) or String(r.get("error", "")).find("asks for it") < 0:
+		steps.append("a share in a first offer: %s" % r)
 	prod._cast_pct.value = 140
 	await _frames(2)
 	prod._make_offer()
 	await _until(func() -> bool: return _one_part(project, "director", 1).get("offer_id") != null and not client.is_busy())
-	var offered := _one_part(project, "director", 1)
-	if int(offered.get("offer_share_bp", 0)) != 250 or String(offered.get("offer_share_from", "")) != "costs":
-		steps.append("offered: %s" % offered)
-	await _frames(3)
-	if not _says(prod._detail, "and 2.5% after costs) awaiting reply"):
-		steps.append("the page does not show the offer")
-	# Somebody the public does not know well enough, and what is left of the 5%.
-	prod._open_cast(_one_part(project, "lead_actor", 1), "Five of a Hundred")
-	await _frames(2)
-	prod._on_cast_pick(unknown)
-	await _frames(1)
-	if not prod._cast_terms.how.disabled or prod._cast_terms.how.tooltip_text == "":
-		steps.append("a share for somebody unknown")
-	prod._on_cast_pick(famous["actor"][0])
-	await _frames(1)
-	prod._cast_terms.how.select(1)
-	prod._cast_terms.how.item_selected.emit(1)
-	prod._cast_terms.share.value = 5.0
-	await _frames(1)
-	if int(prod._cast_terms.quote.get("room_bp", 0)) != 250 or prod._cast_terms.how.disabled or prod._cast_terms.share_bp() != 250:
-		steps.append("room for %d, offered %d" % [int(prod._cast_terms.quote.get("room_bp", 0)), prod._cast_terms.share_bp()])
+	if int(_one_part(project, "director", 1).get("offer_share_bp", 0)) != 0:
+		steps.append("offered: %s" % _one_part(project, "director", 1))
 	prod._cast_dialog.hide()
-	_check("GD-T7-030", "the casting window offers famous directors and leads a lower fee and a share, never more than 5% of a film, and fits at 100% and 130%", steps.is_empty() and crowded.is_empty(), "%s crowded=%s" % ["; ".join(steps), ", ".join(crowded)])
+	_check("GD-T7-030", "the casting window offers a fee and never a share, says who may ask for one, and fits at 100% and 130%", steps.is_empty() and crowded.is_empty(), "%s crowded=%s" % ["; ".join(steps), ", ".join(crowded)])
 
 	# Whoever wants something else says so, and the studio answers.
 	steps.clear()
@@ -3834,6 +3812,9 @@ func _run_shares() -> void:
 						crowded.append("new terms at %d%%" % int(scale * 100.0))
 					if absi(prod._terms.fee() - int(part.get("counter_fee_minor", 0))) > prod._terms.asking() / 50 or prod._terms.share_bp() != int(part.get("counter_share_bp", 0)):
 						steps.append("new terms begin with what %s asked" % name)
+					var asked := int(part.get("counter_share_bp", 0))
+					if prod._terms.how.visible != (asked > 0) or (asked > 0 and (absf(prod._terms.share.max_value * 100.0 - asked) > 0.5 or prod._terms.how.is_item_disabled(2) != (String(part.get("counter_share_from", "")) != "first_day"))):
+						steps.append("new terms hold more than %s asked for" % name)
 					prod._terms_dialog.hide()
 			hq.open_project(film)
 			await _frames(3)
@@ -3873,6 +3854,9 @@ func _run_shares() -> void:
 	# What was promised, in the finances.
 	steps.clear()
 	crowded.clear()
+	var all: Array = client.query({"kind": "film_shares", "limit": 50}).get("rows", [])
+	if not all.is_empty():
+		project = int(all[0].get("project_id", project))
 	var shares: Array = client.query({"kind": "film_shares", "entity_id": project, "limit": 50}).get("rows", [])
 	var given := 0
 	for s in shares:

@@ -27,6 +27,9 @@ namespace greenlight::application::career
             std::int64_t out = 0;
             return amount > 0 && core::math::mul_div_floor(amount, bp, 10'000, out) ? out : 0;
         }
+
+        /** "1.5%" */
+        std::string percent_text(std::int64_t bp) { return num(bp / 100) + (bp % 100 != 0 ? "." + num(bp % 100 / 10) : std::string()) + "%"; }
     }
 
     bool parse_share_from(const std::string& code, ShareFrom& out) noexcept
@@ -43,16 +46,9 @@ namespace greenlight::application::career
         return hoped / 10'000 * share_bp;
     }
 
-    std::int64_t fee_beside_share(std::int64_t asking, std::int64_t worth) noexcept
-    {
-        return std::max(asking - worth, asking / 100 * kLeastFeePct);
-    }
-
     std::string share_text(std::int64_t share_bp, ShareFrom from)
     {
-        std::string pct = num(share_bp / 100);
-        if (share_bp % 100 != 0) pct += "." + num(share_bp % 100 / 10);
-        return pct + (from == ShareFrom::FirstDay ? "% of what the film earns in cinemas from the first day" : "% of what the film earns in cinemas above its costs");
+        return percent_text(share_bp) + (from == ShareFrom::FirstDay ? " of what the film earns in cinemas from the first day" : " of what the film earns in cinemas above its costs");
     }
 
     std::string terms_text(SqliteConnection& conn, const ShareTerms& terms, const std::string& currency)
@@ -99,24 +95,18 @@ namespace greenlight::application::career
         return true;
     }
 
-    OpResult check_share(SqliteConnection& conn, std::int64_t company_id, std::int64_t project_id, const std::string& role_kind, std::int64_t person_id, std::int64_t but_offer_id,
-                         const ShareTerms& terms)
+    OpResult check_share(SqliteConnection& conn, std::int64_t project_id, std::int64_t offer_id, const ShareTerms& asked, const ShareTerms& terms)
     {
         if (terms.share_bp == 0) return OpResult::success(0);
-        std::string e;
         if (terms.share_bp < 0 || terms.share_bp > kMostSharesBp) return OpResult::error("invalid_command", "All shares of a film together are at most 5%.");
         if (terms.share_bp % kShareStepBp != 0) return OpResult::error("invalid_command", "Shares go in steps of half a percent.");
-        if (!shares_for_role(role_kind)) return OpResult::error("invalid_command", "Only directors and leads work for a share of the film.");
-        std::int64_t fame = 0, room = 0;
-        if (!share_fame(conn, person_id, company_id, fame, &e)) return from_error(e);
-        if (fame < kShareFame) return OpResult::error("invalid_command", "Only famous people work for a share of the film: " + num(kShareFame / 100) + " of 100 or more.");
-        if (terms.from == ShareFrom::FirstDay && fame < kFirstDayFame) return OpResult::error("invalid_command", "Only the greatest stars get a share from the first day: " + num(kFirstDayFame / 100) + " of 100 or more.");
-        if (!share_room(conn, project_id, but_offer_id, room, &e)) return from_error(e);
-        if (terms.share_bp > room)
-        {
-            return OpResult::error("invalid_command", room == 0 ? "This film has given away its 5%. Whoever comes now can only be offered a fee."
-                                                                 : "All shares of a film together are at most 5%. This one can still give away " + num(room / 100) + (room % 100 != 0 ? "." + num(room % 100 / 10) : std::string()) + "%.");
-        }
+        if (asked.share_bp == 0) return OpResult::error("invalid_command", "Nobody asked for a share of the film here.");
+        if (terms.share_bp > asked.share_bp) return OpResult::error("invalid_command", "They asked for " + percent_text(asked.share_bp) + " of the film. New terms can hold that much or less.");
+        if (terms.from == ShareFrom::FirstDay && asked.from != ShareFrom::FirstDay) return OpResult::error("invalid_command", "They asked for a share after costs, not from the first day.");
+        std::string e;
+        std::int64_t room = 0;
+        if (!share_room(conn, project_id, offer_id, room, &e)) return from_error(e);
+        if (terms.share_bp > room) return OpResult::error("invalid_command", "All shares of a film together are at most 5%. This one can still give away " + percent_text(room) + ".");
         return OpResult::success(0);
     }
 
@@ -160,9 +150,6 @@ namespace greenlight::application::career
         out.possible = out.why_not.empty();
         if (!out.possible) return true;
         out.usual_bp = std::min(usual_share_bp(out.fame, ShareFrom::Costs), out.room_bp / kShareStepBp * kShareStepBp);
-        out.usual_fee_minor = fee_beside_share(out.asking_minor, share_worth(tier, p.production_budget, out.usual_bp, ShareFrom::Costs));
-        out.first_day_bp = std::min(usual_share_bp(out.fame, ShareFrom::FirstDay), out.room_bp / kShareStepBp * kShareStepBp);
-        if (out.first_day_bp > 0) out.first_day_fee_minor = fee_beside_share(out.asking_minor, share_worth(tier, p.production_budget, out.first_day_bp, ShareFrom::FirstDay));
         return true;
     }
 
@@ -220,8 +207,8 @@ namespace greenlight::application::career
     {
         struct Waiting
         {
-            std::int64_t company_id = 0, project_id = 0, person_id = 0, round = 0;
-            std::string status, role_kind;
+            std::int64_t company_id = 0, project_id = 0, round = 0;
+            std::string status;
             ShareTerms asked, offered;
             bool takes_offer = false, waiting = false;
         };
@@ -230,25 +217,23 @@ namespace greenlight::application::career
         {
             w = {};
             Sql q(conn,
-                "SELECT o.company_id,r.project_id,o.person_id,o.status,r.role_kind,c.round,c.fee_minor,c.share_bp,c.share_from,c.offered_fee_minor,c.offered_share_bp,c.offered_from,c.takes_offer "
+                "SELECT o.company_id,r.project_id,o.status,c.round,c.fee_minor,c.share_bp,c.share_from,c.offered_fee_minor,c.offered_share_bp,c.offered_from,c.takes_offer "
                 "FROM talent_offer o JOIN project_role r ON r.id=o.project_role_id LEFT JOIN offer_counter c ON c.offer_id=o.id AND c.answer IS NULL WHERE o.id=?;");
             q.i(offer_id);
             if (q.next())
             {
                 w.company_id = q.col_i(0);
                 w.project_id = q.col_i(1);
-                w.person_id = q.col_i(2);
-                w.status = q.col_t(3);
-                w.role_kind = q.col_t(4);
-                w.waiting = !q.col_null(5);
-                w.round = q.col_i(5);
-                w.asked.fee_minor = q.col_i(6);
-                w.asked.share_bp = q.col_i(7);
-                parse_share_from(q.col_t(8), w.asked.from);
-                w.offered.fee_minor = q.col_i(9);
-                w.offered.share_bp = q.col_i(10);
-                parse_share_from(q.col_t(11), w.offered.from);
-                w.takes_offer = q.col_i(12) != 0;
+                w.status = q.col_t(2);
+                w.waiting = !q.col_null(3);
+                w.round = q.col_i(3);
+                w.asked.fee_minor = q.col_i(4);
+                w.asked.share_bp = q.col_i(5);
+                parse_share_from(q.col_t(6), w.asked.from);
+                w.offered.fee_minor = q.col_i(7);
+                w.offered.share_bp = q.col_i(8);
+                parse_share_from(q.col_t(9), w.offered.from);
+                w.takes_offer = q.col_i(10) != 0;
             }
             return q.ok() ? true : q.fail_into(e);
         }
@@ -281,7 +266,7 @@ namespace greenlight::application::career
             CompanyInfo c;
             if (!load_company(conn, actor, c, &e)) return from_error(e);
             if (terms.fee_minor < kMinFeeMinor || terms.fee_minor > 10'000'000'000'000LL) return OpResult::error("invalid_command", "The fee is outside the allowed range.");
-            const OpResult allowed = check_share(conn, actor, w.project_id, w.role_kind, w.person_id, offer_id, terms);
+            const OpResult allowed = check_share(conn, w.project_id, offer_id, w.asked, terms);
             if (!allowed.ok) return allowed;
             std::int64_t available = 0;
             if (!pc::available_cash(conn, actor, c.currency, available, &e)) return from_error(e);

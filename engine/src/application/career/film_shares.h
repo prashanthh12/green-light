@@ -17,13 +17,14 @@
  * - A famous director or lead can work for a lower fee and a share of what the film earns in cinemas.
  * - A share comes from the studio's part of the ticket money. It counts what is left after the film has
  *   earned back its costs; only the greatest stars get one from the first day.
- * - Whoever is asked can answer with terms of their own. The studio accepts, refuses or makes new terms.
+ * - A studio never offers a share by itself (the owner's decision, 2026-12-26). A director or lead asks for it, with terms of their own.
+ * - The studio accepts, refuses or makes new terms, with no more of the film than they asked for.
  * - What a share is worth to somebody depends on the size of the film: what films of that size usually earn.
  */
 namespace greenlight::application::career
 {
     inline constexpr std::int64_t kRuleFilmShares = 36;
-    inline constexpr const char* kFilmSharesVersion = "t7-shares-1";
+    inline constexpr const char* kFilmSharesVersion = "t7-shares-2";
 
     inline constexpr std::int64_t kMostSharesBp = 500; // of one film, all people together (the owner's decision, 2026-12-26)
     inline constexpr std::int64_t kShareStepBp = 50;
@@ -50,8 +51,6 @@ namespace greenlight::application::career
 
     /** What a share of a film is worth to somebody who has to decide today. */
     std::int64_t share_worth(BudgetTier tier, std::int64_t production_budget, std::int64_t share_bp, ShareFrom from) noexcept;
-    /** What somebody asks for beside a share, who would ask for `asking` without one. */
-    std::int64_t fee_beside_share(std::int64_t asking, std::int64_t worth) noexcept;
 
     struct ShareTerms
     {
@@ -75,18 +74,16 @@ namespace greenlight::application::career
     {
         std::int64_t asking_minor = 0; // without a share
         std::int64_t fame = 0, room_bp = 0;
-        std::int64_t usual_bp = 0, usual_fee_minor = 0;           // after costs
-        std::int64_t first_day_bp = 0, first_day_fee_minor = 0;   // 0 for all but the greatest stars
+        std::int64_t usual_bp = 0;     // what they may ask for, after costs
         std::int64_t worth_of_percent_minor = 0, worth_of_first_day_percent_minor = 0; // of 1%
         std::int64_t least_fee_minor = 0;                         // beside a share
-        bool possible = false;
+        bool possible = false;         // may ask for one
         std::string why_not;
     };
     bool share_quote(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t role_id, std::int64_t person_id, ShareQuote& out, std::string* error_message);
 
-    /** Refuses terms with a share that this film or this person cannot have. */
-    OpResult check_share(persistence::sqlite::SqliteConnection& conn, std::int64_t company_id, std::int64_t project_id, const std::string& role_kind, std::int64_t person_id,
-                         std::int64_t but_offer_id, const ShareTerms& terms);
+    /** Refuses a share that nobody asked for, and more than this film can give away. */
+    OpResult check_share(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t offer_id, const ShareTerms& asked, const ShareTerms& terms);
 
     // ------------------------------------------------------------ asking for other terms
     inline constexpr std::int64_t kCounterDays = 10;       // how long somebody waits for the studio
@@ -98,9 +95,6 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kNewTermsDaysLo = 1, kNewTermsDaysHi = 3;
     inline constexpr std::int64_t kPatienceBp = 800;       // how far under their own terms somebody says yes in later rounds, at most
     inline constexpr std::int64_t kRivalMostMorePct = 110; // of its offer: what a rival pays at most when somebody names other terms
-
-    // Rivals that offer a share themselves, of those who hire somebody famous enough: percent, and more for the most careful.
-    inline constexpr std::int64_t kRivalSharePct = 10, kRivalCarefulPct = 30;
 
     /** What the person who was asked thinks of an offer; everything in the money of the studio. */
     struct Thoughts

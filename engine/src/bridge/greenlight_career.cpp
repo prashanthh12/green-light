@@ -686,9 +686,6 @@ Dictionary GreenlightCareer::get_share_quote(int64_t role_id, int64_t person_id)
     d["step_bp"] = ac::kShareStepBp;
     d["room_bp"] = q.room_bp;
     d["usual_bp"] = q.usual_bp;
-    d["usual_fee_minor"] = q.usual_fee_minor;
-    d["first_day_bp"] = q.first_day_bp;
-    d["first_day_fee_minor"] = q.first_day_fee_minor;
     d["worth_of_percent_minor"] = q.worth_of_percent_minor;
     d["worth_of_first_day_percent_minor"] = q.worth_of_first_day_percent_minor;
     return d;
