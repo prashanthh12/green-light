@@ -18,6 +18,7 @@ const NewFilmPage = preload("res://scripts/career/new_film_page.gd")
 const CastingPage = preload("res://scripts/career/casting_page.gd")
 const ShootPlanSection = preload("res://scripts/career/shoot_plan_section.gd")
 const Words = preload("res://scripts/career/film_words.gd")
+const UiSettings = preload("res://scripts/career/ui_settings.gd")
 
 const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-production", "shooting": "Shooting",
 	"postproduction": "Post-production", "suspended": "Suspended", "release_ready": "Ready for release",
@@ -223,7 +224,7 @@ func open_new_film() -> void:
 	var v := NewFilmPage.new()
 	_open_view(v)
 	v.setup(self)
-	v.title_edit.grab_focus()
+	UiSettings.begin_typing(v.title_edit)
 
 
 ## The people for one film; without a part, the first that is still open.

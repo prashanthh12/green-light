@@ -48,8 +48,7 @@ The reasons are in ADR 0033. The starting volumes, the sounds and the words are 
 **Pixel 7, 2026-12-26:** 143 of 144 page checks, twice, with the same one left. All seven new checks pass, and Help, the first steps and the award night keep clear of the camera hole.
 
 - The one left was the old check GD-T6-006. It asked whether the award night is as large as the window. Since this phase the night's picture still fills the window, but its content stops beside the camera hole. The check now asks for exactly that.
-- **The corrected check has run on Windows only.** On the phone it is due with the next phase.
-- **The phone's own back gesture has not been tried.** The key it sends was checked on Windows.
+- **The corrected check passes on the phone too,** and the phone's own back gesture works. Both were done with T7.9 on 2026-12-27 (`T7_9_FILM_PLANS_AND_CASTING.md`, section 4).
 
 ## 5. Not done
 

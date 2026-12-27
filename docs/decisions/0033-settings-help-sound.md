@@ -42,7 +42,7 @@ After T7.7 the game had nineteen pages and hundreds of rules, and explained them
 | Keyboard | Every page can be used without a mouse. Ctrl+1 to Ctrl+5 move time. They need Ctrl on purpose: a step of time cannot be undone. |
 | Screen readers | Every field, choice, table and picture button has a name. Fields take it from the label beside them, so new pages have it too. |
 | Contrast | Text on pages, cards and windows reaches 4.5 to 1 (WCAG 2.2). A check measures it. |
-| Phones | Pages stay clear of the camera hole on either side; pictures go under it. |
+| Phones | Pages stay clear of the camera hole on either side; pictures go under it. A page never opens the phone's keyboard by itself: it would cover the page. |
 | Back gesture, Esc | One step back: close the window, stop time, go Home. On Home the gesture asks before it leaves the career. |
 
 ## What it cannot do

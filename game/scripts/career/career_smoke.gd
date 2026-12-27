@@ -179,6 +179,9 @@ func _run_all() -> void:
 	await _shot("01_main_menu")
 	app.show_new_career()
 	await _shot("02_new_career")
+	var studio_field: LineEdit = app.current_screen()._studio
+	_check("GD-T7-044", "a page that opens puts the cursor into its first field only when there is a real keyboard, so a phone's own keyboard covers nothing",
+		studio_field.has_focus() == DisplayServer.has_hardware_keyboard(), "cursor=%s keyboard=%s" % [studio_field.has_focus(), DisplayServer.has_hardware_keyboard()])
 	app.current_screen()._studio.text = "Lantern Hall Pictures"
 	app.current_screen()._studio.text_changed.emit("Lantern Hall Pictures")
 	await _shot("02b_new_career_named")
@@ -3654,6 +3657,8 @@ func _run_making() -> void:
 		await _frames(4)
 		if not hq.layout_fits() or not _inside(hq._productions._view):
 			faults.append("a new film at %d%%" % int(scale * 100.0))
+		if hq._productions._view.title_edit.has_focus() != DisplayServer.has_hardware_keyboard():
+			faults.append("the cursor in the title is %s" % hq._productions._view.title_edit.has_focus())
 		await _shot("190_new_film_%d" % int(scale * 100.0))
 	var prod = hq._productions
 	var film = prod._view

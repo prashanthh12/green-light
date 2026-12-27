@@ -30,6 +30,13 @@ static func reload() -> void:
 	_cfg = null
 
 
+## Puts the cursor into the first field of a page that has just opened. Without
+## a real keyboard it waits for a tap: a phone's own keyboard would cover the page.
+static func begin_typing(field: Control) -> void:
+	if DisplayServer.has_hardware_keyboard():
+		field.grab_focus()
+
+
 static func default_scale() -> float:
 	# Phones show the 1280x720 layout on a few inches of glass: start one step up.
 	return 1.15 if OS.has_feature("mobile") else 1.0

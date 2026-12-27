@@ -27,6 +27,7 @@ The window for a new project, the casting window and the budget choice for a fra
 - **A planned film kept the prices of the day it was planned,** while the green light asked for those of today. The cost now follows the prices every month.
 - **Rivals mixed genres by chance alone at first.** A genre people love, mixed with one they like less, is liked less than alone. In seven large worlds 41 films earned over $1 billion instead of 61. Part of that can be chance, but the owner wants that share left alone, so a rival now leaves the second genre out when audiences like the main genre alone better (section 4).
 - **The phone build list of the project** did not know the new source files. It does now, and it builds the planning tests.
+- **The phone's keyboard opened by itself** on New Career and on the new film page, and covered nearly the whole page. The page checks cannot see that keyboard; it showed when the back gesture was tried on the Pixel 7. Without a real keyboard the cursor now waits for a tap.
 
 ## 3. Tests
 
@@ -45,25 +46,26 @@ The window for a new project, the casting window and the budget choice for a fra
 | GD-T7-041 | The casting page: orders, search, chances, the next part, names, 100% and 130% |
 | GD-T7-042 | Crew, sets, places and days decide cost and size; a plan waits on the page until it is used |
 | GD-T7-043 | The green light says what it costs and settles how the film is made |
+| GD-T7-044 | A page that opens puts the cursor into its first field only when there is a real keyboard |
 
 The older checks for casting, shares, crew and franchises use the new pages.
 
 ## 4. Results
 
-**Windows, 2026-12-26:**
+**Windows, 2026-12-26 and 2026-12-27:**
 
 | Checks | Result |
 |---|---|
 | Career tests, with the nine new ones | **335/335** |
 | Foundation tests | **187/187** |
-| Page checks in each of the worlds 5, 11, 3, 21 and 1 | **148/148** |
-| Page checks in world 7 | **146/146** |
+| Page checks in each of the worlds 5, 11, 3, 21 and 1 | **149/149** |
+| Page checks in world 7 | **147/147** |
 
 In world 7 the studio has too little money for a showcase by then, so the two checks of that evening are left out there. They run in the other five.
 
 Two older checks took one world for all worlds and were corrected. GD-T6-029 now waits until another studio has a series and asks that every series shows a film. GD-T6-022 now looks at both ends of the likely fee.
 
-New worlds hold the new rules, so the two fingerprints of CR-025 changed: `ca8cf99d9d44bdf5` for a new world and `fb19aeb14a472032` after a year. The phone must print the same.
+New worlds hold the new rules, so the two fingerprints of CR-025 changed: `ca8cf99d9d44bdf5` for a new world and `fb19aeb14a472032` after a year. The phone prints the same.
 
 **The film industry before and after,** in seven large worlds (seeds 7, 11, 2036, 3, 5, 21, 1) of six years. The money is in dollars of 2026, for films that finished in cinemas before 2031:
 
@@ -85,7 +87,32 @@ New worlds hold the new rules, so the two fingerprints of CR-025 changed: `ca8cf
 - Blockbusters are a little more common than before. That is probably more than chance.
 - The three studios more that closed can be chance.
 
-**Pixel 7:** not tested yet. Due are all tests above, the corrected check GD-T6-006 of T7.8, and the phone's own back gesture.
+**Pixel 7, 2026-12-27:**
+
+| Checks | Result |
+|---|---|
+| Career tests | **335/335** |
+| Foundation tests | **187/187** |
+| Page checks, with the corrected check GD-T6-006 of T7.8 | **149/149** |
+
+The engine tests took 24 minutes, with a warm phone (39 °C) and its battery near 30%.
+
+**The phone's own back gesture** was tried by swiping in a build that starts normally (Android 17, gesture navigation). Each time the game got one "back" and did what it should:
+
+| Where | What it does |
+|---|---|
+| Settings open | Closes the window |
+| Keyboard open (back key, not a swipe) | Closes the keyboard, the page stays |
+| New Career | Main menu |
+| New Film | The list of productions |
+| Productions | Home |
+| Home | Asks before it leaves the career |
+| That question | Stays in the career |
+| Main menu | Ends the game |
+
+In full screen Android often uses the first swipe to show its own bars. Then the second one goes back.
+
+**Not settled:** with the keyboard open, swipes sent from the computer landed on the keyboard and typed letters. Whether a finger does the same is not known. The back key closes it.
 
 ## 5. Not done
 
