@@ -84,7 +84,7 @@ Rules: ADR 0010, including its addendum, rule version `t6-awards-1` (id 19). The
 | Check | What it proves |
 |---|---|
 | GD-T6-001 | National awards in every market, the international awards and three festivals take entries. No jury scores. |
-| GD-T6-007 | The player enters a film from the Awards page with a campaign. The entry is listed and fee plus campaign leave the cash exactly. |
+| GD-T6-007 | The player enters a film from the Awards page with a campaign. The entry is listed and fee plus campaign leave the cash exactly. Since T7.14 also: what the page says about the entered film is a readable line. |
 | GD-T6-002 | A national ceremony on the calendar: five categories, one stored winner each. |
 | GD-T6-003 | The page shows the nominees and hides results until watched. |
 | GD-T6-004 | The ceremony reveals the stored winners. **Next**, **Skip** and **Watch again** never reroll them. |

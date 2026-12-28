@@ -244,10 +244,11 @@ func _render_detail() -> void:
 			_render_my_entries(id, int(e.get("my_entries", 0)))
 			return
 
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 10)
-	_detail.add_child(actions)
 	if status == "complete":
+		var actions := HFlowContainer.new()
+		actions.add_theme_constant_override("h_separation", 10)
+		actions.add_theme_constant_override("v_separation", 10)
+		_detail.add_child(actions)
 		var watch := Button.new()
 		watch.text = "Watch closing night" if festival else "Watch the ceremony"
 		watch.custom_minimum_size = Vector2(200, 44)
@@ -261,7 +262,7 @@ func _render_detail() -> void:
 			reveal.pressed.connect(reveal_results)
 			actions.add_child(reveal)
 	else:
-		actions.add_child(CareerTheme.muted("The winners are revealed on %s." % String(e.get("ceremony_at_date", "")), 14))
+		_detail.add_child(CareerTheme.muted("The winners are revealed on %s." % String(e.get("ceremony_at_date", "")), 14))
 
 	_detail.add_child(CareerTheme.heading("In Competition" if festival else "Nominees", 18))
 	var cols: Array = []
@@ -334,22 +335,24 @@ func _render_entries(e: Dictionary) -> void:
 		row.add_theme_constant_override("separation", 8)
 		list.add_child(row)
 		row.add_child(FilmPoster.make(film_title, f.get("genre", FilmPoster.FilmArt.row_genre(client, {"title": film_title, "movie_id": movie_id})), 30.0))
+		# What is said about a film stands under its title: beside it there is room for one word a line only.
+		var about := VBoxContainer.new()
+		about.add_theme_constant_override("separation", 2)
+		about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		about.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(about)
 		var name_lbl := Label.new()
 		name_lbl.text = film_title
-		name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		name_lbl.clip_text = true
 		name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		name_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		row.add_child(name_lbl)
+		about.add_child(name_lbl)
 		var blocked := String(f.get("blocked", ""))
 		if bool(f.get("entered", false)) or blocked != "":
 			var note := blocked
 			if bool(f.get("entered", false)):
 				var campaign_minor := int(f.get("campaign_minor", 0))
 				note = "Entered" + (", campaign %s" % hq._home_money(campaign_minor) if campaign_minor > 0 else "")
-			var note_lbl := CareerTheme.muted(note, 13)
-			note_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-			row.add_child(note_lbl)
+			about.add_child(CareerTheme.muted(note, 13))
 			_entry_rows[movie_id] = {"button": null, "campaign": null}
 			continue
 		var spin: SpinBox = null

@@ -171,8 +171,6 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kAuditionHalfWidth = 800;
     inline constexpr std::int64_t kPitchAttempts = 3;
     inline constexpr std::int64_t kNpcStaleDevelopmentDays = 240;
-    /** Greenlight may push the production start this far out so the signed team is free (provisional). */
-    inline constexpr std::int64_t kGreenlightMaxWaitDays = 120;
 
     // ------------------------------------------------------------ talent market
     // Asking fees in tickets; popularity is the person's home-market rating (0..10000).

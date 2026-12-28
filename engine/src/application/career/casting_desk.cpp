@@ -1,5 +1,7 @@
 #include "casting_desk.h"
 
+#include "film_dates.h"
+
 #include "crew.h"
 #include "film_facts.h"
 #include "film_plan.h"
@@ -100,6 +102,7 @@ namespace greenlight::application::career
             if (of_making > 4'000) fit -= std::min<std::int64_t>(6'000, (of_making - 4'000) / 2);
             fit += kNpcAtHomeMerit * c.home_bp / 10'000;
             if (c.returning) fit += 3'000;
+            fit -= std::min(kWaitMostMerit, c.later_days * kWaitMeritPerDay);
             return clamp_i64(fit, 0, 10'000);
         }
     }
@@ -133,7 +136,16 @@ namespace greenlight::application::career
         if (!follows_a_film(conn, out.project_id, series, e) || !load_company(conn, company_id, c, e) || !load_project(conn, out.project_id, p, e) || !load_production_dates(conn, p, e) ||
             !pc::available_cash(conn, company_id, c.currency, out.available_minor, e)) return false;
         out.making_minor = p.production_budget;
-        role_window(p, out.role_kind, plan_anchor(p, now), now, out.from, out.until);
+        // A film that has not begun can wait for somebody; one that is being made cannot (ADR 0039).
+        FilmDates team;
+        std::int64_t planned = plan_anchor(p, now);
+        const bool can_wait = p.stage == "development" && role_is_exclusive(out.role_kind);
+        if (p.stage == "development")
+        {
+            if (!team.load(conn, p, now, e)) return false;
+            out.starts_at = planned = std::max(planned, team.from(planned).at);
+        }
+        role_window(p, out.role_kind, planned, now, out.from, out.until);
         for (std::size_t i = 0; i < out.chances.size(); ++i) out.chances[i] = chance_of_yes_bp((kOfferFromPct + static_cast<std::int64_t>(i) * kOfferStepPct) * 100, c.reputation);
         {
             bool flag = false;
@@ -200,8 +212,17 @@ namespace greenlight::application::career
             if (q.col_i(8) != 0) who.problem = "Already part of this film";
             else if (out.part != Gender::Any && who.gender != out.part) who.problem = part_problem(out.part, who.gender);
             else if (q.col_i(7) != 0) who.problem = "Takes no new films any more";
-            else if (!q.col_null(6)) who.problem = "Works on another film until " + date_text(q.col_i(6));
-            const bool all = search.also_busy || search.only_wished || !search.name.empty() || returning;
+            else if (!q.col_null(6) && !can_wait) who.problem = "Works on another film until " + date_text(q.col_i(6));
+            else if (!q.col_null(6))
+            {
+                FilmStart with;
+                if (!team.with(conn, who.person_id, out.role_kind, planned, with, who.busy_until, e)) return false;
+                who.starts_at = with.at;
+                who.later_days = with.at == 0 ? 0 : (with.at - planned + kMinutesPerDay - 1) / kMinutesPerDay;
+                if (with.at == 0) who.problem = "Is booked on other films for more than a year";
+            }
+            const bool all = search.only_wished || !search.name.empty() || returning;
+            if (search.only_free && who.busy_until != 0 && !all) continue;
             if (!who.problem.empty() && !all) continue;
             if (who.problem.empty() && out.role_kind == "composer")
             {

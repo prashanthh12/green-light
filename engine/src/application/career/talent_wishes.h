@@ -59,6 +59,9 @@ namespace greenlight::application::career
         Gender part = Gender::Any;         // whom it is written for (T7.11)
         std::int64_t home_bp = 0;          // how much of the film they know from home (T7.11)
         std::int64_t from = 0, until = 0;  // when they are needed
+        std::int64_t busy_until = 0;       // T7.14: works on another film until then, and the film would wait; 0: free when they are needed
+        std::int64_t starts_at = 0;        // when the film would begin with them
+        std::int64_t later_days = 0;       // than it would without them
         std::int64_t asks_minor = 0;
         std::string problem;               // why they cannot be asked now
     };

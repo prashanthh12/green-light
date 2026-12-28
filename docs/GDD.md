@@ -228,6 +228,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | A wishlist of people with offers from it; one total for all countries together; mixed genres and announced phases in franchises (T7.10) | Asked for by the owner (2026-12-27); implemented with provisional numbers (ADR 0035) |
 | Everybody is a woman or a man, parts are written for either or for anyone; everybody specialises in one to three genres and works a little better there; the wishlist is a page of its own (T7.11) | Asked for by the owner (2026-12-27); implemented with provisional numbers (ADR 0036) |
 | A film can be dubbed while it is edited, for the languages of other countries, and then sells more tickets there from its first day; how much depends on what a country is used to (T7.13) | Asked for by the owner (2026-12-28); implemented with provisional numbers (ADR 0038) |
+| Somebody who works on another film can be asked, and the film waits for them, a year at most; whoever has signed keeps the days of the film free until the green light, however late it comes (T7.14) | Asked for by the owner (2026-12-28); implemented with provisional numbers (ADR 0039) |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |
