@@ -467,9 +467,9 @@ func _show_film() -> void:
 		var t = _detail_table(_film_box, {"kind": "cinebook_countries", "entity_id": _run, "market_id": _market, "format": _format}, [
 			{"key": "market_name", "title": "Country", "sort": "market", "width": 96},
 			{"key": "last_day", "title": "24 hours", "fmt": "int", "sort": "last_day", "width": 80, "bar": true},
-			{"key": "sold_total", "title": "Sold so far", "fmt": "int", "sort": "sold", "width": 90},
-			{"key": "gross_minor", "title": "Worth", "fmt": "money", "width": 90, "spare": 1},
-			{"key": "occupancy_bp", "title": "Next day", "fmt": "pct_bp", "width": 70, "blank": true, "spare": 2},
+			{"key": "sold_total", "title": "Sold so far", "fmt": "int", "sort": "sold", "width": 90, "spare": 1},
+			{"key": "gross_minor", "title": "Worth", "fmt": "money", "width": 90, "spare": 2},
+			{"key": "occupancy_bp", "title": "Next day", "fmt": "pct_bp", "width": 70, "blank": true, "spare": 3},
 		], "last_day", false, 210)
 		t.row_activated.connect(func(r: Dictionary) -> void: open_film(_run, TABS[1], int(r.get("market_id", 0))))
 

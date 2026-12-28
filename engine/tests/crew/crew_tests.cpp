@@ -733,13 +733,14 @@ namespace
         for (std::int64_t i = 0; i < ac::kComposerFilms; ++i) REQUIRE(hire(svc, films[static_cast<std::size_t>(i)], "composer", music, why));
         const ac::CommandResult more = offer(svc, films.back(), "composer", 1, music);
         CHECK(!more.ok && more.error_code == "schedule_conflict", "a composer with four films takes no fifth: " + more.error_code + " " + more.error);
-        // An editor and a director of photography work on one film at a time.
+        // An editor and a director of photography work on one film at a time. They can sign for a second one, which then waits for them (ADR 0039).
         for (const auto& [kind, person] : {std::pair<const char*, std::int64_t>{"editor", cut}, {"cinematographer", dop}})
         {
             REQUIRE(hire(svc, films[0], kind, person, why));
-            (void)offer(svc, films[1], kind, 1, person);
-            REQUIRE(advance_days(svc, 8, why));
-            CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE status='active' AND person_id=" + n(person) + ";") == 1, std::string("one film at a time: ") + kind);
+            REQUIRE(hire(svc, films[1], kind, person, why));
+            CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE status='active' AND person_id=" + n(person) + ";") == 2, std::string("signs for two: ") + kind);
+            CHECK(scalar(c, "SELECT count(*) FROM resource_reservation a JOIN resource_reservation b ON b.person_id=a.person_id AND b.id>a.id AND b.starts_at<a.ends_at AND a.starts_at<b.ends_at "
+                            "WHERE a.person_id=" + n(person) + " AND a.state='active' AND b.state='active';") == 0, std::string("one film at a time: ") + kind);
         }
         return check_crew(c, why);
     }

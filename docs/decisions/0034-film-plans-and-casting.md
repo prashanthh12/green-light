@@ -57,7 +57,7 @@ A plan keeps promises:
 A page of its own instead of a window. On the left are all parts of the film, on the right the people who could take one:
 
 - **Best Fit** puts fame (40%), what audiences thought of their films (35%) and films of this kind (25%) together, lowers it when the fee takes more than 40% of what the film costs, and puts whoever played the character before at the top. It is advice, not a rule of the simulation.
-- Other orders are fame, fee and films of this kind. Name, country and a highest fee narrow the list. Busy people are left out unless asked for.
+- Other orders are fame, fee and films of this kind. Name, country and a highest fee narrow the list. Busy people were left out unless asked for. Since ADR 0039 they are in the list, with the day the film would start with them.
 - **How likely is a yes?** For four usual offers, and any other between 50% and 160% of the fee, the page says it in words. It is what a studio can expect of somebody whose ambition it does not know. Craft and ambition stay hidden.
 - After an offer the page goes on to the next open part.
 

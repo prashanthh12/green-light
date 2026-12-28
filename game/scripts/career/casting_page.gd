@@ -36,7 +36,7 @@ var name_edit: LineEdit = null
 var search: LineEdit
 var country: OptionButton
 var fees: OptionButton
-var busy_check: CheckBox
+var free_check: CheckBox
 var wish_check: CheckBox
 var who_pick: OptionButton  # only women or only men, for work that anybody can do
 var home_check: CheckBox    # only people who are at home in this kind of film
@@ -184,10 +184,11 @@ func _build_tools(parent: Control) -> void:
 	home_check.tooltip_text = "People who are at home in a genre of this film. They work a little better in it than others of their skill."
 	home_check.toggled.connect(func(_on: bool) -> void: _restart())
 	row.add_child(home_check)
-	busy_check = CheckBox.new()
-	busy_check.text = "Show who is busy"
-	busy_check.toggled.connect(func(_on: bool) -> void: _restart())
-	row.add_child(busy_check)
+	free_check = CheckBox.new()
+	free_check.text = "Free now"
+	free_check.tooltip_text = "Leaves out people who work on another film first. Your film would have to wait for them."
+	free_check.toggled.connect(func(_on: bool) -> void: _restart())
+	row.add_child(free_check)
 	wish_check = CheckBox.new()
 	wish_check.text = "Wishlist only"
 	wish_check.tooltip_text = "The people on your wishlist, also those who cannot come now. The star puts somebody on it."
@@ -593,16 +594,18 @@ func _load_people() -> void:
 			_cards.add_child(CareerTheme.muted("It is too late to fill this part. Your studio's own people do the work." if page.CREW_WORK.has(String(r.get("role_kind", ""))) else "The film is made without this part.", 13))
 		return
 	desk = page.client.native.get_casting(role_id, {"order": _order, "name": search.text.strip_edges(), "market_id": int(country.get_selected_metadata()) if country.selected >= 0 else 0,
-		"most_fee_minor": int(fees.get_selected_metadata()) if fees.selected >= 0 else 0, "also_busy": busy_check.button_pressed, "only_wished": wish_check.button_pressed,
+		"most_fee_minor": int(fees.get_selected_metadata()) if fees.selected >= 0 else 0, "only_free": free_check.button_pressed, "only_wished": wish_check.button_pressed,
 		"gender": String(who_pick.get_selected_metadata()) if who_pick.visible and who_pick.selected >= 0 else "", "only_at_home": home_check.button_pressed, "count": _count})
 	if not bool(desk.get("ok", false)):
 		_cards.add_child(CareerTheme.muted(String(desk.get("error", "Nobody can be asked now.")), 13))
 		return
 	_fee_choices()
-	_cards.add_child(CareerTheme.muted("Needed from %s to %s. %s is free to spend." % [_date(int(desk.get("from", 0))), _date(int(desk.get("until", 0))), page.hq.home_money_short(int(desk.get("available_minor", 0)))], 12))
+	var starts := int(desk.get("starts_at", 0))
+	_cards.add_child(CareerTheme.muted("%sNeeded from %s to %s. %s is free to spend." % ["The film is planned to start on %s. " % _date(starts) if starts > 0 else "", _date(int(desk.get("from", 0))), _date(int(desk.get("until", 0))),
+		page.hq.home_money_short(int(desk.get("available_minor", 0)))], 12))
 	var people: Array = desk.get("people", [])
 	if people.is_empty():
-		_cards.add_child(CareerTheme.muted("No specialist fits this search. Take the tick away to see everybody." if home_check.button_pressed and search.text.strip_edges() == "" else "Nobody on your wishlist could take this part." if wish_check.button_pressed and search.text.strip_edges() == "" else "Nobody fits this search. Try another country, a higher fee, or also show who is busy.", 13))
+		_cards.add_child(CareerTheme.muted("No specialist fits this search. Take the tick away to see everybody." if home_check.button_pressed and search.text.strip_edges() == "" else "Nobody on your wishlist could take this part." if wish_check.button_pressed and search.text.strip_edges() == "" else "Nobody fits this search. Try another country%s." % (", a higher fee, or take the tick at Free now away" if free_check.button_pressed else " or a higher fee"), 13))
 	for x in people:
 		_card(x)
 	if bool(desk.get("more", false)) and _count < 96:
@@ -680,8 +683,9 @@ func _card(x: Dictionary) -> void:
 		var heard := CareerTheme.muted(String(_heard["%d:%d" % [role_id, id]]), 12)
 		heard.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
 		about.add_child(heard)
-	if problem != "":
-		var why := CareerTheme.muted(problem + ".", 12)
+	if problem != "" or waits(x):
+		var why := CareerTheme.muted(problem + "." if problem != "" else waiting_text(page.client, x), 12)
+		why.name = "Dates"
 		why.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 		about.add_child(why)
 	var asks := VBoxContainer.new()
@@ -726,6 +730,18 @@ func _card(x: Dictionary) -> void:
 			choose_person.call_deferred(id))
 	if open:
 		_render_offer(box, x)
+
+
+## Whether the film would wait for somebody who works on another one first (T7.14).
+static func waits(x: Dictionary) -> bool:
+	return String(x.get("problem", "")) == "" and int(x.get("busy_until", 0)) > 0
+
+
+## "Works on another film until 2030-03-14. With them, your film starts on 2030-03-20, 36 days later." Shared with the wishlist.
+static func waiting_text(client, x: Dictionary) -> String:
+	var date := func(minute: int) -> String: return String(client.native.describe_minute(minute).get("date", "")).substr(0, 10)
+	var days := int(x.get("later_days", 0))
+	return "Works on another film until %s. With them, your film starts on %s, %d day%s later." % [date.call(int(x.get("busy_until", 0))), date.call(int(x.get("starts_at", 0))), days, "" if days == 1 else "s"]
 
 
 ## "Age 41, India. 19 films; 5 of this kind, audiences 74 of 100." Fame and the score of all films stand beside it.
@@ -859,6 +875,8 @@ func _describe_offer() -> void:
 		offer_btn.disabled = false
 	if bool(x.get("share_likely", false)):
 		text += " %s is a big star, and this film goes on from another: the answer may be a lower fee and a share of what the film earns." % x.get("name", "")
+	if waits(x):
+		text += " If they sign, your film waits for them, and everybody who has signed keeps the new days free."
 	offer_note.text = text
 
 

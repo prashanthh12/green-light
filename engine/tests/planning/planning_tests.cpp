@@ -1059,10 +1059,10 @@ namespace
         for (std::size_t i = 0; i < best.people.size(); ++i)
         {
             const ac::Candidate& x = best.people[i];
-            CHECK(x.problem.empty() && x.asks_minor == quote(svc, x.person_id, me, "lead_actor") && (i == 0 || x.fit <= best.people[i - 1].fit), "free, with their fee, the best first");
+            CHECK(x.problem.empty() && x.asks_minor == quote(svc, x.person_id, me, "lead_actor") && (i == 0 || x.fit <= best.people[i - 1].fit), "with their fee, the best first");
             CHECK(x.films == scalar(c, "SELECT count(DISTINCT mc.movie_id) FROM movie_credit mc JOIN public_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=" + n(x.person_id) + ";") && x.kind_films <= x.films && x.age > 10, "with their films");
             bool busy = false;
-            CHECK(ac::studio_detail::exclusive_conflict(c, x.person_id, best.from, best.until, film, busy, &e) && !busy, "free on the dates");
+            CHECK(ac::studio_detail::exclusive_conflict(c, x.person_id, best.from, best.until, film, busy, &e) && busy == (x.busy_until != 0) && busy == (x.later_days > 0), "free on the dates, or the page says until when they are not");
         }
         const ac::CastingDesk famous = look(lead, [](ac::CastingSearch& s) { s.order = ac::CastingOrder::MostFamous; }), cheap = look(lead, [](ac::CastingSearch& s) { s.order = ac::CastingOrder::LowestFee; }),
                               kind = look(lead, [](ac::CastingSearch& s) { s.order = ac::CastingOrder::KnowsTheKind; });
@@ -1078,17 +1078,14 @@ namespace
         const std::int64_t home = home_market(svc);
         const ac::CastingDesk near = look(lead, [&](ac::CastingSearch& s) { s.market_id = home; });
         CHECK(!near.people.empty() && std::all_of(near.people.begin(), near.people.end(), [&](const ac::Candidate& x) { return x.market_code == near.people.front().market_code; }), "from one country");
-        // People who cannot come, with the reason; by name everybody is found.
-        const ac::CastingDesk all = look(lead, [](ac::CastingSearch& s) { s.also_busy = true; s.count = 120; s.order = ac::CastingOrder::MostFamous; });
-        const auto busy = std::find_if(all.people.begin(), all.people.end(), [](const ac::Candidate& x) { return x.problem.find("until") != std::string::npos; });
-        CHECK(busy != all.people.end(), "somebody works on another film");
-        ac::CastingDesk named = look(lead, [&](ac::CastingSearch& s) { s.name = busy->name; });
-        CHECK(named.people.size() >= 1U && named.people.front().name == busy->name && !named.people.front().problem.empty(), "found by name");
-        a = {};
-        a.role_id = lead;
-        a.person_id = busy->person_id;
-        a.amount_minor = busy->asks_minor;
-        CHECK(studio(svc, ac::StudioAction::MakeOffer, a).error_code == "schedule_conflict", "and an offer to them fails for that reason");
+        // People who work on another film first are in the list too, with the day the film would begin; a filter leaves them out (T7.14).
+        const ac::CastingDesk all = look(lead, [](ac::CastingSearch& s) { s.count = 120; s.order = ac::CastingOrder::MostFamous; });
+        const auto busy = std::find_if(all.people.begin(), all.people.end(), [](const ac::Candidate& x) { return x.busy_until != 0; });
+        CHECK(busy != all.people.end() && busy->problem.empty() && busy->starts_at > all.starts_at && busy->later_days > 0, "somebody works on another film");
+        const ac::CastingDesk at_once = look(lead, [](ac::CastingSearch& s) { s.count = 120; s.order = ac::CastingOrder::MostFamous; s.only_free = true; });
+        CHECK(!at_once.people.empty() && std::all_of(at_once.people.begin(), at_once.people.end(), [](const ac::Candidate& x) { return x.busy_until == 0; }), "only who is free");
+        ac::CastingDesk named = look(lead, [&](ac::CastingSearch& s) { s.name = busy->name; s.only_free = true; });
+        CHECK(named.people.size() >= 1U && named.people.front().name == busy->name && named.people.front().busy_until == busy->busy_until, "found by name");
         CHECK(look(lead, [](ac::CastingSearch& s) { s.name = "50%_\\"; }).people.empty(), "signs in a name are only signs");
         for (const std::string kind_of : {"director", "writer", "cinematographer", "composer", "editor", "supporting_actor"})
         {

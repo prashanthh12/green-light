@@ -6,6 +6,8 @@
 // [FAIL] with its id, and the exit code is the number of failures.
 
 #include "../../src/application/career/career_service.h"
+#include "../../src/application/career/casting_desk.h"
+#include "../../src/application/career/film_dates.h"
 #include "../../src/application/career/studio_operations.h"
 #include "../../src/application/career/studio_rules.h"
 #include "../../src/core/calendar/civil_calendar.h"
@@ -598,9 +600,13 @@ namespace
         REQUIRE(advance_days(svc, 8, why));
         CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE person_id=" + n(director) + " AND status='active';") == 1, "director signed");
 
-        // Same dates on another project: rejected up front, for the player and for an NPC alike.
+        // Nobody works on two films at once: the other one is asked to wait, for the player and for an NPC alike (ADR 0039).
+        const std::int64_t busy_until = scalar(c, "SELECT ends_at FROM resource_reservation WHERE person_id=" + n(director) + " AND state='active';");
         const ac::CommandResult again = offer(svc, b, "director", 1, director);
-        CHECK(!again.ok && again.error_code == "schedule_conflict", "overlapping booking rejected (" + again.error_code + ")");
+        CHECK(again.ok && scalar(c, "SELECT window_start FROM talent_offer WHERE id=" + n(again.entity_id) + ";") >= busy_until, "asked for the days after the first film (" + again.error_code + ")");
+        ac::StudioArgs back;
+        back.offer_id = again.entity_id;
+        CHECK(studio(svc, ac::StudioAction::WithdrawOffer, back).ok, "withdrawn");
         ac::StudioArgs np;
         np.title = "East Line";
         np.genre = "thriller";
@@ -612,7 +618,15 @@ namespace
         no.person_id = director;
         no.amount_minor = quote(svc, director, npc, "director") * 2;
         const ac::OpResult npc_offer = svc.apply_studio_as(npc, ac::StudioAction::MakeOffer, no);
-        CHECK(!npc_offer.ok && npc_offer.code == "schedule_conflict", "NPC cannot double-book either (" + npc_offer.code + ")");
+        CHECK(npc_offer.ok && scalar(c, "SELECT window_start FROM talent_offer WHERE id=" + n(npc_offer.entity_id) + ";") >= busy_until, "NPC cannot double-book either (" + npc_offer.code + ")");
+        back.offer_id = npc_offer.entity_id;
+        CHECK(svc.apply_studio_as(npc, ac::StudioAction::WithdrawOffer, back).ok, "withdrawn too");
+        // Booked for more than a year: no film waits that long.
+        const std::string stretch = "UPDATE resource_reservation SET ends_at=";
+        CHECK(c.execute((stretch + n(state_of(svc).current_minute + 500 * kDay) + " WHERE person_id=" + n(director) + ";").c_str()), "fixture: a very long booking");
+        const ac::CommandResult never = offer(svc, b, "director", 1, director);
+        CHECK(!never.ok && never.error_code == "schedule_conflict", "a year is the limit (" + never.error_code + ")");
+        CHECK(c.execute((stretch + n(busy_until) + " WHERE person_id=" + n(director) + ";").c_str()), "fixture: as before");
 
         // Two studios court one free actor for overlapping dates: whoever answers first wins, the other is declined.
         // The rival has written its part for a woman or for a man: only they can be asked (T7.11).
@@ -1168,7 +1182,7 @@ namespace
         CHECK(now < x_busy_until, "X is still busy on B when A is ready");
 
         // Too long a wait: rejected, nothing changes.
-        CHECK(c.execute(("UPDATE resource_reservation SET ends_at=" + n(now + 200 * kDay) + " WHERE person_id=" + n(x) + " AND project_id=" + n(b) + ";").c_str()),
+        CHECK(c.execute(("UPDATE resource_reservation SET ends_at=" + n(now + 500 * kDay) + " WHERE person_id=" + n(x) + " AND project_id=" + n(b) + ";").c_str()),
               "fixture: stretch X's booking past the wait limit");
         const ac::CommandResult too_long = studio(svc, ac::StudioAction::Greenlight, project_args(a));
         CHECK(!too_long.ok && too_long.error_code == "schedule_conflict", "wait beyond the limit rejected (" + too_long.error_code + ")");
@@ -1184,7 +1198,7 @@ namespace
         const ac::CommandResult ga = studio(svc, ac::StudioAction::Greenlight, project_args(a));
         CHECK(ga.ok, "greenlight A waits for X: " + ga.error_code + " " + ga.error);
         const std::int64_t start = scalar(c, "SELECT planned_preproduction_at FROM project_plan WHERE project_id=" + n(a) + ";");
-        CHECK(start > now && start <= now + 120 * kDay, "production start pushed out, within the wait limit");
+        CHECK(start > now && start <= now + ac::kFilmWaitsDays * kDay, "production start pushed out, within the wait limit");
         CHECK(scalar(c, "SELECT count(*) FROM resource_reservation r JOIN resource_reservation s ON s.person_id=r.person_id AND s.id<r.id "
                         "WHERE r.state='active' AND s.state='active' AND r.exclusive=1 AND s.exclusive=1 AND r.starts_at<s.ends_at AND s.starts_at<r.ends_at;") == 0,
               "no overlapping exclusive bookings");
@@ -1195,6 +1209,158 @@ namespace
               "pre-production runs until the delayed start plus its planned length");
         REQUIRE(check_invariants(c, why));
         REQUIRE(produce(svc, a, why));
+        REQUIRE(check_invariants(c, why));
+        return true;
+    }
+
+    /** Exclusive bookings of one person that overlap, in the whole world. */
+    std::int64_t double_bookings(SqliteConnection& c)
+    {
+        return scalar(c, "SELECT count(*) FROM resource_reservation r JOIN resource_reservation s ON s.person_id=r.person_id AND s.id<r.id "
+                         "WHERE r.state='active' AND s.state='active' AND r.exclusive=1 AND s.exclusive=1 AND r.starts_at<s.ends_at AND s.starts_at<r.ends_at;");
+    }
+
+    ac::CastingDesk desk_for(ac::CareerService& svc, std::int64_t role, const std::string& name)
+    {
+        ac::CastingSearch s;
+        s.role_id = role;
+        s.name = name;
+        ac::CastingDesk d;
+        ac::casting_desk(svc.writer(), state_of(svc).player_company_id, state_of(svc).current_minute, s, d, nullptr);
+        return d;
+    }
+
+    bool st019_film_waits_for_a_busy_person(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("st018"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Major), why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t first = create_project(svc, "Harbor Line", "drama", "low", why);
+        REQUIRE(first != 0);
+        const std::int64_t star = free_person(c, "actor");
+        REQUIRE(staff_core(svc, first, free_person(c, "director"), free_person(c, "writer"), star, why));
+        const std::int64_t busy_until = scalar(c, "SELECT ends_at FROM resource_reservation WHERE person_id=" + n(star) + " AND state='active';");
+
+        // Another film wants the same star, and its director has signed already.
+        const std::int64_t film = create_project(svc, "Second Tide", "drama", "low", why);
+        REQUIRE(film != 0);
+        const std::int64_t director = free_person(c, "director");
+        CHECK(offer(svc, film, "director", 1, director).ok, "offer to the director");
+        REQUIRE(advance_days(svc, 8, why));
+        const auto planned = [&] { return scalar(c, "SELECT planned_preproduction_at FROM project_plan WHERE project_id=" + n(film) + ";"); };
+        const std::int64_t before = planned();
+        const ac::CastingDesk desk = desk_for(svc, role_of(c, film, "lead_actor", 1), text_scalar(c, "SELECT name FROM person WHERE id=" + n(star) + ";"));
+        const auto seen = std::find_if(desk.people.begin(), desk.people.end(), [&](const ac::Candidate& x) { return x.person_id == star; });
+        CHECK(seen != desk.people.end() && seen->problem.empty() && seen->busy_until == busy_until && seen->later_days > 0, "the page says how long the film would wait");
+        const ac::CommandResult asked = offer(svc, film, "lead_actor", 1, star);
+        CHECK(asked.ok && scalar(c, "SELECT window_start FROM talent_offer WHERE id=" + n(asked.entity_id) + ";") >= busy_until, "asked: " + asked.error);
+        CHECK(planned() == before, "an offer moves nothing yet");
+        REQUIRE(advance_days(svc, 8, why));
+        CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE project_id=" + n(film) + " AND person_id=" + n(star) + " AND status='active';") == 1, "signed");
+        CHECK(planned() == seen->starts_at, "the film begins on the day the page named");
+        CHECK(scalar(c, "SELECT starts_at FROM resource_reservation WHERE project_id=" + n(film) + " AND person_id=" + n(director) + ";") == planned(), "the director's days moved along");
+        CHECK(text_scalar(c, "SELECT body FROM inbox_item WHERE kind='offer_accepted' ORDER BY id DESC LIMIT 1;").find("is now planned to start on") != std::string::npos, "the letter says so");
+        CHECK(double_bookings(c) == 0, "nobody works on two films at once");
+        // The green light can be given long before that day; the preparations last until then.
+        CHECK(offer(svc, film, "writer", 1, free_person(c, "writer")).ok, "a writer");
+        REQUIRE(advance_days(svc, 8, why));
+        REQUIRE(await_script(svc, film, why));
+        ac::FilmOutlook out;
+        CHECK(ac::film_outlook(c, state_of(svc).player_company_id, film, state_of(svc).current_minute, out, &why) && out.waiting && out.today.at != 0, "the outlook");
+        const ac::CommandResult go = studio(svc, ac::StudioAction::Greenlight, project_args(film));
+        CHECK(go.ok && planned() == out.today.at && scalar(c, "SELECT planned_start FROM production_task WHERE kind='shooting' AND project_id=" + n(film) + ";") == out.shoot_at, "as the film's page said: " + go.error);
+        CHECK(double_bookings(c) == 0, "still nobody");
+        REQUIRE(check_invariants(c, why));
+        return true;
+    }
+
+    bool st020_signed_people_wait(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("st019"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major), why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t film = create_project(svc, "Late Light", "drama", "low", why);
+        REQUIRE(film != 0);
+        REQUIRE(staff_core(svc, film, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
+        CHECK(offer(svc, film, "supporting_actor", 1, free_person(c, "actor")).ok && offer(svc, film, "editor", 1, free_person(c, "editor")).ok, "two more");
+        REQUIRE(advance_days(svc, 8, why));
+        const std::string team = "SELECT count(*) FROM resource_reservation x JOIN talent_contract k ON k.id=x.contract_id WHERE k.project_id=" + n(film) + " AND x.exclusive=1 AND x.state='active'";
+        const std::int64_t people = scalar(c, team + ";");
+        CHECK(people >= 4, "a team of " + n(people));
+        // A year and a half without a green light: their days move along, and no rival takes them.
+        for (int month = 0; month < 18; ++month)
+        {
+            REQUIRE(advance_days(svc, 30, why));
+            const std::int64_t now = state_of(svc).current_minute, planned = scalar(c, "SELECT planned_preproduction_at FROM project_plan WHERE project_id=" + n(film) + ";");
+            CHECK(planned > now - kDay && planned <= now + 90 * kDay, "the start stays ahead");
+            CHECK(scalar(c, team + " AND x.starts_at>=" + n(planned) + ";") == people, "and their days with it");
+            CHECK(scalar(c, "SELECT count(*) FROM resource_reservation x WHERE x.state='active' AND x.exclusive=1 AND x.project_id<>" + n(film) + " AND x.ends_at>" + n(now) +
+                                " AND x.person_id IN(SELECT person_id FROM talent_contract WHERE project_id=" + n(film) + " AND status='active' AND project_role_id NOT IN(SELECT id FROM project_role WHERE role_kind IN('writer','composer')));") == 0,
+                  "nobody has taken other work");
+        }
+        const std::int64_t now = state_of(svc).current_minute;
+        const ac::CommandResult go = studio(svc, ac::StudioAction::Greenlight, project_args(film));
+        CHECK(go.ok && scalar(c, "SELECT planned_preproduction_at FROM project_plan WHERE project_id=" + n(film) + ";") == now, "the film begins at once: " + go.error);
+        CHECK(double_bookings(c) == 0, "nobody works on two films at once");
+        REQUIRE(check_invariants(c, why));
+        return true;
+    }
+
+    bool st021_stuck_film_begins(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("st020"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Major), why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t film = create_project(svc, "Old Plan", "drama", "low", why), other = create_project(svc, "New Plan", "drama", "low", why);
+        REQUIRE(film != 0 && other != 0);
+        REQUIRE(staff_core(svc, film, free_person(c, "director"), free_person(c, "writer"), free_person(c, "actor"), why));
+        REQUIRE(await_script(svc, film, why));
+        // As careers from before have it: the days of a film that did not begin are over, and its lead has signed for another film.
+        const std::int64_t now = state_of(svc).current_minute, lead = scalar(c, "SELECT person_id FROM talent_contract WHERE project_id=" + n(film) + " AND project_role_id=" + n(role_of(c, film, "lead_actor", 1)) + ";");
+        CHECK(c.execute(("UPDATE project_plan SET planned_preproduction_at=" + n(now - 400 * kDay) + " WHERE project_id=" + n(film) + ";").c_str()) &&
+                  c.execute(("UPDATE resource_reservation SET starts_at=starts_at-" + n(400 * kDay) + ",ends_at=ends_at-" + n(400 * kDay) + " WHERE project_id=" + n(film) + ";").c_str()),
+              "fixture: an old plan");
+        CHECK(offer(svc, other, "lead_actor", 1, lead).ok, "the lead is asked for another film");
+        const std::int64_t offer_id = scalar(c, "SELECT max(id) FROM talent_offer;");
+        std::int64_t taken = 0;
+        for (int day = 0; day < 9 && taken == 0; ++day)
+        {
+            // Without the daily look at waiting films, as it was.
+            CHECK(c.execute(("UPDATE project_plan SET planned_preproduction_at=" + n(now + 30 * kDay) + " WHERE project_id=" + n(film) + ";").c_str()), "fixture");
+            REQUIRE(advance_days(svc, 1, why));
+            taken = scalar(c, "SELECT count(*) FROM talent_contract WHERE offer_id=" + n(offer_id) + ";");
+        }
+        CHECK(taken == 1, "and signs");
+        const std::int64_t today = state_of(svc).current_minute, busy = scalar(c, "SELECT ends_at FROM resource_reservation WHERE project_id=" + n(other) + " AND person_id=" + n(lead) + ";");
+        CHECK(c.execute(("UPDATE project_plan SET planned_preproduction_at=" + n(today - 400 * kDay) + " WHERE project_id=" + n(film) + ";").c_str()), "fixture: the old plan again");
+        REQUIRE(advance_days(svc, 1, why));
+        const std::int64_t start = scalar(c, "SELECT planned_preproduction_at FROM project_plan WHERE project_id=" + n(film) + ";");
+        CHECK(start > today && scalar(c, "SELECT starts_at FROM resource_reservation WHERE project_id=" + n(film) + " AND person_id=" + n(lead) + ";") >= busy, "a new plan for after the other film");
+        CHECK(scalar(c, "SELECT count(*) FROM inbox_item WHERE kind='production_update' AND title LIKE '%starts later%';") == 1, "one letter about it");
+        REQUIRE(advance_days(svc, 5, why));
+        CHECK(scalar(c, "SELECT count(*) FROM inbox_item WHERE kind='production_update' AND title LIKE '%starts later%';") == 1, "and not every day");
+        const ac::CommandResult go = studio(svc, ac::StudioAction::Greenlight, project_args(film));
+        CHECK(go.ok && double_bookings(c) == 0, "the film can begin: " + go.error);
+        REQUIRE(check_invariants(c, why));
+        return true;
+    }
+
+    bool st022_rivals_and_dates(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("st021"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
+        SqliteConnection& c = svc.writer();
+        for (int quarter = 0; quarter < 8; ++quarter)
+        {
+            REQUIRE(advance_days(svc, 91, why));
+            const std::int64_t now = state_of(svc).current_minute;
+            CHECK(double_bookings(c) == 0, "nobody works on two films at once");
+            CHECK(scalar(c, "SELECT count(*) FROM project p JOIN project_plan l ON l.project_id=p.id WHERE p.stage='development' AND l.planned_preproduction_at<" + n(now - kDay) +
+                                " AND EXISTS(SELECT 1 FROM talent_contract k JOIN resource_reservation x ON x.contract_id=k.id WHERE k.project_id=p.id AND k.status='active' AND x.exclusive=1);") == 0,
+                  "every film that has people has a day ahead");
+        }
+        CHECK(scalar(c, "SELECT count(*) FROM project_plan WHERE greenlit_at IS NOT NULL AND planned_preproduction_at>greenlit_at+" + n(ac::kRivalWaitsDays * kDay) + ";") == 0, "rivals wait for nobody longer than they did");
+        CHECK(scalar(c, "SELECT count(*) FROM project_plan WHERE greenlit_at IS NOT NULL;") > 20, "and make films");
         REQUIRE(check_invariants(c, why));
         return true;
     }
@@ -1225,6 +1391,10 @@ namespace
         {"ST-016", "timing: day and month advances with NPC studios (TDD budgets)", st016_timing},
         {"ST-017", "greenlight waits for a busy signed team member", st017_greenlight_waits_for_team},
         {"ST-018", "ratings use the whole scale, in careers made since then", st018_ratings_use_the_whole_scale},
+        {"ST-019", "somebody busy can sign, and the film waits for them", st019_film_waits_for_a_busy_person},
+        {"ST-020", "people who have signed keep their days free until the green light", st020_signed_people_wait},
+        {"ST-021", "a film whose people were taken gets a day when all are free", st021_stuck_film_begins},
+        {"ST-022", "rivals: no double bookings, no lost teams, no longer waits", st022_rivals_and_dates},
     };
 }
 
@@ -1232,13 +1402,17 @@ int main(int argc, char** argv)
 {
     std::error_code ec;
     g_test_dir = fs::temp_directory_path(ec) / plat::path_from_utf8("greenlight_studio_tests_\xC3\x9C" "n" "\xC3\xAF" "c" "\xC3\xB8" "d" "\xC3\xA9");
-    if (argc > 1) g_test_dir = plat::path_from_utf8(argv[1]);
+    if (argc > 1 && argv[1][0] != '\0') g_test_dir = plat::path_from_utf8(argv[1]);
+    const std::string only = argc > 2 ? argv[2] : ""; // some tests by id, separated by commas
     fs::remove_all(g_test_dir, ec);
     fs::create_directories(g_test_dir, ec);
 
     int failures = 0;
+    int ran = 0;
     for (const TestCase& t : kTests)
     {
+        if (!only.empty() && ("," + only + ",").find("," + std::string(t.id) + ",") == std::string::npos) continue;
+        ++ran;
         std::string why;
         const auto started = std::chrono::steady_clock::now();
         bool ok = false;
@@ -1262,7 +1436,7 @@ int main(int argc, char** argv)
         }
         std::fflush(stdout);
     }
-    std::printf("\n%d/%zu studio tests passed\n", static_cast<int>(std::size(kTests)) - failures, std::size(kTests));
+    std::printf("\n%d/%d studio tests passed\n", ran - failures, ran);
     fs::remove_all(g_test_dir, ec);
     return failures;
 }

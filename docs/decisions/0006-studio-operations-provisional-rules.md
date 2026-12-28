@@ -94,9 +94,10 @@ ROADMAP T3 asks for autonomous studios that develop, cast, produce and market fi
   - Actors: shooting start − 7 days to shooting end + 14 days.
   - Writer: development only, not exclusive.
 - **Offers only in development:** offers can be made while the project is in development. Pending offers are withdrawn when the project is greenlit, because the team is fixed then.
+- **Since ADR 0039 (2026-12-28)** an offer to somebody busy is for the first days when they are free and the film waits for them, signed people keep their days free until the green light, and a film waits a year at most. What is said here about overlapping offers and the 120 days is history.
 - **Schedule at greenlight:**
   - Greenlight re-plans every exclusive reservation around one production start.
-  - That start is today if the whole signed team is free. Otherwise it is the earliest date, at most 120 days away (`kGreenlightMaxWaitDays`), when no reservation clashes.
+  - That start is today if the whole signed team is free. Otherwise it is the earliest date, at most 120 days away, when no reservation clashes.
   - Pre-production begins at greenlight either way. A later start only lengthens it.
   - If no start within the limit works, the greenlight is rejected with `schedule_conflict`, naming the first person who is booked elsewhere.
   - Without this rule, a team signed at different times could never be greenlit once the plan slipped: in a 2-year MVP run, 53 NPC projects stalled and were cancelled (ST-005, ST-017).

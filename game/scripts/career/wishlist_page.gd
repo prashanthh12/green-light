@@ -6,6 +6,7 @@ extends "res://scripts/career/deals_page.gd"
 # here is an ordinary offer. Provisional (t7-phases-1, ADR 0035; t7-people-1, ADR 0036).
 
 const PersonFace = preload("res://components/person_face.gd")
+const CastingPage = preload("res://scripts/career/casting_page.gd")
 const Words = preload("res://scripts/career/film_words.gd")
 
 const PROFESSIONS := {"actor": "Actor", "director": "Director", "writer": "Writer", "cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
@@ -277,6 +278,10 @@ static func offer_rows(p_hq, parent: Control, person_id: int, leave: Callable = 
 		about.add_child(more)
 		if problem != "":
 			continue
+		if CastingPage.waits(p):
+			var later := CareerTheme.muted(CastingPage.waiting_text(p_hq.client, p), 12)
+			later.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+			about.add_child(later)
 		var home: String = Words.home_words(int(p.get("home_bp", 0)))
 		if home != "":
 			var suits := CareerTheme.muted(home + ".", 12)

@@ -40,10 +40,10 @@ The tests of the old window now ask the page the same questions. New are:
 
 GD-T7-059 and GD-T7-060 belong to T7.14.
 
-Results on Windows: 166/166 page checks in the worlds 3, 5 and 7 without a window, and the parts about films in world 11. World 5 also ran in a window with pictures, 165/165, before GD-T7-063 was added. T1.8: 10/10. The engine was not changed, so its own tests were not run again.
+Results on Windows, together with T7.14: 168/168 page checks in the worlds 3, 5 and 7 without a window. Before the two were brought together, the parts about films also passed in world 11, and world 5 ran in a window with pictures, 165/165, before GD-T7-063 was added. T1.8: 10/10. The engine was not changed, so its own tests were not run again.
 
 ## 4. Open
 
-- **Runs in a window sometimes stand still** for one and a half to three and a half minutes while days pass, each time at another place, and then go on. Runs of T7.14, which do not have these pages, do it too. The cause is not known.
+- **Runs in a window sometimes stand still** for some minutes while days pass, each time at another place. Most go on by themselves after one and a half to four minutes; one had not when it was stopped after about four. Runs of T7.14, which do not have these pages, do it too. The cause is not known.
 - The look awaits the owner's approval.
 - The Pixel 7 has not shown these pages yet.

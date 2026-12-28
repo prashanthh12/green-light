@@ -3,6 +3,7 @@
 #include "crew.h"
 #include "publicity.h"
 
+#include "film_dates.h"
 #include "film_facts.h"
 #include "franchise_phases.h"
 #include "long_term.h"
@@ -2198,7 +2199,7 @@ namespace greenlight::application::career
                 return false;
             }
             if (cal::weekday_from_minute(now) == kMonday && (!weekly_talk(d, e) || !weekly_rumours(d, e))) return false;
-            if (!d.flush(e) || !look_after_wishes(ctx, e)) return false;
+            if (!d.flush(e) || !move_waiting_films(ctx, e) || !look_after_wishes(ctx, e)) return false;
             return ctx.schedule(cal::start_of_day(now) + kDay, kPriorityMediaDaily, kEventMediaDaily, std::nullopt, "{}", e);
         }
     }

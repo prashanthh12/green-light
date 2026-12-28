@@ -32,6 +32,8 @@ namespace greenlight::application::career
 
     inline constexpr std::int64_t kCastingLooksAt = 140; // people weighed against each other for the best fit
     inline constexpr std::int64_t kCastingMost = 120;    // people in one answer
+    /** T7.14: what waiting for somebody takes from their fit (0..10000), a day and at most. For the order of the list only; provisional. */
+    inline constexpr std::int64_t kWaitMeritPerDay = 10, kWaitMostMerit = 2'000;
 
     struct CastingSearch
     {
@@ -41,7 +43,7 @@ namespace greenlight::application::career
         std::int64_t market_id = 0;      // only people from this country; 0: from everywhere
         std::int64_t most_fee_minor = 0; // 0: any fee
         bool only_wished = false;        // people from the studio's wishlist, also those who cannot come (T7.10)
-        bool also_busy = false;          // people who cannot come, with the reason
+        bool only_free = false;          // T7.14: nobody the film would have to wait for
         Gender gender = Gender::Any;     // T7.11: only women or only men, for a job or a part that anybody can do
         bool only_at_home = false;       // T7.11: people who are at home in a genre of this film
         std::int64_t count = 24;
@@ -65,6 +67,9 @@ namespace greenlight::application::career
         bool share_likely = false;   // a big star, in a film that goes on from an earlier one: may ask for a share
         bool returning = false;      // played this character last time
         bool wished = false;         // on the studio's wishlist (T7.10)
+        std::int64_t busy_until = 0; // T7.14: works on another film until then, and the film would wait; 0: free when they are needed
+        std::int64_t starts_at = 0;  // when the film would begin with them
+        std::int64_t later_days = 0; // than it would without them
         std::int64_t fit = 0;        // 0..10000: how the list is ordered
         std::string problem;         // why they cannot be asked now
     };
@@ -78,6 +83,7 @@ namespace greenlight::application::career
         std::string role_kind, character;
         Gender part = Gender::Any;        // whom it is written for (T7.11)
         std::int64_t from = 0, until = 0; // when they are needed
+        std::int64_t starts_at = 0;       // T7.14: when the film is planned to begin; 0: it has begun, and its days are settled
         std::int64_t available_minor = 0;
         std::int64_t making_minor = 0;    // what the film costs without its people
         std::string problem;              // why nobody can be asked for this part now

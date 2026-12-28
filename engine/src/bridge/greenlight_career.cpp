@@ -282,6 +282,7 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_award_entry_options", "award_event_id"), &GreenlightCareer::get_award_entry_options);
     ClassDB::bind_method(D_METHOD("get_format_options", "project_id"), &GreenlightCareer::get_format_options);
     ClassDB::bind_method(D_METHOD("get_dub_options", "project_id"), &GreenlightCareer::get_dub_options);
+    ClassDB::bind_method(D_METHOD("get_film_outlook", "project_id"), &GreenlightCareer::get_film_outlook);
     ClassDB::bind_method(D_METHOD("get_license_quote", "args"), &GreenlightCareer::get_license_quote);
     ClassDB::bind_method(D_METHOD("get_rights_quote", "args"), &GreenlightCareer::get_rights_quote);
     ClassDB::bind_method(D_METHOD("get_wishes"), &GreenlightCareer::get_wishes);
@@ -862,7 +863,7 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
     s.name = to_std(String(options.get("name", "")));
     s.market_id = int64_t(options.get("market_id", int64_t(0)));
     s.most_fee_minor = int64_t(options.get("most_fee_minor", int64_t(0)));
-    s.also_busy = bool(options.get("also_busy", false));
+    s.only_free = bool(options.get("only_free", false));
     ac::parse_gender(to_std(String(options.get("gender", ""))), s.gender);
     s.only_at_home = bool(options.get("only_at_home", false));
     s.only_wished = bool(options.get("only_wished", false));
@@ -878,6 +879,7 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
     d["part_gender"] = String(ac::gender_code(c.part));
     d["from"] = c.from;
     d["until"] = c.until;
+    d["starts_at"] = c.starts_at;
     d["available_minor"] = c.available_minor;
     d["making_minor"] = c.making_minor;
     d["problem"] = to_godot(c.problem);
@@ -909,6 +911,9 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
         p["share_likely"] = x.share_likely;
         p["returning"] = x.returning;
         p["wished"] = x.wished;
+        p["busy_until"] = x.busy_until;
+        p["starts_at"] = x.starts_at;
+        p["later_days"] = x.later_days;
         p["fit"] = x.fit;
         p["problem"] = to_godot(x.problem);
         people.push_back(p);
@@ -1240,6 +1245,9 @@ Dictionary GreenlightCareer::get_wish_parts(int64_t person_id)
         p["home_bp"] = x.home_bp;
         p["from"] = x.from;
         p["until"] = x.until;
+        p["busy_until"] = x.busy_until;
+        p["starts_at"] = x.starts_at;
+        p["later_days"] = x.later_days;
         p["asks_minor"] = x.asks_minor;
         p["problem"] = to_godot(x.problem);
         out.push_back(p);
@@ -1465,6 +1473,25 @@ Dictionary GreenlightCareer::get_edition_options(int64_t movie_id)
         editions.push_back(xd);
     }
     d["editions"] = editions;
+    return d;
+}
+
+// T7.14: when a film that has not begun could begin with a green light today.
+Dictionary GreenlightCareer::get_film_outlook(int64_t project_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_) return d;
+    ac::FilmOutlook o;
+    std::string error;
+    d["ok"] = runtime_->film_outlook_for_player(project_id, o, error);
+    d["error"] = to_godot(error);
+    d["waiting"] = o.waiting;
+    d["starts_at"] = o.today.at; // 0: not within a year
+    d["waits_for"] = to_godot(o.waits_for);
+    d["waits_until"] = o.today.until;
+    d["shoot_at"] = o.shoot_at;
+    d["finished_at"] = o.finished_at;
     return d;
 }
 

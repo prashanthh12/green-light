@@ -7,7 +7,7 @@ extends Node
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
-# --career-part=countries, making, wishes, people, dubs, casting, shares, crew, publicity, economy, businesses, saves or settings runs only that part, which starts a career of its own.
+# --career-part=countries, making, wishes, people, dubs, dates, casting, shares, crew, publicity, economy, businesses, saves or settings runs only that part, which starts a career of its own.
 # --career-keep leaves the careers of the run where they are; --career-part=finances then looks at the first of them.
 # Exit code = number of failed checks.
 
@@ -151,6 +151,8 @@ func _run_all() -> void:
 			await _run_people()
 		elif _part == "dubs":
 			await _run_dubs()
+		elif _part == "dates":
+			await _run_dates()
 		elif _part == "casting":
 			await _run_casting()
 		elif _part == "shares":
@@ -347,6 +349,7 @@ func _run_all() -> void:
 	await _run_wishes()
 	await _run_people()
 	await _run_dubs()
+	await _run_dates()
 	await _run_casting()
 	await _run_shares()
 	await _run_crew()
@@ -1012,8 +1015,12 @@ func _widest(from: Control) -> String:
 
 
 # Figures, dates and codes that their column cuts short in any table under a node. "IND" cut to "IN" reads as another market.
+# Texts squeezed so much that they stand one word below the other count too.
 func _cut_values(under: Node) -> Array:
 	var cut: Array = []
+	for l in under.find_children("*", "Label", true, false):
+		if l.is_visible_in_tree() and l.autowrap_mode != TextServer.AUTOWRAP_OFF and l.get_line_count() >= 3 and l.get_line_count() >= l.text.split(" ", false).size():
+			cut.append("'%s' stands on %d lines" % [l.text.left(60), l.get_line_count()])
 	for table in under.find_children("*", "VBoxContainer", true, false):
 		if not table is PagedTable or table._tree.get_root() == null:
 			continue
@@ -1629,10 +1636,18 @@ func _run_t6(uuid: String) -> void:
 		for f in again.get("films", []):
 			if int(f.get("movie_id", 0)) == entry_movie and bool(f.get("entered", false)):
 				now_entered = true
-		entered_ok = offered and pressed and listed_entries == 1 and now_entered
-		entry_detail = "edition=%d movie=%d offered=%s pressed=%s entries=%d entered=%s paid=%d expected=%d" % [entry_eid, entry_movie, offered, pressed,
-			listed_entries, now_entered, paid, expected_paid]
-	_check("GD-T6-007", "the player enters a film from the Awards page; the fee and campaign are paid",
+		# What the page says about the film that was entered is a sentence, not a column of words.
+		var squeezed: Array = []
+		for at in [1.3, 1.0]:
+			UiSettings.apply_scale(get_tree(), at)
+			hq.open_awards(entry_eid)
+			await _frames(4)
+			squeezed.append_array(_cut_values(hq.awards()))
+			await _shot("59b_awards_entered_%d" % int(at * 100.0))
+		entered_ok = offered and pressed and listed_entries == 1 and now_entered and _says(hq.awards(), "Entered") and squeezed.is_empty()
+		entry_detail = "edition=%d movie=%d offered=%s pressed=%s entries=%d entered=%s paid=%d expected=%d squeezed=%s" % [entry_eid, entry_movie, offered, pressed,
+			listed_entries, now_entered, paid, expected_paid, ", ".join(squeezed)]
+	_check("GD-T6-007", "the player enters a film from the Awards page; the fee and campaign are paid, and the page says so in a readable line",
 		entered_ok and paid == expected_paid, entry_detail)
 
 	# Advance to the next award date until a ceremony has been held.
@@ -3037,7 +3052,7 @@ func _run_catalogue(hq) -> void:
 			await _frames(3)
 			for t in hq.find_children("*", "VBoxContainer", true, false):
 				if t is PagedTable and _scrolls_sideways(t) > 0:
-					crowded.append("%s at %d%%: the list of %s is %d too wide" % [hq.current_page_name(), int(scale * 100.0), t.base_request.get("kind", ""), _scrolls_sideways(t)])
+					crowded.append("%s at %d%%: the list of %s (%s) is %d too wide" % [hq.current_page_name(), int(scale * 100.0), t.base_request.get("kind", ""), _about_table(t), _scrolls_sideways(t)])
 			for short in _cut_values(hq):
 				crowded.append("%s at %d%%: %s" % [hq.current_page_name(), int(scale * 100.0), short])
 	UiSettings.apply_scale(tree, 1.0)
@@ -3868,7 +3883,6 @@ func _inside(page: Control) -> bool:
 
 # Searches somebody by name on the casting page and opens their offer.
 func _find_person(page, who: Dictionary) -> void:
-	page.busy_check.button_pressed = true
 	page.search.text = String(who.get("name", who.get("display_name", "")))
 	page._restart()
 	await _frames(2)
@@ -4541,7 +4555,6 @@ func _run_people() -> void:
 	if desk.desk.get("people", []).size() != 1 or not _says(desk, "This part is written for a woman") or desk.fee_pct != null:
 		faults.append("a man for a woman's part: %s" % str(desk.desk.get("people", [])))
 	desk.search.text = ""
-	desk.busy_check.button_pressed = false
 	desk.write_part_for("male")
 	await _until(func() -> bool: return String(_one_part(project, "lead_actor", 1).get("part_gender", "")) == "male" and not client.is_busy())
 	if not only.call("male"):
@@ -4571,6 +4584,118 @@ func _run_people() -> void:
 	UiSettings.apply_scale(get_tree(), 1.0)
 	await _wait(client.close_career(_cb))
 	UiSettings.forget_career(uuid)
+
+
+# ------------------------------------------------------------- T7.14 people who work on another film first
+
+# Casts somebody who is busy the way a player does, and follows what that does to the film.
+func _run_dates() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Long Table Pictures", "founder_name": "Ira Quill", "home_market_code": "USA",
+		"start_year": 2026, "capital_tier": "major", "world_size": "mvp", "seed": 2036}, _cb), 120.0)
+	if bool(r.get("ok", false)):
+		r = await _wait(client.studio_command("create_project", {"title": "The Empty Chair", "genre": "drama", "budget_tier": "mid", "language": "eng"}, _cb))
+	var project := int(r.get("entity_id", 0))
+	if project <= 0:
+		_check("GD-T7-059", "career and film for busy people", false, str(r))
+		return
+	var faults: PackedStringArray = []
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	hq.open_project(project)
+	await _frames(3)
+	var prod = hq._productions
+	if not _says(prod._detail, "Can begin") or not _says(prod._detail, "Any day"):
+		faults.append("a film nobody has signed for can begin any day")
+	var lead := int(_one_part(project, "lead_actor", 1).get("id", 0))
+	var page = null
+	var busy: Array = []
+	for _i in 12: # until rivals have booked somebody this film would want
+		prod.open_casting(project, lead)
+		await _frames(3)
+		page = prod._view
+		busy = page.desk.get("people", []).filter(func(x: Dictionary) -> bool: return int(x.get("busy_until", 0)) > 0)
+		if not busy.is_empty():
+			break
+		prod.close_view()
+		await _advance_days(10)
+	if busy.is_empty():
+		_check("GD-T7-059", "somebody busy is in the list", false, str(page.desk.get("people", []).size()))
+		await _wait(client.close_career(_cb))
+		return
+	var who: Dictionary = busy[0]
+	var says: String = page.waiting_text(client, who)
+	if String(who.get("problem", "")) != "" or int(who.get("later_days", 0)) <= 0 or int(who.get("starts_at", 0)) <= int(page.desk.get("starts_at", 0)) or not "Works on another film until" in says or not _says(page, says):
+		faults.append("a card for somebody busy: %s, %s" % [says, str(who)])
+	page.free_check.button_pressed = true
+	await _frames(2)
+	if page.desk.get("people", []).is_empty() or page.desk.get("people", []).any(func(x: Dictionary) -> bool: return int(x.get("busy_until", 0)) > 0):
+		faults.append("only who is free")
+	page.free_check.button_pressed = false
+	await _frames(2)
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		await _frames(3)
+		page.choose_person(int(who.get("person_id", 0)))
+		await _frames(4)
+		if page.offer_note == null or not "your film waits for them" in page.offer_note.text or page.offer_btn.disabled:
+			faults.append("the offer at %d%%: %s" % [int(scale * 100.0), page.offer_note.text if page.offer_note != null else "none"])
+		if not hq.layout_fits() or not _inside(page):
+			faults.append("the page at %d%%" % int(scale * 100.0))
+		await _shot("240_busy_person_%d" % int(scale * 100.0))
+	_check("GD-T7-059", "people who work on another film are in the list, say when the film would start with them, and can be asked", faults.is_empty(), "; ".join(faults))
+
+	# ---- They sign, and the film waits
+	faults.clear()
+	var signed := false
+	var asked := {}
+	for _i in 8:
+		prod = hq._productions
+		if prod._view == null:
+			prod.open_casting(project, lead)
+			await _frames(3)
+		page = prod._view
+		busy = page.desk.get("people", []).filter(func(x: Dictionary) -> bool: return int(x.get("busy_until", 0)) > 0 and String(x.get("problem", "")) == "" and not asked.has(int(x.get("person_id", 0))))
+		if busy.is_empty():
+			break
+		who = busy[0]
+		asked[int(who.get("person_id", 0))] = 1
+		page.choose_person(int(who.get("person_id", 0)))
+		await _frames(2)
+		page.fee_pct.value = 150
+		page.make_offer()
+		await _until(func() -> bool: return not client.is_busy())
+		hq._productions.close_view()
+		await _advance_days(9)
+		if int(_one_part(project, "lead_actor", 1).get("person_id", 0) if _one_part(project, "lead_actor", 1).get("person_id") != null else 0) == int(who.get("person_id", 0)):
+			signed = true
+			break
+	var outlook: Dictionary = client.native.get_film_outlook(project)
+	if not signed or String(outlook.get("waits_for", "")) != String(who.get("name", "")) or int(outlook.get("starts_at", 0)) <= 0:
+		faults.append("signed=%s after %d offers, %s" % [signed, asked.size(), str(outlook)])
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(4)
+		prod = hq._productions
+		if not _says(prod._detail, "%s works elsewhere until" % who.get("name", "")) or not _says(prod._detail, prod._day(int(outlook.get("starts_at", 0)))):
+			faults.append("the film page does not say when it can begin")
+		if not hq.layout_fits() or not _inside(prod) or not _cut_values(hq).is_empty():
+			faults.append("the film page at %d%%: %s" % [int(scale * 100.0), ", ".join(_cut_values(hq))])
+		await _shot("241_film_waits_%d" % int(scale * 100.0))
+	prod.ask_greenlight(_project_row(project))
+	await _frames(3)
+	if not "%s works on another film until" % who.get("name", "") in prod._green_text.text or not prod._day(int(outlook.get("shoot_at", 0))) in prod._green_text.text:
+		faults.append("the green light says: %s" % prod._green_text.text)
+	await _shot("242_green_light_waits")
+	prod._green_dialog.hide()
+	hq.show_page_named("Inbox")
+	await _frames(3)
+	var letters: Array = client.query({"kind": "inbox", "limit": 40}).get("rows", []).filter(func(m: Dictionary) -> bool: return "is now planned to start on" in String(m.get("body", "")))
+	if letters.is_empty():
+		faults.append("no letter names the new day")
+	_check("GD-T7-060", "somebody busy signs; the film page, the green light and a letter say until when the film waits", faults.is_empty(), "; ".join(faults))
+	await _wait(client.close_career(_cb))
 
 
 # ------------------------------------------------------------- T7.13 dubbed versions before a film opens

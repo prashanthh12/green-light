@@ -972,11 +972,11 @@ namespace
         const std::int64_t movie = movie_of(c, project);
         if (scalar(c, "SELECT count(*) FROM ancillary_grant WHERE movie_id=" + n(movie) + " AND kind='music';") == 0)
         {
-            const std::int64_t open = scalar(c, "SELECT COALESCE(max(id),0) FROM ancillary_talk WHERE status='open' AND kind='music' AND movie_id=" + n(movie) + ";");
-            if (open > 0) CHECK(c.execute(("UPDATE ancillary_talk SET status='withdrawn',awaiting=NULL,closed_at=opened_at WHERE id=" + n(open) + ";").c_str()), c.last_error());
+            // Several labels can be asking at the same time; all of these talks end here.
+            CHECK(c.execute(("UPDATE ancillary_talk SET status='withdrawn',awaiting=NULL,closed_at=opened_at WHERE status='open' AND kind='music' AND movie_id=" + n(movie) + ";").c_str()), c.last_error());
             const std::int64_t label = scalar(c, "SELECT b.company_id FROM ancillary_buyer b WHERE b.kind='music' AND NOT EXISTS(SELECT 1 FROM ancillary_talk t WHERE t.buyer_id=b.company_id AND t.opened_at<=(SELECT current_minute FROM career) AND t.movie_id=" + n(movie) + ") ORDER BY b.company_id LIMIT 1;");
             // When every label has asked already, they listen again a month after their last talks.
-            if (label == 0) REQUIRE(advance_days(svc, ac::kRightsReopenDays + 1, why));
+            if (label <= 0) REQUIRE(advance_days(svc, ac::kRightsReopenDays + 1, why));
             CHECK(sign(svc, terms(svc, "music", movie, label > 0 ? label : buyer_of(c, "music")), why) > 0, why);
         }
         REQUIRE(advance_days(svc, 70, why));
@@ -1217,7 +1217,11 @@ namespace
         auto svc = fork(*s, "ar008", why);
         if (!svc) return false;
         SqliteConnection& c = svc->writer();
-        const std::int64_t home = home_market(*svc), label = buyer_of(c, "music");
+        const std::int64_t home = home_market(*svc);
+        // A label that has not asked for this film by itself lately: after talks that led to nothing it waits a while.
+        const std::int64_t label = scalar(c, "SELECT b.company_id FROM ancillary_buyer b WHERE b.kind='music' AND NOT EXISTS(SELECT 1 FROM ancillary_talk k WHERE k.buyer_id=b.company_id AND k.movie_id=" + n(s->big_movie) +
+                                                " AND k.status='expired') ORDER BY b.company_id LIMIT 1;");
+        CHECK(label > 0, "a label that has not asked yet");
         ac::StudioArgs a = terms(*svc, "music", s->big_movie, label, 21);
         ac::StudioArgs b = a;
         b.royalty_bp = 1'000;
