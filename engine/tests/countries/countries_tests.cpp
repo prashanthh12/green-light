@@ -8,6 +8,7 @@
 // Pass a test directory as argv[1] and optionally ids (CO-001,CO-004) as argv[2].
 
 #include "../../src/application/career/career_service.h"
+#include "../../src/application/career/dubbing.h"
 #include "../../src/application/career/career_world_builder.h"
 #include "../../src/application/career/exchange_rates.h"
 #include "../../src/application/career/long_term.h"
@@ -839,7 +840,7 @@ namespace
             {
                 const std::string row = foreign + " ORDER BY r.id LIMIT 1 OFFSET " + n(i) + ";";
                 const std::int64_t bp = scalar(w, "SELECT rm.language_bp" + row), own = taste_for(text_scalar(w, "SELECT v.language_code" + row));
-                CHECK(bp == ac::kForeignLanguageBp * own / 10'000 || bp == ac::kForeignEventBp * own / 10'000, "taste for a film from elsewhere: " + n(bp) + " of " + n(own));
+                CHECK(bp == ac::kForeignLanguageBp * own / 10'000 || bp == ac::kForeignEventBp * own / 10'000 || bp == ac::dubbed_audience_bp("EGY") * own / 10'000, "taste for a film from elsewhere: " + n(bp) + " of " + n(own));
             }
             CHECK(films > 0, "films from elsewhere open in Egypt");
             REQUIRE(check_release_invariants(w, why));

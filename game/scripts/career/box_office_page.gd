@@ -18,6 +18,7 @@ const RUN_TONES := {"playing": CareerTheme.ICE_PASS, "booking": CareerTheme.ICE_
 const KIND_LABELS := {"original": "New", "re_release": "Return"}
 const VERDICT_LABELS := {"blockbuster": "Blockbuster", "hit": "Hit", "average": "Average", "flop": "Flop", "disaster": "Disaster"}
 const TABS := ["Weekly Chart", "All Countries", "Your Releases", "Release Calendar", "Cinemas", "Premium Formats"]
+const SHOWN_LABELS := {"original": "Original", "subtitles": "Subtitles", "dub": "Dubbed"}
 const MOST_SHARES := 7 # countries with a bar of their own
 const MANY_COUNTRIES := 6 # a film in more countries than this lists them in a table
 
@@ -292,6 +293,14 @@ func _update_chart_note() -> void:
 			String(r.get("week_from_date", "")), String(r.get("week_until_date", ""))]
 
 
+## How people in a country see the film, where that is worth saying (T7.13).
+static func shown_text(m: Dictionary) -> String:
+	match str(m.get("shown_in")):
+		"subtitles": return " Shown with subtitles."
+		"dub": return " Dubbed into %s." % m.get("market_language", "")
+	return ""
+
+
 func _money(amount_minor: int, currency: String) -> String:
 	var info: Dictionary = hq._money_lookup.get(currency, {"symbol": currency, "scale": 2})
 	return client.native.format_money(amount_minor, int(info.get("scale", 2)), String(info.get("symbol", currency)))
@@ -366,13 +375,14 @@ func _render_run() -> void:
 	if markets.size() > MANY_COUNTRIES:
 		var countries = _table(_run_detail, {"kind": "release_markets", "entity_id": _selected_run}, [
 			{"key": "market_name", "title": "Country", "sort": "market", "width": 120},
-			{"key": "status", "title": "Status", "width": 110, "labels": RUN_LABELS, "tones": RUN_TONES, "spare": 3},
+			{"key": "status", "title": "Status", "width": 110, "labels": RUN_LABELS, "tones": RUN_TONES, "spare": 4},
 			{"key": "screens", "title": "Screens", "fmt": "int", "width": 70},
 			{"key": "admissions_total", "title": "Admissions", "fmt": "int", "sort": "admissions", "width": 95},
 			{"key": "gross_total_minor", "title": "Gross", "fmt": "money", "width": 120},
 			{"key": "audience_score", "title": "Score", "fmt": "int", "width": 50, "spare": 1},
-			{"key": "awareness", "title": "Know it", "fmt": "pct_bp", "width": 70, "spare": 2},
-			{"key": "distributor_name", "title": "Distributor", "width": 140, "spare": 4},
+			{"key": "awareness", "title": "Know it", "fmt": "pct_bp", "width": 70, "spare": 3},
+			{"key": "shown_in", "title": "Shown", "width": 100, "labels": SHOWN_LABELS, "spare": 2},
+			{"key": "distributor_name", "title": "Distributor", "width": 140, "spare": 5},
 		], "market", true, 50, true)
 		countries.custom_minimum_size = Vector2(0, 320)
 	for m in markets if markets.size() <= MANY_COUNTRIES else []:
@@ -386,7 +396,7 @@ func _render_run() -> void:
 			_money(int(m.get("gross_total_minor", 0)), String(m.get("currency_code", "")))]
 		var more := CareerTheme.muted("%s on %s screens via %s. %s%s.%s" % [RUN_LABELS.get(String(m.get("status", "")), ""), PagedTable._group(int(m.get("screens", 0))),
 			m.get("distributor_name", ""), "Awareness not measured" if m.get("awareness") == null else "%.1f%% of people know it" % CareerTheme.rounded(float(m.get("awareness")) / 100.0, 1),
-			"" if m.get("audience_score") == null else ", audience score %d" % int(m.get("audience_score")), terms], 13)
+			"" if m.get("audience_score") == null else ", audience score %d" % int(m.get("audience_score")), shown_text(m) + terms], 13)
 		var pair := VBoxContainer.new()
 		pair.add_theme_constant_override("separation", 1)
 		pair.add_child(line)

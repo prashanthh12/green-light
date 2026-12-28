@@ -1004,6 +1004,8 @@ namespace greenlight::persistence::career
                     "rm.run_id,rm.market_id,mk.code AS market_code,mk.name AS market_name,mk.currency_code,cu.symbol AS currency_symbol,cu.minor_scale,"
                     "k.distributor_id,d.name AS distributor_name,rm.status,rm.admissions_total,rm.gross_total_minor,"
                     "CASE WHEN rm.wom IS NULL THEN NULL ELSE rm.wom/100 END AS audience_score,rm.ended_at," + screens_now + " AS screens,"
+                    // How people there see it: in its own language, with subtitles, or dubbed (NULL: planned before T7.13).
+                    "rm.shown_in,(SELECT l.name FROM language l WHERE l.code=mk.language_code) AS market_language,"
                     "CASE WHEN " + own_run + " THEN rm.awareness END AS awareness,"
                     "CASE WHEN " + own_run + " THEN rm.anticipation END AS anticipation,"
                     "CASE WHEN " + own_run + " THEN rm.interest_bp END AS interest_bp,"

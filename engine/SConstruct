@@ -83,6 +83,7 @@ sources += [
     "src/application/career/film_collections.cpp",
     "src/application/career/franchise_phases.cpp",
     "src/application/career/people_traits.cpp",
+    "src/application/career/dubbing.cpp",
     "src/application/career/talent_wishes.cpp",
     "src/application/career/film_shares.cpp",
     "src/application/career/businesses.cpp",

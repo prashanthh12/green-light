@@ -281,6 +281,7 @@ void GreenlightCareer::_bind_methods()
                          &GreenlightCareer::get_distribution_quote);
     ClassDB::bind_method(D_METHOD("get_award_entry_options", "award_event_id"), &GreenlightCareer::get_award_entry_options);
     ClassDB::bind_method(D_METHOD("get_format_options", "project_id"), &GreenlightCareer::get_format_options);
+    ClassDB::bind_method(D_METHOD("get_dub_options", "project_id"), &GreenlightCareer::get_dub_options);
     ClassDB::bind_method(D_METHOD("get_license_quote", "args"), &GreenlightCareer::get_license_quote);
     ClassDB::bind_method(D_METHOD("get_rights_quote", "args"), &GreenlightCareer::get_rights_quote);
     ClassDB::bind_method(D_METHOD("get_wishes"), &GreenlightCareer::get_wishes);
@@ -934,6 +935,10 @@ Dictionary GreenlightCareer::get_distribution_quote(int64_t project_id, int64_t 
     d["forecast_share_bp"] = q.forecast_share_bp;
     d["required_share_bp"] = q.required_share_bp;
     d["push_awareness"] = q.push_awareness;
+    d["shown_in"] = to_godot(q.shown_in);
+    d["dub_ready_at"] = q.dub_ready_at;
+    d["dub_ready_at_date"] = q.dub_ready_at > 0 ? to_godot(greenlight::core::calendar::format_minute(q.dub_ready_at)) : String();
+    d["dubbed_share_bp"] = q.dubbed_share_bp;
     d["reason"] = to_godot(q.reason);
     d["error"] = to_godot(error);
     return d;
@@ -1460,6 +1465,65 @@ Dictionary GreenlightCareer::get_edition_options(int64_t movie_id)
         editions.push_back(xd);
     }
     d["editions"] = editions;
+    return d;
+}
+
+Dictionary GreenlightCareer::get_dub_options(int64_t project_id)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::DubOptions o;
+    std::string error;
+    d["ok"] = runtime_->dub_options_for_player(project_id, o, error);
+    d["error"] = to_godot(error);
+    d["project_id"] = o.project_id;
+    d["movie_id"] = o.movie_id;
+    d["title"] = to_godot(o.title);
+    d["stage"] = to_godot(o.stage);
+    d["currency_code"] = to_godot(o.currency);
+    d["available_minor"] = o.available_minor;
+    d["opens_at"] = o.opens_at;
+    d["reason"] = to_godot(o.reason);
+    d["work_days"] = ac::kDubWorkDays;
+    Array languages;
+    for (const ac::DubOption &x : o.languages)
+    {
+        Dictionary xd;
+        xd["language_code"] = to_godot(x.language_code);
+        xd["name"] = to_godot(x.name);
+        xd["state"] = to_godot(x.state);
+        xd["can_order"] = x.can_order;
+        xd["reason"] = to_godot(x.reason);
+        xd["cost_minor"] = x.cost_minor;
+        xd["ready_at"] = x.ready_at;
+        xd["ready_at_date"] = to_godot(greenlight::core::calendar::format_minute(x.ready_at));
+        xd["rating"] = x.rating / 100;
+        xd["extra_tickets"] = x.extra_tickets;
+        xd["earns_minor"] = x.earns_minor;
+        xd["worth_it"] = x.worth_it;
+        Array places;
+        for (const ac::DubPlace &p : x.places)
+        {
+            Dictionary pd;
+            pd["market_id"] = p.market_id;
+            pd["name"] = to_godot(p.name);
+            pd["habit"] = String(ac::dub_habit_code(p.habit));
+            pd["event"] = p.event;
+            pd["opens"] = p.opens;
+            pd["subtitled_pct"] = p.subtitled_bp / 100;
+            pd["dubbed_pct"] = p.dubbed_bp / 100;
+            pd["extra_tickets"] = p.extra_tickets;
+            places.push_back(pd);
+        }
+        xd["places"] = places;
+        languages.push_back(xd);
+    }
+    d["languages"] = languages;
     return d;
 }
 
@@ -2196,7 +2260,8 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     legacy["restore_years"] = ac::kRestoreYears;
     legacy["premium_restore_years"] = ac::kPremiumRestoreYears;
     legacy["subtitled_bp"] = ac::kForeignLanguageBp;
-    legacy["dubbed_bp"] = ac::kDubbedLanguageBp;
+    legacy["dubbed_least_bp"] = ac::dubbed_audience_bp(ac::DubHabit::Subtitles); // by what a country is used to (T7.13)
+    legacy["dubbed_most_bp"] = ac::dubbed_audience_bp(ac::DubHabit::Dubbed);
     legacy["proposal_days"] = ac::kProposalDays;
     legacy["producer_bp"] = 10'000 - ac::kTestExhibitorBp - ac::kTestDistributorBp;
     d["legacy"] = legacy;

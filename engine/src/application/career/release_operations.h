@@ -62,6 +62,7 @@ namespace greenlight::application::career
         std::int64_t interest_bp = 10000;
         std::int64_t reach_bp = 10000; // what the size of the film does for it here (ADR 0019)
         std::int64_t first_people = 0; // who saw a returning film the first time it ran here (0: it never did)
+        std::string shown_in = "original"; // original, subtitles or dub (T7.13)
     };
     /** What the size and the language of a finished film mean for its return to cinemas in one country. 10000 twice in older careers. */
     bool return_reach(persistence::sqlite::SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t& reach_bp,
@@ -107,9 +108,29 @@ namespace greenlight::application::career
         std::int64_t required_share_bp = 0;
         std::int64_t push_awareness = 0;
         std::string reason;
+        std::string shown_in = "original";  // original, subtitles or dub: as people there would see it (T7.13)
+        std::int64_t dub_ready_at = 0;      // of the studio's own dub; the share counts it, also when it comes after the opening
+        std::int64_t dubbed_share_bp = 0;   // what a dub would make of the share
     };
     bool quote_distribution(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id,
                             std::int64_t distributor_id, DistributionQuote& out, std::string* error_message);
+
+    /** What a dub in the language of one country would do for a film there, from public facts alone (T7.13, dubbing.h). */
+    struct DubOutlook
+    {
+        std::int64_t market_id = 0;
+        bool event = false;              // distributors there dub it themselves
+        bool opens = false;              // its release is planned there, or a distributor would take it
+        std::int64_t subtitled_bp = 0;   // who can follow it without this dub
+        std::int64_t dubbed_bp = 0;      // and with it
+        std::int64_t extra_tickets = 0;  // over the run
+        std::int64_t earns_minor = 0;    // what they leave the studio, in its own money
+    };
+    /** Every country with cinemas and another language, for a dub that is ready on `ready_at`. The film may still be edited. */
+    bool dub_outlook(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t ready_at, std::int64_t now, std::vector<DubOutlook>& out,
+                     std::string* error_message);
+    /** Lets a planned or running release be heard in every dub that is ready, or will be on its opening day. */
+    bool update_run_languages(persistence::sqlite::SqliteConnection& conn, std::int64_t project_id, std::int64_t now, std::string* error_message);
 
     /**
      * Signs a new terms revision for show days on or after `effective_from`.

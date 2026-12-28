@@ -172,7 +172,9 @@ namespace greenlight::application::career
         ChangePlan = 66,
         AnnouncePhase = 67,
         // T7.11 whom a part is written for (ADR 0036)
-        SetPartGender = 68
+        SetPartGender = 68,
+        // T7.13 dubbed versions before a film opens (project_id, the languages in languages; dubbing.h)
+        OrderDubs = 69
     };
 
     const char* studio_action_name(StudioAction action) noexcept;

@@ -119,10 +119,10 @@ namespace greenlight::application::career::rights_detail
         }
         out.clear();
         Sql q(conn,
-            "SELECT m.id,m.name,m.language_code,l.name,s.population FROM market m JOIN language l ON l.code=m.language_code "
+            "SELECT m.id,m.name,m.language_code,l.name,s.population,m.code FROM market m JOIN language l ON l.code=m.language_code "
             "JOIN market_snapshot s ON s.market_id=m.id AND s.at_minute=(SELECT max(y.at_minute) FROM market_snapshot y WHERE y.market_id=m.id) "
             "ORDER BY m.id;");
-        while (q.next()) out[q.col_i(0)] = MarketFacts{q.col_t(1), q.col_t(2), q.col_t(3), q.col_i(4), MarketMoney{}};
+        while (q.next()) out[q.col_i(0)] = MarketFacts{q.col_t(1), q.col_t(2), q.col_t(3), q.col_i(4), MarketMoney{}, 1, q.col_t(5)};
         if (!q.ok()) return q.fail_into(e);
         MoneyByMarket money;
         if (!load_market_money(conn, money, e)) return false;

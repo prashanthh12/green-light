@@ -1,6 +1,7 @@
 #include "rereleases.h"
 
 #include "ancillary_rights.h"
+#include "dubbing.h"
 #include "film_facts.h"
 #include "streaming_rights.h"
 #include "world_data_pack.h"
@@ -421,7 +422,8 @@ namespace greenlight::application::career
                 start.wom_weight = print->opinion > 0 ? kReturnWomWeight / 4 : kReturnWomWeight; // about a new cut people wait and see
                 std::int64_t taste = 10'000;
                 if (!return_reach(conn, s.film.movie_id, id, start.reach_bp, taste, e)) return false;
-                start.language_bp = (!row.foreign ? 10'000 : (row.dubbed ? kDubbedLanguageBp : kForeignLanguageBp)) * taste / 10'000;
+                start.language_bp = (!row.foreign ? 10'000 : (row.dubbed ? dubbed_audience_bp(m.code) : kForeignLanguageBp)) * taste / 10'000;
+                start.shown_in = !row.foreign ? "original" : (row.dubbed ? "dub" : "subtitles");
                 start.interest_bp = interest.total;
                 {
                     Sql q(conn, "SELECT COALESCE(max(admissions),0) FROM movie_market_run WHERE movie_id=? AND market_id=? AND kind='original';");
@@ -707,7 +709,7 @@ namespace greenlight::application::career
             o.kind = kind;
             o.language_code = language;
             o.name = std::move(name);
-            if (!cost_worth(conn, company_id, std::max<std::int64_t>(1, tickets * length / 120), o.cost_minor, e)) return false;
+            if (tickets > 0 && !cost_worth(conn, company_id, std::max<std::int64_t>(1, tickets * length / 120), o.cost_minor, e)) return false;
             o.cost_minor += extra;
             o.ready_at = cal::start_of_day(now) + work_days * kDay;
             Sql q(conn,
@@ -722,6 +724,22 @@ namespace greenlight::application::career
                 why = o.state == "done" ? "It is finished." : "It is being made.";
             }
             if (!q.ok()) return q.fail_into(e);
+            if (kind == EditionKind::Dub && o.state.empty()) // or it was dubbed before it first opened (T7.13)
+            {
+                Sql d(conn,
+                    "SELECT x.state,x.cost_minor,COALESCE(x.closed_at,x.due_at),COALESCE(v.presentation,0) FROM project_dub x JOIN movie mv ON mv.project_id=x.project_id LEFT JOIN movie_version v ON v.id=x.output_version_id "
+                    "WHERE mv.id=? AND x.language_code=? AND x.state<>'cancelled';");
+                d.i(movie_id).t(language);
+                if (d.next())
+                {
+                    o.state = d.col_t(0);
+                    o.cost_minor = d.col_i(1);
+                    o.ready_at = d.col_i(2);
+                    o.rating = d.col_i(3);
+                    why = o.state == "done" ? "It is finished." : "It is being made.";
+                }
+                if (!d.ok()) return d.fail_into(e);
+            }
             o.reason = o.state.empty() && !barred.empty() ? barred : why;
             o.can_order = o.reason.empty();
             out.editions.push_back(std::move(o));
@@ -748,7 +766,8 @@ namespace greenlight::application::career
         }
         for (const auto& [code, name] : languages)
         {
-            if (!put(EditionKind::Dub, code, name + " dub", kDubTickets, 0, kDubDays, "")) return false;
+            std::int64_t price = 0; // the same as before the first release (ADR 0038)
+            if (!dub_price(conn, company_id, code, length, price, e) || !put(EditionKind::Dub, code, name + " dub", 0, price, kDubWorkDays, "")) return false;
         }
         return true;
     }
@@ -786,7 +805,7 @@ namespace greenlight::application::career
         if (!theatrical_version(conn, movie_id, source, &e)) return from_error(e);
         Sql ins(conn,
             "INSERT INTO edition_job(movie_id,company_id,kind,language_code,source_version_id,cost_minor,currency_code,ordered_at,due_at,state,rule_version_id) VALUES(?,?,?,?,?,?,?,?,?,'active',?);");
-        ins.i(movie_id).i(actor).t(edition_code(kind)).t(o->language_code).i(source).i(o->cost_minor).t(options.currency).i(now).i(o->ready_at).i(kRuleRereleases);
+        ins.i(movie_id).i(actor).t(edition_code(kind)).t(o->language_code).i(source).i(o->cost_minor).t(options.currency).i(now).i(o->ready_at).i(kind == EditionKind::Dub ? kRuleDubbing : kRuleRereleases);
         if (!ins.exec(&e)) return from_error(e);
         const std::int64_t job = pc::last_insert_id(conn);
         if (!pc::pay_expense(conn, actor, options.currency, pc::kAccountEditions, o->cost_minor, "edition:" + num(job), "project:" + num(project), o->name + ": " + options.title, now,
@@ -1286,8 +1305,7 @@ namespace greenlight::application::career
                 method = "dub";
                 edition = "original";
                 rating = clampv(kDubRating + uniform_i64(ctx.rng(), -kDubSpread, kDubSpread), 0, 10'000);
-                body = title + " now speaks " + language_name + ". Where people speak it, about " + num(kDubbedLanguageBp / 100) + "% of the audience can follow it when the film returns, instead of " + num(kForeignLanguageBp / 100) +
-                       "% with subtitles.";
+                body = title + " now speaks " + language_name + ". Where people speak it, more of them can follow it when the film returns than with subtitles.";
                 break;
             }
             Sql ins(conn,
@@ -1297,6 +1315,8 @@ namespace greenlight::application::career
             Sql u(conn, "UPDATE edition_job SET state='done',output_version_id=? WHERE id=?;");
             u.i(pc::last_insert_id(conn)).i(id);
             if (!u.exec(e)) return false;
+            // A return that is planned already is heard in the new language too.
+            if (kind == EditionKind::Dub && !update_run_languages(conn, project, now, e)) return false;
             return ctx.notify_player(company, "legacy.edition", (kind == EditionKind::Dub ? language_name + " dub" : std::string(edition_name(kind))) + " ready: " + title, body,
                                      "{\"project_id\":" + num(project) + ",\"movie_id\":" + num(movie) + "}", e);
         }

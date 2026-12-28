@@ -15,6 +15,7 @@
 #include "talent_wishes.h"
 #include "film_plan.h"
 #include "film_shares.h"
+#include "dubbing.h"
 #include "studio_economy.h"
 #include "finance_reports.h"
 #include "franchises.h"
@@ -144,6 +145,8 @@ namespace greenlight::application::career
         bool award_entry_options_for_player(std::int64_t award_event_id, AwardEntryOptions& out, std::string& error);
         /** Premium cameras and masters the player could order for its own project, priced and dated (read connection). */
         bool format_options_for_player(std::int64_t project_id, FormatOptions& out, std::string& error);
+        /** T7.13: the languages one of the player's films can be dubbed in, with what each would bring. */
+        bool dub_options_for_player(std::int64_t project_id, DubOptions& out, std::string& error);
         /** What the player may know about licensing one of its films on these terms (read connection). */
         bool license_quote_for_player(std::int64_t movie_id, std::int64_t platform_id, const LicenseTerms& terms, LicenseQuote& out, std::string& error);
         /** What the player may know before it offers, or bids for, one of a film's other rights (read connection). */
