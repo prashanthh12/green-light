@@ -27,6 +27,7 @@ The pictures are drawn by the game itself. No picture file was added.
 - **Long text on New Film held the page open** in the same way at 130% (GD-T7-052).
 - **"a English dub"** in the release plan is now "an English dub".
 - **A bar without a meaning.** Some distributors take any film. The bar that compares the forecast with what they need looked nearly full there; it is left out now.
+- **Test runs with pictures stood still for minutes.** It looked as if days no longer passed, but the engine had finished: the save of a run that never went on held every command. The run waited for its window to draw a frame, and a minimised window draws none. The run now draws the picture itself. The game never waited like this: the same 19 countries take 16 seconds in a window, minimised or not.
 
 ## 3. Tests
 
@@ -37,6 +38,7 @@ The tests of the old window now ask the page the same questions. New are:
 | GD-T7-061 | The calendar counts the films of every Friday as the engine does, each light on the map says what its distributor answers, and a press on a country opens or leaves it |
 | GD-T7-062 | Of 400 people at least 396 look different; a headshot stays the same and gets older |
 | GD-T7-063 | The profile of a film has a headshot for everybody who made it; each opens that person and leads back |
+| GD-T7-064 | Only in runs with pictures: they go on when the window is minimised, and a picture shows the page of that moment |
 
 GD-T7-059 and GD-T7-060 belong to T7.14.
 
@@ -44,6 +46,5 @@ Results on Windows, together with T7.14: 168/168 page checks in the worlds 3, 5 
 
 ## 4. Open
 
-- **Runs in a window sometimes stand still** for some minutes while days pass, each time at another place. Most go on by themselves after one and a half to four minutes; one had not when it was stopped after about four. Runs of T7.14, which do not have these pages, do it too. The cause is not known.
 - The look awaits the owner's approval.
 - The Pixel 7 has not shown these pages yet.
