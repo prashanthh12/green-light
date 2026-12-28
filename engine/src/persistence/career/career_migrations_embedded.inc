@@ -3878,6 +3878,23 @@ CREATE INDEX person_speciality_by_genre ON person_speciality(genre_code,person_i
 )GLSQL",
 };
 
+static const char* const kMigration028Chunks[] = {
+    R"GLSQL(-- T7.12 (ADR 0037): ways to find rows without reading a whole table. Nothing in the world changes with them.
+
+-- What a film has still to pay. Few commitments are open, while the settled ones grow with every year.
+CREATE INDEX commitment_open_by_project ON commitment(project_id) WHERE status='open' AND project_id IS NOT NULL;
+
+-- The event of one festival edition or one television deal.
+CREATE INDEX scheduled_event_by_subject ON scheduled_event(kind,subject_id);
+
+-- The chains that show something now, of all that ever did.
+CREATE INDEX exhibition_agreement_showing ON exhibition_agreement(circuit_id,run_id) WHERE status='active';
+
+-- A page of the news in its own order, and how many there are of a kind, without the articles themselves.
+CREATE INDEX news_item_front ON news_item(published_at,weight,company_id,reliability,topic);
+)GLSQL",
+};
+
 static const EmbeddedMigration kEmbeddedMigrations[] = {
     {1, "career_core", "1cd2a77f85c9df9f", kMigration001Chunks, 2U},
     {2, "finance_ledger", "18a71b9d8e692a15", kMigration002Chunks, 1U},
@@ -3906,4 +3923,5 @@ static const EmbeddedMigration kEmbeddedMigrations[] = {
     {25, "film_plans", "50561676e3883ec8", kMigration025Chunks, 1U},
     {26, "wishes_totals_phases", "cb23ea6388c8bf40", kMigration026Chunks, 1U},
     {27, "gender_and_specialities", "d7fc7ba2b1edfc4f", kMigration027Chunks, 1U},
+    {28, "faster_lookups", "828c15a151967e22", kMigration028Chunks, 1U},
 };

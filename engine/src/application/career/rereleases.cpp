@@ -1040,7 +1040,7 @@ namespace greenlight::application::career
     {
         std::int64_t now_seen = 0, ever = 0;
         Sql q(conn,
-            "SELECT (SELECT COALESCE(sum(admissions_total),0) FROM release_market WHERE run_id=r.id),(SELECT COALESCE(sum(admissions),0) FROM movie_market_run WHERE movie_id=r.movie_id) FROM release_run r WHERE r.id=?;");
+            "SELECT (SELECT COALESCE(sum(admissions_total),0) FROM release_market WHERE run_id=r.id),(SELECT COALESCE(sum(admissions),0) FROM movie_market_run WHERE movie_id=(SELECT movie_id FROM release_run WHERE id=?1)) FROM release_run r WHERE r.id=?1;");
         q.i(run_id);
         if (q.next())
         {
