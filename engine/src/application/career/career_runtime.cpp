@@ -237,6 +237,12 @@ namespace greenlight::application::career
             error);
     }
 
+    bool CareerRuntime::film_outlook_for_player(std::int64_t project_id, FilmOutlook& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t now, std::string* e) { return film_outlook(c, player, project_id, now, out, e); }, error);
+    }
+
     bool CareerRuntime::casting_desk_for_player(const CastingSearch& search, CastingDesk& out, std::string& error)
     {
         std::lock_guard<std::mutex> lock(reader_mutex_);

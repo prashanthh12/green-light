@@ -1,5 +1,6 @@
 #include "cast_size.h"
 #include "crew.h"
+#include "film_dates.h"
 #include "film_plan.h"
 #include "people_traits.h"
 #include "publicity.h"
@@ -607,7 +608,10 @@ namespace greenlight::application::career
             }
             if (!required_open && estimate.has_value() && !rewriting)
             {
-                if (apply_studio_action(ctx, c.id, StudioAction::Greenlight, args).ok &&
+                FilmDates dates;
+                if (!dates.load(conn, p, ctx.now(), e)) return false;
+                const FilmStart start = dates.from(ctx.now());
+                if (start.at != 0 && start.at <= ctx.now() + days(kRivalWaitsDays) && apply_studio_action(ctx, c.id, StudioAction::Greenlight, args).ok &&
                     (!npc_order_capture(ctx, c.id, p.id, prof.risk, e) || !npc_ask_effects(ctx, c.id, p, e)))
                 {
                     return false;

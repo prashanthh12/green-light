@@ -6,6 +6,7 @@
 #include "crew.h"
 #include "dubbing.h"
 #include "exchange_rates.h"
+#include "film_dates.h"
 #include "film_facts.h"
 #include "film_plan.h"
 #include "people_traits.h"
@@ -136,18 +137,6 @@ namespace greenlight::application::career
             q.i(person_id).t(key);
             if (q.next()) out = q.col_i(0);
             return q.ok() ? true : q.fail_into(e);
-        }
-
-        bool person_name(SqliteConnection& conn, std::int64_t person_id, std::string& out, std::string* e)
-        {
-            Sql q(conn, "SELECT name FROM person WHERE id=?;");
-            q.i(person_id);
-            if (q.next())
-            {
-                out = q.col_t(0);
-                return true;
-            }
-            return q.ok() ? fail(e, "Person not found.") : q.fail_into(e);
         }
 
         struct ContractRow
@@ -891,16 +880,28 @@ namespace greenlight::application::career
         std::int64_t end = 0;
         if (!load_production_dates(conn, p, &e)) return from_error(e);
         role_window(p, role_kind, plan_anchor(p, ctx.now()), ctx.now(), start, end);
+        std::int64_t film_starts = 0;
         if (role_kind == "composer")
         {
             if (!composer_is_full(conn, person_id, flag, &e)) return from_error(e);
             if (flag) return OpResult::error("schedule_conflict", name + " is already writing music for " + num(kComposerFilms) + " films.");
         }
-        if (role_is_exclusive(role_kind))
+        if (role_is_exclusive(role_kind) && p.stage == "development")
+        {
+            // Whoever works on another film can be asked for the first days when they are free: the film waits for them (ADR 0039).
+            FilmDates dates;
+            FilmStart with;
+            std::int64_t busy_until = 0;
+            if (!dates.load(conn, p, ctx.now(), &e) || !dates.with(conn, person_id, role_kind, plan_anchor(p, ctx.now()), with, busy_until, &e)) return from_error(e);
+            if (with.at == 0) return OpResult::error("schedule_conflict", name + " is booked on other films for more than a year. Your film cannot wait that long.");
+            role_window(p, role_kind, with.at, ctx.now(), start, end);
+            film_starts = with.at;
+        }
+        else if (role_is_exclusive(role_kind))
         {
             bool conflict = false;
             if (!exclusive_conflict(conn, person_id, start, end, p.id, conflict, &e)) return from_error(e);
-            if (conflict) return OpResult::error("schedule_conflict", name + " is committed to another production for those dates.");
+            if (conflict) return OpResult::error("schedule_conflict", name + " works on another film on those days, and your film cannot wait any more.");
         }
         std::int64_t available = 0;
         if (!pc::available_cash(conn, actor, c.currency, available, &e)) return from_error(e);
@@ -914,7 +915,7 @@ namespace greenlight::application::career
         const std::int64_t offer_id = pc::last_insert_id(conn);
         const std::int64_t wait = uniform_i64(ctx.rng(), kOfferResponseDaysLo, kOfferResponseDaysHi);
         if (!ctx.schedule(ctx.now() + days(wait), kPriorityOfferResponse, kEventOfferResponse, offer_id, "{}", &e)) return from_error(e);
-        return OpResult::success(offer_id, "{\"offer_id\":" + num(offer_id) + ",\"answer_in_days\":" + num(wait) + "}");
+        return OpResult::success(offer_id, "{\"offer_id\":" + num(offer_id) + ",\"answer_in_days\":" + num(wait) + ",\"film_starts\":" + num(film_starts) + "}");
     }
 
     OpResult op_withdraw_offer(StudioContext& ctx, std::int64_t actor, std::int64_t offer_id)
@@ -1015,6 +1016,7 @@ namespace greenlight::application::career
         {
             std::int64_t id = 0, role_id = 0, person_id = 0, company_id = 0, project_id = 0, round = 1;
             std::int64_t start = 0, end = 0; // the dates as they are now
+            bool taken = false;              // other work stands in the way of the dates that were offered
             std::string status, role_kind, name;
             ShareTerms terms;
             CompanyInfo c;
@@ -1025,9 +1027,10 @@ namespace greenlight::application::career
         {
             SqliteConnection& conn = ctx.conn();
             o = {};
+            std::int64_t asked_for = 0;
             {
                 Sql q(conn,
-                    "SELECT o.project_role_id,o.person_id,o.company_id,o.fee_minor,o.status,o.share_bp,o.share_from,o.round,r.project_id,r.role_kind,p.name FROM talent_offer o "
+                    "SELECT o.project_role_id,o.person_id,o.company_id,o.fee_minor,o.status,o.share_bp,o.share_from,o.round,r.project_id,r.role_kind,p.name,o.window_start FROM talent_offer o "
                     "JOIN project_role r ON r.id=o.project_role_id JOIN person p ON p.id=o.person_id WHERE o.id=?;");
                 q.i(offer_id);
                 if (q.next())
@@ -1044,12 +1047,24 @@ namespace greenlight::application::career
                     o.project_id = q.col_i(8);
                     o.role_kind = q.col_t(9);
                     o.name = q.col_t(10);
+                    asked_for = q.col_i(11);
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
             if (o.id == 0 || o.status != "pending") return true;
             if (!load_company(conn, o.company_id, o.c, e) || !load_project(conn, o.project_id, o.p, e) || !load_production_dates(conn, o.p, e)) return false;
-            role_window(o.p, o.role_kind, plan_anchor(o.p, ctx.now()), ctx.now(), o.start, o.end);
+            const std::int64_t planned = plan_anchor(o.p, ctx.now());
+            role_window(o.p, o.role_kind, planned, ctx.now(), o.start, o.end);
+            if (!role_is_exclusive(o.role_kind)) return true;
+            if (o.p.stage != "development") return exclusive_conflict(conn, o.person_id, o.start, o.end, o.p.id, o.taken, e);
+            // The film may have moved since the offer was made, and so may this person's other work. They sign for about the dates they were asked for.
+            FilmDates dates;
+            FilmStart with;
+            std::int64_t busy_until = 0, others = 0;
+            if (!dates.load(conn, o.p, ctx.now(), e) || !dates.with(conn, o.person_id, o.role_kind, planned, with, busy_until, e)) return false;
+            role_window(o.p, o.role_kind, std::max(planned, dates.from(planned).at), ctx.now(), others, o.end);
+            if (with.at != 0) role_window(o.p, o.role_kind, with.at, ctx.now(), o.start, o.end);
+            o.taken = with.at == 0 || o.start > std::max(asked_for, others) + days(kLaterThanAskedDays);
             return true;
         }
 
@@ -1060,12 +1075,7 @@ namespace greenlight::application::career
             bool flag = false;
             if (!role_is_filled(conn, o.role_id, flag, e)) return false;
             if (!role_can_be_filled(o.p.stage, o.role_kind) || flag || !o.c.active) reason = "project_unavailable";
-            if (reason.empty() && role_is_exclusive(o.role_kind))
-            {
-                bool conflict = false;
-                if (!exclusive_conflict(conn, o.person_id, o.start, o.end, o.p.id, conflict, e)) return false;
-                if (conflict) reason = "schedule_conflict";
-            }
+            if (reason.empty() && o.taken) reason = "schedule_conflict";
             if (reason.empty() && o.role_kind == "composer")
             {
                 bool full = false;
@@ -1092,15 +1102,28 @@ namespace greenlight::application::career
             upd.i(terms.fee_minor).i(terms.share_bp).t(share_from_code(terms.from)).i(o.id);
             if (!upd.exec(e)) return false;
             if (accepted && !sign_contract(ctx, o.id, o.role_id, o.role_kind, o.person_id, o.c, o.p, terms, o.start, o.end, e)) return false;
+            std::string dates;
+            if (accepted && o.p.stage == "development")
+            {
+                // One plan for everybody: whoever signed before keeps the same days free.
+                const std::int64_t planned = plan_anchor(o.p, ctx.now());
+                FilmStart start;
+                if (!keep_film_dates(ctx.conn(), o.p, ctx.now(), planned, start, e)) return false;
+                if (start.at > planned)
+                {
+                    dates = " " + name_of_person(ctx.conn(), start.waits_for) + " works on another film until " + rights_detail::date_text(start.until) + ", so yours is now planned to start on " +
+                            rights_detail::date_text(start.at) + ". Everybody who has signed keeps the days free.";
+                }
+            }
 
-            const char* why = reason == "schedule_conflict" ? "is committed to another production for those dates"
+            const char* why = reason == "schedule_conflict" ? "has taken other work for those dates"
                             : reason == "terms" ? "turned down the terms"
                             : reason == "no_answer" ? "got no answer in time and looked for other work"
                             : reason == "insufficient_funds" ? "could not be paid: the studio lacks uncommitted cash"
                             : "is no longer needed";
             const std::string title = accepted ? o.name + " signed for " + o.p.title : o.name + " declined " + o.p.title;
             const std::string body = accepted ? o.name + " accepted the offer and signed the contract. The first instalment was paid." +
-                                                    (terms.share_bp > 0 ? " Beside the fee, " + o.name + " gets " + share_text(terms.share_bp, terms.from) + "." : std::string())
+                                                    (terms.share_bp > 0 ? " Beside the fee, " + o.name + " gets " + share_text(terms.share_bp, terms.from) + "." : std::string()) + dates
                                               : o.name + " " + why + ".";
             return ctx.notify_player(o.company_id, accepted ? "offer_accepted" : "offer_declined", title, body,
                                      "{\"offer_id\":" + num(o.id) + ",\"project_id\":" + num(o.p.id) + "}", e);
@@ -1442,79 +1465,17 @@ namespace greenlight::application::career
             return OpResult::error("invalid_stage", "A greenlight needs a signed director, writer and lead actor.");
         }
 
-        // Re-plan the signed team around one production start ("anchor"): today if everyone is free, otherwise
-        // the earliest date within kGreenlightMaxWaitDays when no exclusive reservation clashes. Pre-production
-        // begins today either way; a later anchor only lengthens it.
+        // Pre-production begins today and lasts until everybody who has signed is free (ADR 0039).
         const std::int64_t now = ctx.now();
-        struct Move
+        FilmDates dates;
+        if (!dates.load(conn, p, now, &e)) return from_error(e);
+        const FilmStart start = dates.from(now);
+        if (start.at == 0)
         {
-            std::int64_t contract;
-            std::int64_t start;
-            std::int64_t end;
-            bool release;
-        };
-        auto plan_at = [&](std::int64_t anchor, std::vector<Move>& out, std::int64_t& blocker) -> bool
-        {
-            ProjectInfo planned = p;
-            planned.planned_pre = anchor;
-            planned.greenlit_at = now;
-            out.clear();
-            blocker = 0;
-            for (const ContractRow& k : contracts)
-            {
-                if (k.role_kind == "writer")
-                {
-                    out.push_back({k.id, 0, 0, true}); // the script is written
-                    continue;
-                }
-                std::int64_t start = 0, end = 0;
-                role_window(planned, k.role_kind, anchor, now, start, end);
-                bool conflict = false;
-                if (role_is_exclusive(k.role_kind) && !exclusive_conflict(conn, k.person_id, start, end, p.id, conflict, &e)) return false;
-                if (conflict && blocker == 0) blocker = k.person_id;
-                out.push_back({k.id, start, end, false});
-            }
-            return true;
-        };
-        std::vector<std::int64_t> anchors{now};
-        for (const ContractRow& k : contracts)
-        {
-            if (!role_is_exclusive(k.role_kind)) continue;
-            std::int64_t start0 = 0, end0 = 0;
-            role_window(p, k.role_kind, 0, 0, start0, end0); // window offset relative to the anchor
-            Sql busy(conn,
-                "SELECT ends_at FROM resource_reservation WHERE person_id=? AND state='active' AND exclusive=1 "
-                "AND project_id<>? AND ends_at>? ORDER BY ends_at;");
-            busy.i(k.person_id).i(p.id).i(now);
-            while (busy.next()) anchors.push_back(std::max(now, busy.col_i(0) - start0));
-            if (!busy.ok()) return from_error(busy.error());
+            return OpResult::error("schedule_conflict", name_of_person(conn, start.waits_for) + " works on other films until " + rights_detail::date_text(start.until) +
+                                                            ". A film cannot wait more than a year for its people.");
         }
-        std::sort(anchors.begin(), anchors.end());
-        anchors.erase(std::unique(anchors.begin(), anchors.end()), anchors.end());
-
-        std::vector<Move> moves;
-        std::int64_t anchor = -1;
-        std::int64_t first_blocker = 0;
-        for (std::int64_t candidate : anchors)
-        {
-            if (candidate > now + days(kGreenlightMaxWaitDays)) break;
-            std::int64_t blocker = 0;
-            if (!plan_at(candidate, moves, blocker)) return from_error(e);
-            if (blocker == 0)
-            {
-                anchor = candidate;
-                break;
-            }
-            if (first_blocker == 0) first_blocker = blocker;
-        }
-        if (anchor < 0)
-        {
-            std::string name;
-            person_name(conn, first_blocker, name, nullptr);
-            return OpResult::error("schedule_conflict",
-                                   name + " is committed to another production for longer than a greenlight can wait (" +
-                                       num(kGreenlightMaxWaitDays) + " days).");
-        }
+        const std::int64_t anchor = start.at;
 
         {
             // The plan at today's prices: this is what the film costs to make.
@@ -1545,13 +1506,14 @@ namespace greenlight::application::career
         {
             return from_error(e);
         }
-        for (const Move& m : moves)
         {
-            Sql upd(conn, m.release ? "UPDATE resource_reservation SET state='released' WHERE contract_id=?;"
-                                    : "UPDATE resource_reservation SET starts_at=?,ends_at=? WHERE contract_id=?;");
-            if (!m.release) upd.i(m.start).i(m.end);
-            upd.i(m.contract);
-            if (!upd.exec(&e)) return from_error(e);
+            // The script is written: the writer is free.
+            Sql upd(conn,
+                "UPDATE resource_reservation SET state='released' WHERE contract_id IN(SELECT k.id FROM talent_contract k JOIN project_role r ON r.id=k.project_role_id "
+                "WHERE k.project_id=? AND k.status='active' AND r.role_kind='writer');");
+            upd.i(p.id);
+            FilmStart kept;
+            if (!upd.exec(&e) || !keep_film_dates(conn, p, now, now, kept, &e)) return from_error(e);
         }
         {
             Sql upd(conn,

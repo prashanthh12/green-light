@@ -327,7 +327,7 @@ func _figures(title: String, head: Array, lines: Array) -> void:
 	var box := _card(title)
 	var grid := GridContainer.new()
 	grid.columns = head.size()
-	grid.add_theme_constant_override("h_separation", 18)
+	grid.add_theme_constant_override("h_separation", 18 if head.size() < 8 else 10)
 	grid.add_theme_constant_override("v_separation", 5)
 	box.add_child(grid)
 	for i in head.size():
@@ -337,6 +337,8 @@ func _figures(title: String, head: Array, lines: Array) -> void:
 		l.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT if i > 0 else HORIZONTAL_ALIGNMENT_LEFT
 		grid.add_child(l)
+		for word in String(head[i]).split(" ", false): # a heading may take several lines, but never breaks inside a word
+			l.custom_minimum_size.x = maxf(l.custom_minimum_size.x, ceilf(l.get_theme_font("font").get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x) + 1.0)
 	for line in lines:
 		for i in head.size():
 			var l := Label.new()
@@ -1173,7 +1175,7 @@ func _fill_forecast() -> void:
 		_note(box, "What cinemas may still pay for them within twelve months%s." % (", after %s for directors and leads who have a share" % _short(given) if given > 0 else ""))
 	_note(box, "A new film is counted with %d%% of its costs coming back from cinemas: %s." % [int(report["return_pct"]),
 		"so it goes for an average film, because none of yours has finished its run yet" if int(report["return_films"]) == 0 else ("the result of your last film and an average one count" if int(report["return_films"]) == 1 else "the results of your last %d films count, and those of an average one" % int(report["return_films"]))])
-	_figures("Month by month", ["Month", "Agreed income", "Agreed costs", "Offices and staff", "Loans", "Cinemas, expected", "Royalties, expected", "Your companies, expected", "Balance"], months.map(func(m: Dictionary) -> Array:
+	_figures("Month by month", ["Month", "Agreed income", "Agreed costs", "Offices and staff", "Loans", "Cinemas, expected", "Royalties, expected", "Companies, expected", "Balance"], months.map(func(m: Dictionary) -> Array:
 		return [_month(int(m["from_at"])), m["agreed_in_minor"], m["agreed_out_minor"], m["running_minor"], m["loans_minor"], m["cinemas_minor"], m["royalties_minor"], m["businesses_minor"], m["balance_expected_minor"]]))
 	box = _card("What is not counted")
 	var undated := int(report["undated_films"])

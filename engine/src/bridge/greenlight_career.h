@@ -75,6 +75,7 @@ namespace godot
         /** T6.1: premium cameras and masters for one of the player's projects, with prices, dates and reasons. */
         Dictionary get_format_options(int64_t project_id);
         Dictionary get_dub_options(int64_t project_id);
+        Dictionary get_film_outlook(int64_t project_id);
         Dictionary get_license_quote(const Dictionary &args);
         Dictionary get_rights_quote(const Dictionary &args);
         Dictionary get_franchise_outlook(int64_t project_id, int64_t franchise_id, int64_t release_at);

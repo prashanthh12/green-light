@@ -323,10 +323,13 @@ func _render_detail() -> void:
 	_render_actions(about, p)
 
 	var grid := GridContainer.new()
-	grid.columns = 3
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 8)
 	_detail.add_child(grid)
+	# With large text three large amounts leave no room for words beside each other.
+	var fit := func() -> void: grid.columns = 3 if get_viewport_rect().size.x >= 1100.0 else 2
+	grid.resized.connect(fit)
+	fit.call()
 	_fact(grid, "Cost of the making", money(int(p.get("budget_minor", 0))), "%s film%s" % [Words.size_word(p.get("budget_tier")), ", our suggestion" if stage == "development" and int(p.get("shoot_planned", 1) if p.get("shoot_planned") != null else 1) == 0 else ""])
 	_fact(grid, "Spent so far", money(int(p.get("spent_minor", 0))), "Reserved: %s" % money(int(p.get("committed_minor", 0))))
 	_fact(grid, "Script", _estimate(p, "script_low", "script_high"),
@@ -334,8 +337,12 @@ func _render_detail() -> void:
 		" · writing…" if int(p.get("draft_due", 0)) == 1 else ""])
 	_fact(grid, "Team", "%d / %d roles" % [int(p.get("roles_filled", 0)), int(p.get("roles_total", 0))],
 		"%d offer(s) waiting" % int(p.get("offers_pending", 0)))
-	_fact(grid, "Current stage ends", String(p.get("stage_ends_at_date", "-")) if p.get("stage_ends_at") != null else "-",
-		"%d incident(s)" % int(p.get("incidents", 0)))
+	var outlook: Dictionary = client.native.get_film_outlook(int(p.get("id", 0))) if stage == "development" else {}
+	if bool(outlook.get("waiting", false)):
+		_fact(grid, "Can begin", begins(outlook), "%s works elsewhere until %s" % [outlook.get("waits_for", ""), _day(int(outlook.get("waits_until", 0)))] if String(outlook.get("waits_for", "")) != "" else "Whoever has signed keeps the days free")
+	else:
+		_fact(grid, "Current stage ends", String(p.get("stage_ends_at_date", "-")) if p.get("stage_ends_at") != null else "-",
+			"%d incident(s)" % int(p.get("incidents", 0)))
 	if p.get("movie_id") != null:
 		_fact(grid, "Test screenings", _estimate(p, "screening_low", "screening_high"), "Audience estimate")
 	elif p.get("awareness") == null:
@@ -950,6 +957,17 @@ func _submit(action: String, args: Dictionary, label: String, on_ok: Callable = 
 			on_fail.call()
 
 
+## When a film that has not begun can begin: "Any day", a date, or "Not within a year" (T7.14).
+func begins(outlook: Dictionary) -> String:
+	if String(outlook.get("waits_for", "")) == "":
+		return "Any day"
+	return _day(int(outlook.get("starts_at", 0))) if int(outlook.get("starts_at", 0)) > 0 else "Not within a year"
+
+
+func _day(minute: int) -> String:
+	return String(client.native.describe_minute(minute).get("date", "")).substr(0, 10)
+
+
 ## Shows what the green light costs before it is given. A plan of the shoot that waits on the page is used first.
 func ask_greenlight(p: Dictionary) -> void:
 	var pid := int(p.get("id", 0))
@@ -974,6 +992,12 @@ func ask_greenlight(p: Dictionary) -> void:
 			later = true
 		else:
 			open.append(String(names.get(int(r.get("id", 0)), "")))
+	var outlook: Dictionary = client.native.get_film_outlook(pid)
+	if String(outlook.get("waits_for", "")) != "":
+		if int(outlook.get("starts_at", 0)) > 0:
+			lines.append("%s works on another film until %s. The preparations begin now and last until then: the cameras roll on %s." % [outlook.get("waits_for", ""), _day(int(outlook.get("waits_until", 0))), _day(int(outlook.get("shoot_at", 0)))])
+		else:
+			lines.append("%s works on other films until %s. A film cannot wait more than a year for its people." % [outlook.get("waits_for", ""), _day(int(outlook.get("waits_until", 0)))])
 	if not open.is_empty():
 		lines.append("Nobody has signed for %s. After the green light nobody can be cast any more." % (" and ".join(open) if open.size() < 3 else ", ".join(open.slice(0, -1)) + " and " + open[-1]))
 	if later:
@@ -986,7 +1010,7 @@ func ask_greenlight(p: Dictionary) -> void:
 	_green_project = pid
 	_green_dialog.title = "Give %s the green light?" % p.get("title", "")
 	_green_text.text = "\n\n".join(lines)
-	_green_dialog.get_ok_button().disabled = free < total
+	_green_dialog.get_ok_button().disabled = free < total or (bool(outlook.get("waiting", false)) and int(outlook.get("starts_at", 0)) == 0)
 	_green_dialog.popup_centered()
 
 

@@ -1,6 +1,7 @@
 #include "talent_wishes.h"
 
 #include "crew.h"
+#include "film_dates.h"
 #include "film_facts.h"
 #include "long_term.h"
 #include "people_traits.h"
@@ -155,8 +156,12 @@ namespace greenlight::application::career
         struct OpenPart
         {
             WishPart part;
-            bool waits = false; // an offer for it waits for an answer
+            bool waits = false;   // an offer for it waits for an answer
+            bool can_wait = false; // the film has not begun, so it can wait for somebody (ADR 0039)
             std::string genre, second;
+            ProjectInfo film;
+            FilmDates team;
+            std::int64_t planned = 0;
         };
 
         /** Every part of the studio's films that nobody has signed for and somebody still could. */
@@ -191,19 +196,38 @@ namespace greenlight::application::career
                 }
                 if (!q.ok()) return q.fail_into(e);
             }
-            ProjectInfo p;
+            const OpenPart* before = nullptr;
             for (OpenPart& o : out)
             {
-                if (p.id != o.part.project_id && (!load_project(conn, o.part.project_id, p, e) || !load_production_dates(conn, p, e))) return false;
-                role_window(p, o.part.role_kind, plan_anchor(p, now), now, o.part.from, o.part.until);
+                if (before != nullptr && before->part.project_id == o.part.project_id)
+                {
+                    o.film = before->film;
+                    o.team = before->team;
+                    o.planned = before->planned;
+                }
+                else
+                {
+                    if (!load_project(conn, o.part.project_id, o.film, e) || !load_production_dates(conn, o.film, e)) return false;
+                    o.planned = plan_anchor(o.film, now);
+                    if (o.film.stage == "development")
+                    {
+                        if (!o.team.load(conn, o.film, now, e)) return false;
+                        o.planned = std::max(o.planned, o.team.from(o.planned).at);
+                    }
+                }
+                before = &o;
+                o.can_wait = o.film.stage == "development";
+                role_window(o.film, o.part.role_kind, o.planned, now, o.part.from, o.part.until);
             }
             return true;
         }
 
         /** Why this person cannot be asked for this part now; the same reasons an offer would be refused for. */
-        bool problem_with(SqliteConnection& conn, std::int64_t person_id, Gender gender, bool leaves, const OpenPart& o, std::string& out, std::string* e)
+        bool problem_with(SqliteConnection& conn, std::int64_t person_id, Gender gender, bool leaves, std::int64_t now, OpenPart& o, std::string* e)
         {
+            std::string& out = o.part.problem;
             out.clear();
+            o.part.busy_until = o.part.later_days = 0;
             bool flag = false;
             if (leaves)
             {
@@ -219,6 +243,18 @@ namespace greenlight::application::career
             {
                 if (!composer_is_full(conn, person_id, flag, e)) return false;
                 if (flag) out = "Writes music for enough films already";
+            }
+            else if (role_is_exclusive(o.part.role_kind) && o.can_wait)
+            {
+                FilmStart with;
+                if (!o.team.with(conn, person_id, o.part.role_kind, o.planned, with, o.part.busy_until, e)) return false;
+                if (with.at == 0) out = "Is booked on other films for more than a year";
+                else if (o.part.busy_until != 0)
+                {
+                    o.part.starts_at = with.at;
+                    o.part.later_days = (with.at - o.planned + kMinutesPerDay - 1) / kMinutesPerDay;
+                    role_window(o.film, o.part.role_kind, with.at, now, o.part.from, o.part.until);
+                }
             }
             else if (role_is_exclusive(o.part.role_kind))
             {
@@ -289,12 +325,11 @@ namespace greenlight::application::career
             if (w.retired) continue;
             if (!talent_quote(conn, w.person_id, company_id, first_role(w.profession), w.asks_minor, e)) return false;
             const std::set<std::string> can = split(w.professions);
-            for (const OpenPart& o : parts)
+            for (OpenPart& o : parts)
             {
                 if (can.count(role_profession(o.part.role_kind)) == 0U) continue;
-                std::string problem;
-                if (!problem_with(conn, w.person_id, w.gender, w.leaves_at != 0 && w.leaves_at <= now, o, problem, e)) return false;
-                if (problem.empty()) ++w.parts;
+                if (!problem_with(conn, w.person_id, w.gender, w.leaves_at != 0 && w.leaves_at <= now, now, o, e)) return false;
+                if (o.part.problem.empty()) ++w.parts;
             }
         }
         return true;
@@ -325,7 +360,7 @@ namespace greenlight::application::career
         for (OpenPart& o : parts)
         {
             if (can.count(role_profession(o.part.role_kind)) == 0U) continue;
-            if (!problem_with(conn, person_id, gender, leaves, o, o.part.problem, e) || !talent_quote(conn, person_id, company_id, o.part.role_kind, o.part.asks_minor, e)) return false;
+            if (!problem_with(conn, person_id, gender, leaves, now, o, e) || !talent_quote(conn, person_id, company_id, o.part.role_kind, o.part.asks_minor, e)) return false;
             o.part.home_bp = at_home_bp(split_codes(genres), o.genre, o.second);
             out.push_back(std::move(o.part));
         }
