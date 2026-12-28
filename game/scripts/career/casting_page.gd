@@ -7,11 +7,15 @@ extends VBoxContainer
 # somebody really is stays hidden. Provisional (t7-plan-1, ADR 0034).
 
 const CareerTheme = preload("res://themes/career_theme.gd")
+const FilmHero = preload("res://components/film_hero.gd")
+const Icons = preload("res://components/icons.gd")
+const Meter = preload("res://components/meter.gd")
 const PersonFace = preload("res://components/person_face.gd")
+const PortraitArt = preload("res://components/portrait_art.gd")
 const OfferTerms = preload("res://scripts/career/offer_terms.gd")
 const Words = preload("res://scripts/career/film_words.gd")
 
-const WIDE := 820.0
+const WIDE := 900.0 # more than the wide layout itself needs, so that a page that gets narrower can leave it
 const ORDERS := [["fit", "Best Fit", "Known, liked, at home in this kind of film, and not far too expensive for it."], ["famous", "Most Famous", "Whom people at home know best."],
 	["cheap", "Lowest Fee", "Whoever asks least."], ["kind", "Knows the Genre", "Whoever is at home in this kind of film, and made most of them."]]
 const PRESETS := [90, 100, 115, 130]
@@ -46,7 +50,10 @@ var _scroll: ScrollContainer
 var _top: VBoxContainer
 var _tools: VBoxContainer
 var _cards: VBoxContainer
+var _film: VBoxContainer # the poster over the parts, and how many of them are filled
 var _sum: Label
+var _filled: ProgressBar
+var _drawn_wide := true
 var _title: Label
 var _orders: HFlowContainer
 var _count := 24
@@ -63,10 +70,6 @@ func setup(p_page, p_project: int, p_role: int = 0, p_person: int = 0) -> void:
 	add_theme_constant_override("separation", 10)
 	var head: HBoxContainer = page.view_head(self, "")
 	_title = head.get_node("Title")
-	_sum = CareerTheme.muted("", 13)
-	_sum.autowrap_mode = TextServer.AUTOWRAP_OFF
-	_sum.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	head.add_child(_sum)
 
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -76,10 +79,16 @@ func setup(p_page, p_project: int, p_role: int = 0, p_person: int = 0) -> void:
 	_parts_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_parts_scroll.follow_focus = true
 	body.add_child(_parts_scroll)
+	var left := VBoxContainer.new()
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left.add_theme_constant_override("separation", 8)
+	_parts_scroll.add_child(left)
+	_film = VBoxContainer.new()
+	left.add_child(_film)
 	_parts = VBoxContainer.new()
 	_parts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_parts.add_theme_constant_override("separation", 4)
-	_parts_scroll.add_child(_parts)
+	left.add_child(_parts)
 
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -111,8 +120,14 @@ func setup(p_page, p_project: int, p_role: int = 0, p_person: int = 0) -> void:
 
 
 func _fit() -> void:
-	_parts_scroll.custom_minimum_size.x = 250.0 if size.x >= WIDE else 196.0
-	_sum.visible = size.x >= WIDE
+	_parts_scroll.custom_minimum_size.x = 268.0 if _wide() else 200.0
+	if _drawn_wide != _wide() and not desk.is_empty():
+		_load_people()
+	_drawn_wide = _wide()
+
+
+func _wide() -> bool:
+	return (size.x if size.x > 0.0 else page.size.x) >= WIDE
 
 
 func _build_tools(parent: Control) -> void:
@@ -160,7 +175,7 @@ func _build_tools(parent: Control) -> void:
 	fees = _choice(row, "Fee", 150)
 	fees.add_item("Any fee")
 	fees.set_item_metadata(0, 0)
-	who_pick = _choice(row, "Women and men", 150)
+	who_pick = _choice(row, "Women and men", 172)
 	for g in Words.GENDER_FILTER:
 		who_pick.add_item(g[0])
 		who_pick.set_item_metadata(who_pick.item_count - 1, g[1])
@@ -225,10 +240,31 @@ func refresh() -> void:
 		if r.get("contract_id") != null:
 			signed += 1
 			paid += int(r.get("fee_minor", 0))
+	_show_film()
 	_sum.text = "%d of %d parts filled, fees %s" % [signed, roles.size(), page.hq.home_money_short(paid)]
+	_filled.max_value = maxi(1, roles.size())
+	_filled.value = signed
 	_render_parts()
 	_render_top()
 	_load_people()
+
+
+# The film the parts belong to, over the list of them.
+func _show_film() -> void:
+	if _sum != null:
+		return
+	var hero := FilmHero.make(String(project.get("title", "")), project.get("genre"), 66.0)
+	hero.add_theme_stylebox_override("panel", CareerTheme.make_box(CareerTheme.CLEAR, CareerTheme.CLEAR, 0, 0, 10, 10))
+	hero.row.add_theme_constant_override("separation", 12)
+	_film.add_child(hero)
+	_sum = CareerTheme.muted("", 13)
+	_sum.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+	hero.about.add_child(_sum)
+	_filled = ProgressBar.new()
+	_filled.show_percentage = false
+	_filled.custom_minimum_size = Vector2(0, 6)
+	_filled.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hero.about.add_child(_filled)
 
 
 func _role() -> Dictionary:
@@ -293,7 +329,7 @@ func _render_parts() -> void:
 		b.custom_minimum_size = Vector2(0, 54)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var state := part_state(r)
-		CareerTheme.style_button(b, "", state[1], 16)
+		_part_look(b, r, String(state[1]))
 		var label := String(_names.get(int(r.get("id", 0)), ""))
 		if r.get("character_name") != null:
 			label += ", %s" % r.get("character_name")
@@ -305,6 +341,25 @@ func _render_parts() -> void:
 	if not crew:
 		_render_add()
 	_parts_scroll.set_deferred("scroll_vertical", at)
+
+
+# Whoever has the part, or an outline of whom it is written for, and at the end the sign of how it stands.
+func _part_look(b: Button, r: Dictionary, sign: String) -> void:
+	var who := int(r.get("person_id", 0)) if r.get("contract_id") != null else (int(r.get("offer_person_id", 0)) if r.get("offer_id") != null else 0)
+	var known: Dictionary = PortraitArt.who(page.client, who) if who > 0 else {}
+	b.icon = PortraitArt.print_of(who, known["gender"], int(known["age"]), 34.0) if who > 0 else PortraitArt.nobody(String(r.get("part_gender", "")) if r.get("part_gender") != null else "", 34.0)
+	b.add_theme_constant_override("h_separation", 10)
+	for look in [["normal", CareerTheme.make_box(CareerTheme.SURFACE)], ["hover", CareerTheme.make_box(CareerTheme.CONTROL)],
+			["pressed", CareerTheme.make_box(CareerTheme.BG_PANEL, CareerTheme.ICE_PASS, 1)], ["hover_pressed", CareerTheme.make_box(CareerTheme.BG_PANEL, CareerTheme.ICE_PASS, 1)]]:
+		var box: StyleBoxFlat = look[1]
+		box.content_margin_left = 6
+		box.content_margin_right = 30
+		b.add_theme_stylebox_override(look[0], box)
+	for ink in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_hover_pressed_color", "icon_focus_color"]:
+		b.add_theme_color_override(ink, Color.WHITE if r.get("contract_id") != null or who == 0 else Color(1, 1, 1, 0.6))
+	if sign != "":
+		b.draw.connect(func() -> void: b.draw_texture(Icons.tex(sign, 16), Vector2(b.size.x - 23.0, (b.size.y - 16.0) * 0.5),
+			{"check": CareerTheme.ICE_PASS, "warning": CareerTheme.AMBER_WARN}.get(sign, CareerTheme.TEXT_MUTED)))
 
 
 ## What the line of a part says, and its sign.
@@ -466,11 +521,12 @@ func _render_signed(r: Dictionary) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	card.add_child(row)
-	row.add_child(PersonFace.make(String(r.get("person_name", "")), int(r.get("person_id", 0))))
+	row.add_child(PersonFace.of(page.client, int(r.get("person_id", 0)), String(r.get("person_name", "")), 88.0))
 	var v := VBoxContainer.new()
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(v)
-	v.add_child(CareerTheme.heading("%s has signed" % r.get("person_name", ""), 17))
+	v.add_child(CareerTheme.heading("%s has signed" % r.get("person_name", ""), 20))
 	var share := int(r.get("share_bp", 0)) if r.get("share_bp") != null else 0
 	v.add_child(CareerTheme.muted("A fee of %s%s." % [page.money(int(r.get("fee_minor", 0))), OfferTerms.share_short(share, String(r.get("share_from", "")) if share > 0 else "")], 13))
 	_render_next()
@@ -478,13 +534,24 @@ func _render_signed(r: Dictionary) -> void:
 
 func _render_waiting(r: Dictionary) -> void:
 	var who := String(r.get("offer_person_name", ""))
+	var card := CareerTheme.panel()
+	_top.add_child(card)
+	var beside := HBoxContainer.new()
+	beside.add_theme_constant_override("separation", 14)
+	card.add_child(beside)
+	beside.add_child(PersonFace.of(page.client, int(r.get("offer_person_id", 0)), who, 88.0))
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	v.add_theme_constant_override("separation", 8)
+	beside.add_child(v)
 	if r.get("counter_round") != null:
-		page._render_counter(r, String(project.get("title", "")), _top)
+		page._render_counter(r, String(project.get("title", "")), v)
 	else:
-		_top.add_child(CareerTheme.muted("%s has your offer of %s and is thinking about it. Answers come within days: go on with the other parts, or move time with the buttons at the bottom." % [who, page.money(int(r.get("offer_fee_minor", 0)))], 13))
+		v.add_child(CareerTheme.muted("%s has your offer of %s and is thinking about it. Answers come within days: go on with the other parts, or move time with the buttons at the bottom." % [who, page.money(int(r.get("offer_fee_minor", 0)))], 13))
 	var row := HFlowContainer.new()
 	row.add_theme_constant_override("h_separation", 8)
-	_top.add_child(row)
+	v.add_child(row)
 	var back := Button.new()
 	back.text = "Withdraw Offer"
 	var offer := int(r.get("offer_id", 0))
@@ -580,15 +647,24 @@ func _card(x: Dictionary) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	box.add_child(row)
-	row.add_child(PersonFace.make(String(x.get("name", "")), id))
+	var face := PersonFace.make(String(x.get("name", "")), id, (68.0 if not open else 92.0) if _wide() else (56.0 if not open else 68.0), x.get("gender"), int(x.get("age", 35)))
+	face.dimmed = problem != ""
+	row.add_child(face)
 	var about := VBoxContainer.new()
 	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	about.add_theme_constant_override("separation", 1)
+	about.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	about.add_theme_constant_override("separation", 2)
 	row.add_child(about)
 	var who := CareerTheme.heading(String(x.get("name", "")), 17, CareerTheme.TEXT_PRIMARY if problem == "" else CareerTheme.TEXT_MUTED)
 	CareerTheme.one_line(who)
 	about.add_child(who)
-	about.add_child(CareerTheme.muted(facts(x), 12))
+	about.add_child(CareerTheme.muted(facts(x), 13))
+	var known := HFlowContainer.new()
+	known.add_theme_constant_override("h_separation", 16)
+	about.add_child(known)
+	known.add_child(Meter.make("Fame", int(x.get("fame", 0)) / 100, problem != ""))
+	if int(x.get("score", -1)) >= 0:
+		known.add_child(Meter.make("Audiences", int(x.get("score", 0)), problem != ""))
 	var home: String = Words.home_words(int(x.get("home_bp", 0)))
 	var special := CareerTheme.muted("%s, specialises in %s.%s" % [Words.gender_word(x.get("gender")), x.get("specialities", ""), " %s." % home if home != "" else ""], 12)
 	special.name = "Specialities"
@@ -630,6 +706,8 @@ func _card(x: Dictionary) -> void:
 	CareerTheme.style_button(star, "primary" if wished else "ghost", "star", 18)
 	star.pressed.connect(func() -> void: page.hq.toggle_wish(id, String(x.get("name", "")), not wished))
 	row.add_child(star)
+	if not _wide(): # the fee stands over the button, so that the name has room
+		row.move_child(star, 2)
 	if problem != "":
 		return
 	var pick := Button.new()
@@ -638,7 +716,10 @@ func _card(x: Dictionary) -> void:
 	pick.custom_minimum_size = Vector2(84, 40)
 	pick.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	pick.pressed.connect(func() -> void: choose_person(0 if open else id))
-	row.add_child(pick)
+	if _wide():
+		row.add_child(pick)
+	else:
+		asks.add_child(pick)
 	card.mouse_filter = Control.MOUSE_FILTER_PASS
 	card.gui_input.connect(func(e: InputEvent) -> void:
 		if e is InputEventMouseButton and not e.pressed and e.button_index == MOUSE_BUTTON_LEFT and not open and Rect2(Vector2.ZERO, card.size).has_point(e.position):
@@ -647,21 +728,19 @@ func _card(x: Dictionary) -> void:
 		_render_offer(box, x)
 
 
-## "Fame 81, age 41, India. 19 films, audiences 71 of 100; 5 of this kind, 74."
+## "Age 41, India. 19 films; 5 of this kind, audiences 74 of 100." Fame and the score of all films stand beside it.
 static func facts(x: Dictionary) -> String:
-	var text := "Fame %d, age %d, %s." % [int(x.get("fame", 0)) / 100, int(x.get("age", 0)), x.get("market_name", "")]
+	var text := "Age %d, %s." % [int(x.get("age", 0)), x.get("market_name", "")]
 	var films := int(x.get("films", 0))
 	if films == 0:
 		return text + " No film yet."
 	text += " %d film%s" % [films, "" if films == 1 else "s"]
-	if int(x.get("score", -1)) >= 0:
-		text += ", audiences %d of 100" % int(x.get("score", 0))
 	var kind := int(x.get("kind_films", 0))
 	if kind == 0:
 		return text + "; none of this kind."
 	text += "; %d of this kind" % kind
 	if int(x.get("kind_score", -1)) >= 0:
-		text += ", %d" % int(x.get("kind_score", 0))
+		text += ", audiences %d of 100" % int(x.get("kind_score", 0))
 	return text + "."
 
 
@@ -725,8 +804,13 @@ func _render_offer(box: VBoxContainer, x: Dictionary) -> void:
 		b.button_pressed = pct == 100
 		b.text = "%s\n%s" % [page.hq.home_money_short(asks * pct / 100), Words.chance_word(chance_bp(pct))]
 		b.tooltip_text = "%d%% of what they ask: %s" % [pct, page.money(asks * pct / 100)]
-		b.custom_minimum_size = Vector2(118, 54)
+		b.custom_minimum_size = Vector2(118, 60)
 		b.set_meta("pct", pct)
+		var chance := chance_bp(pct)
+		b.draw.connect(func() -> void: # how likely the answer is yes, along the foot of the button
+			var foot := Rect2(8, b.size.y - 6, b.size.x - 16, 3)
+			b.draw_rect(foot, CareerTheme.BG_DEEP)
+			b.draw_rect(Rect2(foot.position, Vector2(foot.size.x * chance / 10000.0, 3)), CareerTheme.ICE_PASS if chance >= 7000 else (CareerTheme.TEXT_MUTED if chance >= 4500 else CareerTheme.AMBER_WARN)))
 		b.pressed.connect(func() -> void: fee_pct.value = pct)
 		quick.add_child(b)
 	var row := HFlowContainer.new()

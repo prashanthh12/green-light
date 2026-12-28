@@ -1089,7 +1089,7 @@ func next_steps(projects: Array = _newest_projects()) -> Array:
 			"release_ready":
 				if not releasing.has(pid):
 					steps.append({"text": "%s is finished: plan its release." % title,
-						"page": "Productions", "button": "Plan Release", "project_id": pid})
+						"page": "Productions", "button": "Plan Release", "view": "release", "project_id": pid})
 					var premium := _format_names(pid, "can_order", 80)
 					if premium != "":
 						steps.append({"text": "%s could also play in %s if you order the masters." % [title, premium],
@@ -1311,6 +1311,8 @@ func _follow_step(st: Dictionary) -> void:
 		_productions.open_casting(selected_project_id)
 	elif _productions != null and String(st.get("view", "")) == "new_film":
 		_productions.open_new_film()
+	elif _productions != null and String(st.get("view", "")) == "release":
+		_productions.open_release_plan(selected_project_id)
 	elif _productions != null and String(st.get("view", "")) == "dubs":
 		_productions.open_dubs(selected_project_id, String(st.get("title", "")))
 	if int(st.get("cinebook_run", 0)) > 0:

@@ -134,7 +134,8 @@ const TOPICS := [
 		"- You decide whether a part is for a woman, for a man or for anyone. People work a little better in a kind of film they specialise in; Specialists only shows just them.",
 		"- How It Is Made decides what the film costs. Four things count: the crew, the sets, the places and the days. Nothing is spent before the green light.",
 		"- Films come in six sizes, from tiny to giant. Large ones look better, need more people in the cinemas, and lose more when they fail.",
-		"- Further down come the script, visual effects, posters and trailers, cinema formats, dubbed versions, and the release.",
+		"- Further down come the script, visual effects, posters and trailers, cinema formats and dubbed versions.",
+		"- When a film is finished, Plan Release opens a page with the coming Fridays and a map of the world. A dot under a day is a film that opens at home then, an amber dot one of the same genre. Press a country on the map to open there or to leave it out; its card below says what the distributor expects.",
 		"- Abroad people read subtitles unless you have the film dubbed into their language. More of them come to a dubbed film. Order dubs while the film is edited, so that they are ready for the opening.",
 		"- A film without money is suspended. It goes on when there is money again."]},
 	{"key": "Franchises", "title": "Franchises", "group": "The pages", "page": "Franchises", "text": [
