@@ -136,20 +136,21 @@ func _open() -> void:
 	_detail_tables = []
 	_entries = null
 	bank = null
-	_scroll = ScrollContainer.new()
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var inner := VBoxContainer.new()
-	inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	inner.add_theme_constant_override("separation", 12)
-	_scroll.add_child(inner)
 	_top = VBoxContainer.new()
 	_top.add_theme_constant_override("separation", 12)
-	if section == "Transactions":
+	if section == "Transactions": # its table scrolls by itself
+		_scroll = null
 		_body.add_child(_top)
 		_build_transactions()
 	else:
+		_scroll = ScrollContainer.new()
+		_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		_body.add_child(_scroll)
+		var inner := VBoxContainer.new()
+		inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		inner.add_theme_constant_override("separation", 12)
+		_scroll.add_child(inner)
 		inner.add_child(_top)
 		match section:
 			"Movie Finances":
@@ -1011,7 +1012,7 @@ func show_statements(ownership: int, look: bool = false) -> void:
 	if look:
 		await get_tree().process_frame
 		await get_tree().process_frame
-		if _top.get_child_count() > 0:
+		if _top.get_child_count() > 0 and _scroll != null:
 			_scroll.scroll_vertical = int((_top.get_child(-1) as Control).position.y)
 
 

@@ -760,7 +760,7 @@ namespace greenlight::application::career
         }
 
         CommandResult r;
-        auto record = [&](bool in_transaction) -> bool
+        auto write_record = [&](std::string* why) -> bool
         {
             r.result_json = "{\"status\":\"" + r.status + "\",\"revision\":" + std::to_string(r.revision) +
                             ",\"minute\":" + std::to_string(r.current_minute) +
@@ -777,8 +777,12 @@ namespace greenlight::application::career
             pcmd.result_json = r.result_json;
             pcmd.revision = r.revision;
             pcmd.at_minute = r.current_minute;
+            return pc::insert_processed_command(writer_, pcmd, why);
+        };
+        auto record = [&](bool in_transaction) -> bool
+        {
             if (!in_transaction && !writer_.execute("BEGIN IMMEDIATE;")) return fail(&e, writer_.last_error());
-            if (!pc::insert_processed_command(writer_, pcmd, &e))
+            if (!write_record(&e))
             {
                 writer_.execute("ROLLBACK;");
                 return false;
@@ -802,7 +806,17 @@ namespace greenlight::application::career
             }
             PausePolicy policy;
             policy.stop_on_inbox = cmd.stop_on_inbox;
-            const AdvanceOutcome outcome = calendar_.advance_until(writer_, cmd.target_minute, policy, cancel_requested, progress);
+            // The record goes into the last commit of the time itself (T7.12), so the two can never part.
+            bool recorded = false;
+            const auto at_end = [&](const AdvanceOutcome& reached, const pc::CareerState& at, std::string* why)
+            {
+                r.revision = at.revision;
+                r.current_minute = at.current_minute;
+                r.events_processed = reached.events_processed;
+                r.status = advance_status_name(reached.status);
+                return recorded = write_record(why);
+            };
+            const AdvanceOutcome outcome = calendar_.advance_until(writer_, cmd.target_minute, policy, cancel_requested, progress, at_end);
             pc::CareerState after;
             pc::read_career_state(writer_, after, nullptr);
             r.revision = after.revision;
@@ -817,7 +831,7 @@ namespace greenlight::application::career
                 return r; // not recorded: the same command may be retried
             }
             r.ok = true;
-            if (!record(false))
+            if (!recorded && !record(false)) // a decision was waiting before time could move at all
             {
                 r.ok = false;
                 r.status = "failed";

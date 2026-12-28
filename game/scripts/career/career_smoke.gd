@@ -53,9 +53,21 @@ func run(p_app) -> void:
 			_keep = true
 	var started := Time.get_ticks_msec()
 	await _run_all()
+	await _run_leftovers()
 	print("\n%d/%d career smoke checks passed (%d ms)" % [_passed, _passed + _failed, Time.get_ticks_msec() - started])
 	client.shutdown()
 	get_tree().quit(_failed)
+
+
+# T7.12: a page that makes something and never shows it leaves it in memory every time it is opened.
+func _run_leftovers() -> void:
+	await _frames(5)
+	var left := PackedStringArray()
+	for id in Node.get_orphan_node_ids(): # empty in a release build
+		var node := instance_from_id(id) as Node
+		if node != null and node.get_parent() == null and not node.is_queued_for_deletion():
+			left.append("%s %s (%d inside)" % [node.get_class(), node.name, node.get_child_count(true)])
+	_check("GD-T7-054", "the pages that were open leave nothing behind", left.is_empty(), "%d: %s" % [left.size(), ", ".join(left.slice(0, 12))])
 
 
 func _check(id: String, title: String, ok: bool, detail: String = "") -> void:
@@ -5639,7 +5651,7 @@ func _crowded_finances(hq, scale: float, picture: String, film: int = 0) -> Pack
 					crowded.append("%s has %d of %d for '%s'" % [at, int(l.size.x), int(needs), l.text])
 		var name := "%s_%s_%d" % [picture, "one_movie" if view is int else String(view).to_lower().replace(" ", "_"), int(scale * 100.0)]
 		await _shot(name)
-		if not page._scroll.is_inside_tree():
+		if page._scroll == null: # Transactions: its table scrolls by itself
 			continue
 		var bar: VScrollBar = page._scroll.get_v_scroll_bar()
 		if bar.max_value > bar.page + 4.0:

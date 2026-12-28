@@ -15,6 +15,7 @@ const NewCareerScreen = preload("res://scripts/career/new_career_screen.gd")
 const LoadScreen = preload("res://scripts/career/load_screen.gd")
 const HqScreen = preload("res://scripts/career/hq_screen.gd")
 const CareerSmoke = preload("res://scripts/career/career_smoke.gd")
+const CareerProfile = preload("res://scripts/career/career_profile.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const SettingsDialog = preload("res://scripts/career/settings_dialog.gd")
 const HelpDialog = preload("res://scripts/career/help_dialog.gd")
@@ -135,6 +136,12 @@ func _ready() -> void:
 		smoke.run.call_deferred(self)
 		return
 	show_main_menu()
+	if "--career-profile" in args:
+		if DisplayServer.get_name() != "headless":
+			await RenderingServer.frame_post_draw # the menu is on the screen
+		var profile = CareerProfile.new()
+		add_child(profile)
+		profile.run(self, Time.get_ticks_msec())
 
 
 # Reads how much of each edge the camera hole of a phone takes.

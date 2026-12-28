@@ -134,7 +134,8 @@ namespace greenlight::application::career
         std::int64_t target_minute,
         const PausePolicy& policy,
         const std::atomic<bool>* cancel_requested,
-        const AdvanceProgress& progress
+        const AdvanceProgress& progress,
+        const AdvanceEnd& at_end
     ) const
     {
         AdvanceOutcome out;
@@ -197,6 +198,23 @@ namespace greenlight::application::career
             return out;
         };
 
+        auto finish = [&](AdvanceStatus status) -> bool
+        {
+            out.status = status;
+            out.reached_minute = state.current_minute;
+            if (at_end)
+            {
+                if (!in_txn && !conn.execute("BEGIN IMMEDIATE;"))
+                {
+                    out.error = conn.last_error();
+                    return false;
+                }
+                in_txn = true;
+                if (!at_end(out, state, &out.error)) return false;
+            }
+            return commit_group();
+        };
+
         auto rollback_batch_fail = [&](std::string why)
         {
             // Undo only the failing minute, keep (and commit) the minutes before it.
@@ -215,9 +233,7 @@ namespace greenlight::application::career
         {
             if (cancel_requested != nullptr && cancel_requested->load(std::memory_order_acquire))
             {
-                if (!commit_group()) return fail_outside_batch(out.error);
-                out.status = AdvanceStatus::Cancelled;
-                out.reached_minute = state.current_minute;
+                if (!finish(AdvanceStatus::Cancelled)) return fail_outside_batch(out.error);
                 return out;
             }
 
@@ -293,17 +309,16 @@ namespace greenlight::application::career
 
             const double held_ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - txn_started).count();
-            if (pause != AdvanceStatus::Completed || held_ms >= kGroupWallMs || batches_in_txn >= kGroupMaxBatches)
+            if (pause != AdvanceStatus::Completed)
+            {
+                if (!finish(pause)) return fail_outside_batch(out.error);
+            }
+            else if (held_ms >= kGroupWallMs || batches_in_txn >= kGroupMaxBatches)
             {
                 if (!commit_group()) return fail_outside_batch(out.error);
             }
             if (progress) progress(state.current_minute, out.events_processed);
-
-            if (pause != AdvanceStatus::Completed)
-            {
-                out.status = pause;
-                return out;
-            }
+            if (pause != AdvanceStatus::Completed) return out;
         }
 
         if (state.current_minute < target_minute)
@@ -322,9 +337,7 @@ namespace greenlight::application::career
             std::string write_error;
             if (!persistence::career::write_career_progress(conn, state, &write_error)) return fail_outside_batch(write_error);
         }
-        if (!commit_group()) return fail_outside_batch(out.error);
-        out.reached_minute = state.current_minute;
-        out.status = AdvanceStatus::Completed;
+        if (!finish(AdvanceStatus::Completed)) return fail_outside_batch(out.error);
         if (progress) progress(state.current_minute, out.events_processed);
         return out;
     }

@@ -100,6 +100,8 @@ namespace greenlight::application::career
 
     using EventHandler = std::function<bool(EventContext&, std::string*)>;
     using AdvanceProgress = std::function<void(std::int64_t reached_minute, std::int64_t events_processed)>;
+    /** Writes what belongs to the end of an advance into its last transaction; `state` is where the career stands then. */
+    using AdvanceEnd = std::function<bool(const AdvanceOutcome& outcome, const persistence::career::CareerState& state, std::string* error_message)>;
 
     /**
      * Deterministic event calendar (TDD §8).
@@ -113,6 +115,10 @@ namespace greenlight::application::career
      * always leaves the career at a committed event boundary. A pending blocking decision stops time
      * before anything else is applied; an event that raises one stops the
      * batch right after itself.
+     *
+     * at_end joins the last transaction (T7.12): a day is one commit, and one
+     * wait for the disk, instead of two. It runs for every end but a failure;
+     * when it fails itself, that transaction is undone.
      */
     class CareerCalendar
     {
@@ -133,7 +139,8 @@ namespace greenlight::application::career
             std::int64_t target_minute,
             const PausePolicy& policy,
             const std::atomic<bool>* cancel_requested = nullptr,
-            const AdvanceProgress& progress = AdvanceProgress()
+            const AdvanceProgress& progress = AdvanceProgress(),
+            const AdvanceEnd& at_end = AdvanceEnd()
         ) const;
 
     private:

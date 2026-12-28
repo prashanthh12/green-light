@@ -716,7 +716,8 @@ func _page_home(page: VBoxContainer) -> void:
 	slate_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slate_box.add_theme_constant_override("separation", 10)
 	top.add_child(slate_box)
-	_home_slate(slate_box)
+	var projects := _newest_projects()
+	_home_slate(slate_box, projects)
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.custom_minimum_size = Vector2(400, 0)
@@ -728,7 +729,7 @@ func _page_home(page: VBoxContainer) -> void:
 	cols.add_theme_constant_override("separation", 14)
 	page.add_child(cols)
 	var todo := _home_panel(cols, "Next steps", 1.55)
-	var steps := next_steps()
+	var steps := next_steps(projects)
 	for i in steps.size():
 		_home_step(todo, steps[i], i > 0)
 	if steps.is_empty():
@@ -853,11 +854,15 @@ func hide_first_steps() -> void:
 	_refresh_page()
 
 
+# The studio's newest projects of every stage, one answer for all of Home.
+func _newest_projects() -> Array:
+	return client.query({"kind": "projects", "role": "", "limit": 100}).get("rows", [])
+
+
 # The studio's films as posters, newest first; pressing one opens it.
-func _home_slate(page: VBoxContainer) -> void:
+func _home_slate(page: VBoxContainer, projects: Array) -> void:
 	page.add_child(CareerTheme.heading("Your films", 22))
-	var films: Array = client.query({"kind": "projects", "role": "", "sort": "created", "ascending": false, "limit": 40}).get("rows", []).filter(
-		func(p) -> bool: return String(p.get("stage", "")) != "cancelled")
+	var films: Array = projects.slice(0, 40).filter(func(p: Dictionary) -> bool: return String(p.get("stage", "")) != "cancelled")
 	var strip := HBoxContainer.new()
 	strip.add_theme_constant_override("separation", 18)
 	if films.is_empty():
@@ -1022,7 +1027,7 @@ func seats_step(run: Dictionary) -> Dictionary:
 		"cinebook_run": int(run.get("id", 0)), "tab": CineBookPage.TABS[1], "warn": true}
 
 
-func next_steps() -> Array:
+func next_steps(projects: Array = _newest_projects()) -> Array:
 	var steps: Array = []
 	var pitches := int(client.query({"kind": "pitches", "role": "pending", "limit": 1}).get("total", 0))
 	if pitches > 0:
@@ -1043,7 +1048,6 @@ func next_steps() -> Array:
 			steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
 		else:
 			steps.append({"text": text, "page": "CineBook", "button": "CineBook", "cinebook_run": int(r.get("id", 0)), "tab": CineBookPage.TABS[2 if status == "planned" else 0]})
-	var projects: Array = client.query({"kind": "projects", "role": "", "limit": 100}).get("rows", [])
 	var films: Array = client.query({"kind": "license_films", "limit": 50}).get("rows", [])
 	for f in films:
 		# A film that opens on a platform has found its release.
@@ -1165,11 +1169,12 @@ func _rights_steps(steps: Array, films: Array) -> void:
 		steps.append({"text": "%s has made an offer for the %s rights of %s, open until %s." % [n.get("other_name", ""),
 			String(RightsPage.KIND_LABELS.get(String(n.get("kind", "")), "")).to_lower(), n.get("title", ""), n.get("expires_at_date", "")],
 			"page": "Other Rights", "button": "See Offer", "movie_id": int(n.get("movie_id", 0))})
-	for f in films:
+	if not films.any(func(f: Dictionary) -> bool: return String(f.get("stage", "")) == "catalogue"):
+		return
+	for f in client.query({"kind": "rights_films", "limit": 50}).get("rows", []): # the same films in the same order, with their other rights
 		if String(f.get("stage", "")) != "catalogue":
 			continue
-		var r: Array = client.query({"kind": "rights_films", "entity_id": int(f.get("id", 0)), "limit": 1}).get("rows", [])
-		if not r.is_empty() and int(r[0].get("tv_deals", 0)) == 0 and r[0].get("music_holder") == null and r[0].get("goods_holders") == null and int(r[0].get("talks", 0)) == 0:
+		if int(f.get("tv_deals", 0)) == 0 and f.get("music_holder") == null and f.get("goods_holders") == null and int(f.get("talks", 0)) == 0:
 			steps.append({"text": "%s could also earn from television, its music and merchandise." % f.get("title", ""), "page": "Other Rights", "button": "Sell Rights",
 				"movie_id": int(f.get("id", 0))})
 			return

@@ -29,6 +29,8 @@
  * and its cost was chosen: remove_film_plan.
  * And before T7.10 nobody had a wishlist, no film a total for all countries and
  * no phase was announced: remove_wishes.
+ * And before T7.12 some rows were found by reading whole tables:
+ * remove_faster_lookups. Nothing in the world is different.
  * And before T7.11 nobody was said to be a woman or a man, and nobody was at
  * home in a kind of film: remove_people_traits. What learned people made of
  * their films stays as it was.
@@ -119,10 +121,25 @@ namespace older_saves
         }
     }
 
+    /** Takes the indexes of T7.12 out of a closed career, which is one of schema 27 then. */
+    template <class Connection>
+    bool remove_faster_lookups(Connection& c, std::string* why)
+    {
+        for (const char* sql : {"BEGIN IMMEDIATE;", "DROP INDEX commitment_open_by_project;", "DROP INDEX scheduled_event_by_subject;", "DROP INDEX exhibition_agreement_showing;", "DROP INDEX news_item_front;",
+                                "DELETE FROM migration_history WHERE version=28;", "PRAGMA user_version=27;", "COMMIT;"})
+        {
+            if (c.execute(sql)) continue;
+            *why = "remove the lookups of T7.12: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        return true;
+    }
+
     /** Takes gender and specialities out of a closed career, which is one of schema 26 then. */
     template <class Connection>
     bool remove_people_traits(Connection& c, std::string* why)
     {
+        if (!remove_faster_lookups(c, why)) return false;
         for (const char* sql : {"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE person_speciality;", "ALTER TABLE person DROP COLUMN gender;", "ALTER TABLE project_role DROP COLUMN part_gender;",
                                 "ALTER TABLE story_character DROP COLUMN gender;", "DELETE FROM rule_version WHERE id=39;", "DELETE FROM migration_history WHERE version=27;", "PRAGMA user_version=26;", "COMMIT;", "PRAGMA foreign_keys=ON;"})
         {

@@ -544,6 +544,8 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 - `person.gender` (`female` or `male`): set for everybody when a career is made or opened. `project_role.part_gender`: who a part is written for, empty for anyone. `story_character.gender`: who a character of a series is, empty until somebody played it or the player chose.
 - `person_speciality(person_id, genre_code, place, since)`: one to three genres for each person, `place` 1 first. Rows are only added.
 
+**Faster lookups (T7.12, migration `028_faster_lookups.sql`, ADR 0037):** four indexes and no new data. `commitment_open_by_project` (what a film has still to pay), `scheduled_event_by_subject` (the event of one edition or deal), `exhibition_agreement_showing` (chains that show something now) and `news_item_front` (a page of the news). The views `public_release` and `movie_market_run` are for questions about all films. For one film, `career_queries.cpp` asks the tables behind them.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |

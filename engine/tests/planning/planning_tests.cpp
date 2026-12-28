@@ -1167,7 +1167,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 27 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=37;") == 1, "upgraded to schema 25");
+        CHECK(scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=37;") == 1, "upgraded to schema 25");
         CHECK(scalar(c, "SELECT count(*) FROM shoot_plan WHERE project_id=" + n(film) + " AND crew_level=2 AND sets_level=2 AND places_level=2 AND planned_at IS NULL;") == 1 && scalar(c, "SELECT count(*) FROM shoot_plan;") == 1,
               "the film that is only an idea has a plan now, the other one stays as it was");
         CHECK(scalar(c, "SELECT production_budget_minor FROM project_plan WHERE project_id=" + n(film) + ";") == budget && scalar(c, "SELECT shooting_days FROM project_plan WHERE project_id=" + n(film) + ";") == ac::usual_days(2), "of the size it had");
