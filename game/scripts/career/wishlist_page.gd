@@ -200,7 +200,7 @@ func _wish_card(w: Dictionary) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	box.add_child(row)
-	row.add_child(PersonFace.make(String(w.get("name", "")), id))
+	row.add_child(PersonFace.of(client, id, String(w.get("name", "")), 60.0))
 	var about := VBoxContainer.new()
 	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	about.add_theme_constant_override("separation", 1)

@@ -1,8 +1,8 @@
 extends Control
 
 # Where a film is on its way to the screen: one segment per stage, filled as
-# far as it has come. The stage it is in now is named; the rest name
-# themselves on hover.
+# far as it has come. Every stage is named where there is room for the names;
+# in a narrow place only the one it is in now, and the rest on hover.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 
@@ -75,4 +75,13 @@ func _draw() -> void:
 	if now >= 0 and now < n:
 		text = STAGES[now][1] if names.is_empty() else names[now]
 		x = clampf(now * (w + gap), 0.0, maxf(0.0, size.x - font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x))
+		var all: Array = STAGES.map(func(s: Array) -> String: return s[1]) if names.is_empty() else Array(names)
+		for points in [13, 12]:
+			if not all.all(func(t: String) -> bool: return font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x <= w + gap - 2.0):
+				continue
+			for i in n:
+				draw_string_outline(font, Vector2(i * (w + gap), 26), all[i], HORIZONTAL_ALIGNMENT_LEFT, -1, points, 4, Color(CareerTheme.BG_DEEP, 0.55)) # it can lie on a film's picture
+				draw_string(font, Vector2(i * (w + gap), 26), all[i], HORIZONTAL_ALIGNMENT_LEFT, -1, points, CareerTheme.ICE_PASS if i == now else (CareerTheme.TEXT_PRIMARY if i < now else CareerTheme.TEXT_MUTED))
+			return
+	draw_string_outline(font, Vector2(x, 27), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, 4, Color(CareerTheme.BG_DEEP, 0.55))
 	draw_string(font, Vector2(x, 27), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, col)

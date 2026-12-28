@@ -17,6 +17,15 @@ const PARTS := [
 ]
 
 
+# The way of a film to the screen, as its pages show it (T7.15).
+const MAKING := ["Idea", "Script and cast", "Pre-production", "Shooting", "Post-production", "Release", "In cinemas"]
+
+
+## Which of these steps a film in this stage is at.
+static func making_step(stage: String) -> int:
+	return {"development": 1, "preproduction": 2, "shooting": 3, "postproduction": 4, "release_ready": 5, "released": 6, "catalogue": 7}.get(stage, 0)
+
+
 # T7.11: who somebody is, and whom a part in front of the camera is written for.
 const GENDERS := {"female": "Female", "male": "Male"}
 const GENDER_FILTER := [["Women and men", ""], ["Women", "female"], ["Men", "male"]]

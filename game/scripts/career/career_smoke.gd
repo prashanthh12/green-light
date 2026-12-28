@@ -16,6 +16,9 @@ const LoadScreen = preload("res://scripts/career/load_screen.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const CareerTheme = preload("res://themes/career_theme.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
+const PersonCard = preload("res://components/person_card.gd")
+const PortraitArt = preload("res://components/portrait_art.gd")
+const ScoreRing = preload("res://components/score_ring.gd")
 const SMOKE_DIR := "user://careers_smoke"
 const SAVES_DIR := "user://careers_smoke_saves"
 const EXPORT_PATH := "user://careers_smoke_exports/smoke.glcareer"
@@ -566,7 +569,7 @@ func _run_t4(uuid: String) -> void:
 	await _frames(3)
 	await _shot("40_plan_release")
 	var assignments: Array = []
-	for entry in prod._release_lines:
+	for entry in prod.release_page().lines:
 		var dists: OptionButton = entry["distributors"]
 		if dists.item_count == 0:
 			continue
@@ -574,12 +577,12 @@ func _run_t4(uuid: String) -> void:
 		if bool(q.get("accepts", false)):
 			assignments.append({"market_id": int(entry["market_id"]), "distributor_id": int(dists.get_item_metadata(dists.selected))})
 	# A film that opens in autumn is still in cinemas when the year's award entries close: the checks below need the year after.
-	var release_at := int(prod._release_date.get_item_metadata(0))
-	for i in prod._release_date.item_count:
+	var release_at := int(prod.release_page().date.get_item_metadata(0))
+	for i in prod.release_page().date.item_count:
 		if String(native.describe_minute(release_at).get("date", "")).substr(5, 2) in ["09", "10", "11", "12"]:
-			release_at = int(prod._release_date.get_item_metadata(i))
-	var lines := int(prod._release_lines.size())
-	prod._release_dialog.hide()
+			release_at = int(prod.release_page().date.get_item_metadata(i))
+	var lines := int(prod.release_page().lines.size())
+	prod.close_view()
 	var rival: Array = client.query({"kind": "industry_projects", "limit": 1}).get("rows", [])
 	var rival_quote: Dictionary = native.get_distribution_quote(int(rival[0].get("id", 0)) if not rival.is_empty() else 0, hq._home_market_id(), 1)
 	r = await _wait(client.studio_command("plan_release", {"project_id": project, "release_at": release_at, "assignments": assignments}, _cb))
@@ -882,6 +885,103 @@ func _dialog_fits(d: Window) -> bool:
 	return d.visible and d.position.x >= 0 and d.position.y >= 0 and d.position.x + d.size.x <= view.x + 0.5 and d.position.y + d.size.y <= view.y + 0.5
 
 
+# The release plan is a page (T7.15): nothing of it is wider than its place, and the button that plans it is in reach.
+func _plan_fits(hq) -> bool:
+	var plan = hq._productions.release_page()
+	if plan == null:
+		return false
+	return hq.layout_fits() and plan._scroll.get_child(0).get_combined_minimum_size().x <= plan._scroll.size.x + 0.5 \
+		and get_tree().root.get_visible_rect().encloses(plan.plan_btn.get_global_rect())
+
+
+# The score that a ring with this caption shows, or -1.
+func _score_of(under: Node, caption: String) -> int:
+	for c in under.find_children("*", "VBoxContainer", true, false):
+		if c is ScoreRing and c.caption == caption and not c.is_queued_for_deletion() and c.is_visible_in_tree():
+			return c.score
+	return -1
+
+
+# What the release page draws is what the engine says (T7.15): the films under each Friday, the lights on the map, and a press on a country.
+func _release_plan_shows(hq, project: int) -> void:
+	var faults: PackedStringArray = []
+	hq._follow_step({"page": "Productions", "view": "release", "project_id": project})
+	await _frames(3) # the map needs its size before it can be pressed
+	var plan = hq._productions.release_page()
+	if plan == null:
+		_check("GD-T7-061", "Home leads to the release page", false)
+		return
+	var home := int(hq._home_market_id())
+	var booked := {}
+	for r in client.query({"kind": "release_calendar", "market_id": home, "limit": 500}).get("rows", []):
+		var on := String(client.native.describe_minute(int(r.get("release_at", 0))).get("date", "")).substr(0, 10)
+		booked[on] = int(booked.get(on, 0)) + 1
+	for i in plan.date.item_count:
+		var d: Dictionary = plan.date.day(i)
+		var info: Dictionary = client.native.describe_minute(int(d["minute"]))
+		if not String(info.get("long_date", "")).begins_with("Friday") or String(info.get("date", "")).substr(0, 10) != d["date"] or (d["crowd"] as Array).size() != int(booked.get(d["date"], 0)):
+			faults.append("%s: %d films, booked %d" % [d["date"], (d["crowd"] as Array).size(), int(booked.get(d["date"], 0))])
+	if plan._map.lights.size() != hq._markets.size():
+		faults.append("%d lights for %d countries" % [plan._map.lights.size(), hq._markets.size()])
+	# Every country can be pressed where its light stands, and nothing else answers for it.
+	for entry in plan.lines:
+		var before: bool = entry["check"].button_pressed
+		if entry["check"].disabled:
+			continue
+		var press := InputEventMouseButton.new()
+		press.button_index = MOUSE_BUTTON_LEFT
+		press.pressed = true
+		press.position = plan._map.place_of(entry["code"])
+		plan._map._gui_input(press)
+		if entry["check"].button_pressed == before:
+			faults.append("%s does not answer" % entry["name"])
+		var q: Dictionary = client.native.get_distribution_quote(project, int(entry["market_id"]), int(entry["distributors"].get_item_metadata(entry["distributors"].selected)))
+		for x in plan._map.lights:
+			if int(x["id"]) == int(entry["market_id"]) and int(x["state"]) != (0 if not entry["check"].button_pressed else (1 if bool(q.get("accepts", false)) else 2)):
+				faults.append("%s is lit as %d" % [entry["name"], int(x["state"])])
+		entry["check"].button_pressed = before
+	_check("GD-T7-061", "the release page counts the films of every Friday, lights each country as its distributor answers, and opens or leaves a country at a press on the map", faults.is_empty() and plan.date.item_count >= 24,
+		"%d Fridays; %s" % [plan.date.item_count, "; ".join(faults)])
+
+
+# Hardly any two people look alike; a face is the same everywhere, and it greys with the years.
+func _faces_hold() -> void:
+	var seen := {}
+	for i in 400:
+		seen[PortraitArt.svg(1 + i, "female" if i % 2 == 0 else "male", 35)] = true
+	var again: bool = PortraitArt.svg(77, "female", 35) == PortraitArt.svg(77, "female", 35)
+	var ages: bool = PortraitArt.svg(77, "female", 30) != PortraitArt.svg(77, "female", 66)
+	_check("GD-T7-062", "hardly any two people share a headshot; it stays the same and ages with them", seen.size() >= 396 and again and ages, "%d different faces of 400, same again %s, ages %s" % [seen.size(), again, ages])
+
+
+# The headshots in a film's profile (T7.15): one for each credit, in the same order, and each leads to that person and back.
+func _cast_opens(hq, movie: int) -> void:
+	var faults: PackedStringArray = []
+	var credits: Array = client.query({"kind": "movie_credits", "entity_id": movie, "sort": "billing", "ascending": true, "limit": 40}).get("rows", [])
+	hq.show_movie(movie)
+	await _frames(3)
+	var prof = hq.profile()
+	for i in credits.size():
+		var cards := _person_cards(prof)
+		if cards.size() != credits.size() or int(cards[i].person_id) != int(credits[i].get("person_id", 0)):
+			faults.append("%d headshots for %d credits" % [cards.size(), credits.size()])
+			break
+		cards[i].pressed.emit()
+		await _frames(2)
+		if String(prof.current.get("kind", "")) != "person" or int(prof.current.get("id", 0)) != int(credits[i].get("person_id", 0)):
+			faults.append("%s opens %s" % [credits[i].get("name", ""), str(prof.current)])
+		prof.go_back()
+		await _frames(2)
+		if String(prof.current.get("kind", "")) != "movie":
+			faults.append("back from %s is %s" % [credits[i].get("name", ""), str(prof.current)])
+	prof.hide()
+	_check("GD-T7-063", "a film's profile has a headshot for everybody who made it, and each opens that person and leads back", credits.size() >= 3 and faults.is_empty(), "%d credits; %s" % [credits.size(), "; ".join(faults)])
+
+
+func _person_cards(under: Node) -> Array:
+	return under.find_children("*", "Button", true, false).filter(func(b: Node) -> bool: return b.get_script() == PersonCard and not b.is_queued_for_deletion())
+
+
 # How far a table can be moved sideways; pages never should.
 func _scrolls_sideways(table: PagedTable) -> int:
 	if table.is_visible_in_tree():
@@ -955,7 +1055,6 @@ func _tight_dialogs(hq, project: int) -> Array:
 			"Green Light": [prod._green_dialog, func() -> void: prod.ask_greenlight(row)],
 			"Pitches": [prod._pitch_dialog, func() -> void: prod._open_pitches()],
 			"Campaign": [prod._campaign_dialog, func() -> void: prod._open_campaign(row)],
-			"Plan Release": [prod._release_dialog, func() -> void: prod._open_release(row)],
 			"Order Master": [prod._format_dialog, func() -> void: prod.open_format_order(row, _format_option(project, "3d"), false)],
 		}
 		for name in openers:
@@ -965,6 +1064,11 @@ func _tight_dialogs(hq, project: int) -> Array:
 			if not _dialog_fits(d):
 				tight.append("%s at %d%%: %s from %s in %s" % [name, int(scale * 100.0), str(d.size), str(d.position), str(get_tree().root.get_visible_rect().size)])
 			d.hide()
+		prod._open_release(row)
+		await _frames(3)
+		if not _plan_fits(hq):
+			tight.append("Plan Release at %d%%: %s in %s" % [int(scale * 100.0), str(prod.release_page().size), str(get_tree().root.get_visible_rect().size)])
+		prod.close_view()
 	UiSettings.apply_scale(get_tree(), 1.0)
 	hq.show_page_named("Productions")
 	await _frames(3)
@@ -1019,9 +1123,9 @@ func _premium_masters(hq, project: int) -> void:
 	await _frames(3)
 	hq._productions._open_release(_project_row(project))
 	await _frames(2)
-	var pending_note: String = hq._productions._release_formats.text
-	dialogs_fit = dialogs_fit and _dialog_fits(hq._productions._release_dialog)
-	hq._productions._release_dialog.hide()
+	var pending_note: String = hq._productions.release_page().formats.text
+	dialogs_fit = dialogs_fit and _plan_fits(hq)
+	hq._productions.close_view()
 	var approved := 0
 	for _i in 9:
 		approved = 0
@@ -3060,7 +3164,7 @@ func _run_news(hq) -> void:
 		sum += int(v.get("score", 0))
 	hq.show_movie(movie)
 	await _frames(4)
-	var critics := not reviews.is_empty() and _says(hq.profile(), "%d / 100" % (sum / maxi(1, reviews.size()))) and _says(hq.profile(), String(reviews[0].get("line", "?"))) and _says(hq.profile(), "In the news")
+	var critics := not reviews.is_empty() and _score_of(hq.profile(), "Critics") == sum / maxi(1, reviews.size()) and _says(hq.profile(), String(reviews[0].get("line", "?"))) and _says(hq.profile(), "In the news")
 	hq.profile()._body.get_parent().scroll_vertical = 100000
 	await _frames(2)
 	await _shot("136_profile_reviews")
@@ -3489,20 +3593,19 @@ func _franchise_sequel(hq, id: int, project: int, star: int) -> void:
 		await _advance_days(29)
 	prod._open_release(_project_row(project))
 	await _frames(3)
-	for entry in prod._release_lines:
+	for entry in prod.release_page().lines:
 		if int(entry["market_id"]) == hq._home_market_id():
 			entry["check"].button_pressed = true
 	await _frames(2)
-	var release_at := int(prod._release_date.get_item_metadata(prod._release_date.selected))
+	var release_at := int(prod.release_page().date.get_item_metadata(prod.release_page().date.selected))
 	var look: Dictionary = client.native.get_franchise_outlook(project, 0, release_at)
 	var home_fatigue := 0
 	for m in look.get("markets", []):
 		if int(m.get("market_id", 0)) == hq._home_market_id():
 			home_fatigue = int(m.get("fatigue", 0))
-	var honest: bool = prod._release_fatigue.visible and (prod._release_fatigue.text.find("still tired") >= 0) == (home_fatigue > 0)
+	var honest: bool = prod.release_page().fatigue.visible and (prod.release_page().fatigue.text.find("still tired") >= 0) == (home_fatigue > 0)
 	await _shot("113_franchise_release")
-	prod._plan_release()
-	prod._release_dialog.hide()
+	prod.release_page().plan()
 	var before: Dictionary = client.query({"kind": "franchises", "entity_id": id, "limit": 1}).get("rows", [{}])[0]
 	await _until(func() -> bool: return int(client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("total", 0)) == 1)
 	for _i in 30:
@@ -3620,30 +3723,34 @@ func _run_countries() -> void:
 		var prod = hq._productions
 		prod._open_release(_project_row(project))
 		await _frames(3)
-		first = String(prod._release_lines[0]["check"].text) if not prod._release_lines.is_empty() else ""
-		counts = [prod._release_count.text]
+		first = String(prod.release_page().lines[0]["check"].text) if not prod.release_page().lines.is_empty() else ""
+		counts = [prod.release_page().count.text]
 		await _shot("170_plan_release_%d" % int(scale * 100.0))
-		_press(prod._release_dialog, "Everywhere It Can Open")
+		_press(prod.release_page(), "Everywhere It Can Open")
 		await _frames(2)
-		counts.append(prod._release_count.text)
-		fits = fits and _dialog_fits(prod._release_dialog)
+		counts.append(prod.release_page().count.text)
+		fits = fits and _plan_fits(hq)
 		await _shot("171_plan_everywhere_%d" % int(scale * 100.0))
+		prod.release_page()._scroll.scroll_vertical = 440
+		await _frames(2)
+		await _shot("171_plan_places_%d" % int(scale * 100.0))
 		chosen = []
-		for entry in prod._release_lines:
+		for entry in prod.release_page().lines:
 			if entry["check"].button_pressed:
 				var d := int(entry["distributors"].get_item_metadata(entry["distributors"].selected))
 				if bool(native.get_distribution_quote(project, int(entry["market_id"]), d).get("accepts", false)):
 					chosen.append({"market_id": int(entry["market_id"]), "distributor_id": d})
-		_press(prod._release_dialog, "Home Only")
+		_press(prod.release_page(), "Home Only")
 		await _frames(2)
-		counts.append(prod._release_count.text)
+		counts.append(prod.release_page().count.text)
 		if scale > 1.0:
-			prod._release_dialog.hide()
+			prod.close_view()
+	await _release_plan_shows(hq, project)
 	var plan = hq._productions
-	var release_at := int(plan._release_date.get_item_metadata(plan._release_date.selected))
-	_press(plan._release_dialog, "Everywhere It Can Open")
+	var release_at := int(plan.release_page().date.get_item_metadata(plan.release_page().date.selected))
+	_press(plan.release_page(), "Everywhere It Can Open")
 	var planned := chosen.size()
-	plan._release_dialog.hide()
+	plan.close_view()
 	r = await _wait(client.studio_command("plan_release", {"project_id": project, "release_at": release_at, "assignments": chosen}, _cb))
 	var runs: Array = client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("rows", [])
 	var run_id := int(runs[0].get("id", 0)) if not runs.is_empty() else 0
@@ -3871,6 +3978,9 @@ func _run_making() -> void:
 	film.title_edit.text = "The Quiet Mill"
 	film._show_poster()
 	await _shot("191_new_film_filled")
+	film._scroll.scroll_vertical = 100000
+	await _frames(2)
+	await _shot("191_new_film_cast")
 	film.create()
 	await _until(func() -> bool: return prod._view != film and not client.is_busy())
 	var project := int(hq.selected_project_id)
@@ -3882,6 +3992,7 @@ func _run_making() -> void:
 	if String(row.get("title", "")) != "The Quiet Mill" or _parts_of(project, "director").size() != 2 or plays != called or String(row.get("second_genre", with)) != with:
 		faults.append("made %s with %s" % [row.get("title", ""), ", ".join(plays)])
 	_check("GD-T7-040", "a new film mixes two genres, takes the wanted cast and names its characters, asks for no budget, and fits at 100% and 130%", faults.is_empty(), "; ".join(faults))
+	_faces_hold()
 
 	# ---- Casting
 	faults.clear()
@@ -4410,7 +4521,7 @@ func _run_people() -> void:
 		await _frames(4)
 		if not hq.layout_fits() or not _inside(film):
 			faults.append("the new film at %d%%" % int(scale * 100.0))
-		(film._columns.get_parent().get_parent() as ScrollContainer).ensure_control_visible(film.part_picks[3])
+		film._scroll.ensure_control_visible(film.part_picks[3])
 		await _frames(2)
 		await _shot("224_characters_%d" % int(scale * 100.0))
 	var plan: Dictionary = film.args()
@@ -4733,16 +4844,16 @@ func _run_dubs() -> void:
 		prod = hq._productions
 		prod._open_release(_project_row(project))
 		await _frames(3)
-		for entry in prod._release_lines:
+		for entry in prod.release_page().lines:
 			entry["check"].button_pressed = true
 		await _frames(3)
-		if not _dialog_fits(prod._release_dialog) or not prod._release_dub_btn.visible or not names[0] in prod._release_dubs.text:
-			faults.append("the release plan at %d%%: %s in %s, %s" % [int(scale * 100.0), str(prod._release_dialog.size), str(get_tree().root.get_visible_rect().size), prod._release_dubs.text])
+		if not _plan_fits(hq) or not prod.release_page().dub_btn.visible or not names[0] in prod.release_page().dubs.text:
+			faults.append("the release plan at %d%%: %s in %s, %s" % [int(scale * 100.0), str(prod.release_page().size), str(get_tree().root.get_visible_rect().size), prod.release_page().dubs.text])
 		await _shot("234_release_plan_dubs_%d" % int(scale * 100.0))
 		if scale > 1.0:
-			prod._release_dialog.hide()
+			prod.close_view()
 	var with_words := 0
-	for entry in prod._release_lines:
+	for entry in prod.release_page().lines:
 		var says: String = entry["quote"].text
 		var q: Dictionary = native.get_distribution_quote(project, int(entry["market_id"]), int(entry["distributors"].get_item_metadata(entry["distributors"].selected)))
 		if entry["language"] in names and bool(q.get("accepts", false)):
@@ -4754,12 +4865,12 @@ func _run_dubs() -> void:
 	if with_words == 0:
 		faults.append("no country says that it reads subtitles")
 	# Another language from here: the plan comes back and counts it.
-	prod._release_date.select(0)
-	prod._release_date.item_selected.emit(0)
-	prod._release_dub_btn.pressed.emit()
+	prod.release_page().date.select(0)
+	prod.release_page().date.item_selected.emit(0)
+	prod.release_page().dub_btn.pressed.emit()
 	await _frames(4)
 	d = prod._dubs_dialog
-	if prod._release_dialog.visible or not _dialog_fits(d) or not "until the dubs are ready people read subtitles" in d._head.text:
+	if prod.release_page() == null or not _dialog_fits(d) or not "until the dubs are ready people read subtitles" in d._head.text:
 		faults.append("dubs from the release plan: %s" % d._head.text)
 	await _shot("235_dubs_from_release_plan")
 	d.choose(false)
@@ -4770,24 +4881,23 @@ func _run_dubs() -> void:
 			third = String(l["option"].get("name", ""))
 	d.get_ok_button().pressed.emit()
 	d.hide()
-	await _until(func() -> bool: return prod._release_dialog.visible)
+	await _until(func() -> bool: return "%s (due " % third in prod.release_page().dubs.text)
 	await _settled()
-	if third == "" or not "%s (due " % third in prod._release_dubs.text or not "until a dub is ready" in prod._release_dubs.text:
-		faults.append("the plan with a late dub in %s: %s" % [third, prod._release_dubs.text])
+	if third == "" or not "%s (due " % third in prod.release_page().dubs.text or not "until a dub is ready" in prod.release_page().dubs.text:
+		faults.append("the plan with a late dub in %s: %s" % [third, prod.release_page().dubs.text])
 	await _shot("236_release_plan_late_dub")
 	# Five weeks ahead every dub is ready.
-	for i in prod._release_date.item_count:
-		if int(prod._release_date.get_item_metadata(i)) > native.add_days(int(client.summary().get("current_minute", 0)), 28):
-			prod._release_date.select(i)
-			prod._release_date.item_selected.emit(i)
+	for i in prod.release_page().date.item_count:
+		if int(prod.release_page().date.get_item_metadata(i)) > native.add_days(int(client.summary().get("current_minute", 0)), 28):
+			prod.release_page().date.select(i)
+			prod.release_page().date.item_selected.emit(i)
 			break
-	if "until a dub is ready" in prod._release_dubs.text:
-		faults.append("a later opening waits for the dub: %s" % prod._release_dubs.text)
-	for entry in prod._release_lines:
+	if "until a dub is ready" in prod.release_page().dubs.text:
+		faults.append("a later opening waits for the dub: %s" % prod.release_page().dubs.text)
+	for entry in prod.release_page().lines:
 		if not entry["distributors"].disabled and not bool(native.get_distribution_quote(project, int(entry["market_id"]), int(entry["distributors"].get_item_metadata(entry["distributors"].selected))).get("accepts", false)):
 			entry["check"].button_pressed = false
-	prod._plan_release()
-	prod._release_dialog.hide()
+	prod.release_page().plan()
 	await _until(func() -> bool: return int(client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("total", 0)) == 1)
 	await _settled()
 	var due: Array = client.query({"kind": "events", "limit": 100}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")) == "film.dubs_due")
@@ -5557,17 +5667,16 @@ func _run_publicity() -> void:
 	prod = hq._productions
 	prod._open_release(_project_row(project))
 	await _frames(3)
-	for entry in prod._release_lines:
+	for entry in prod.release_page().lines:
 		if int(entry["market_id"]) == hq._home_market_id():
 			entry["check"].button_pressed = true
-	for i in prod._release_date.item_count:
-		if int(prod._release_date.get_item_metadata(i)) > client.native.add_days(int(client.summary().get("current_minute", 0)), 28):
-			prod._release_date.select(i)
-			prod._release_date.item_selected.emit(i)
+	for i in prod.release_page().date.item_count:
+		if int(prod.release_page().date.get_item_metadata(i)) > client.native.add_days(int(client.summary().get("current_minute", 0)), 28):
+			prod.release_page().date.select(i)
+			prod.release_page().date.item_selected.emit(i)
 			break
 	await _frames(2)
-	prod._plan_release()
-	prod._release_dialog.hide()
+	prod.release_page().plan()
 	await _until(func() -> bool: return int(client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("total", 0)) == 1)
 	await _settled()
 	var last := _shown_item(project, "final_trailer")
@@ -5622,6 +5731,7 @@ func _run_publicity() -> void:
 			await _shot("198_%s_%d" % [stop[0], int(scale * 100.0)])
 			hq.profile().hide()
 	UiSettings.apply_scale(get_tree(), 1.0)
+	await _cast_opens(hq, movie)
 	var stories := int(client.query({"kind": "news", "role": "movie", "entity_id": movie, "limit": 60}).get("total", 0))
 	var letters: Array = client.query({"kind": "inbox", "limit": 200}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")).begins_with("publicity."))
 	var by_mail := false

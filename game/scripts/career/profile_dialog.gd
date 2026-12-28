@@ -10,7 +10,12 @@ extends AcceptDialog
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
-const FilmPoster = preload("res://components/film_poster.gd")
+const FilmHero = preload("res://components/film_hero.gd")
+const PersonCard = preload("res://components/person_card.gd")
+const PersonFace = preload("res://components/person_face.gd")
+const ScoreRing = preload("res://components/score_ring.gd")
+const StageTrack = preload("res://components/stage_track.gd")
+const WorldMap = preload("res://components/world_map.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 const CrestArt = preload("res://components/crest_art.gd")
 const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
@@ -165,23 +170,6 @@ func _header(picture: Control, name: String, about: String) -> VBoxContainer:
 	return v
 
 
-# People are shown by their initials.
-func _monogram(name: String, size: int) -> Control:
-	var disc := PanelContainer.new()
-	var inks := [Color("#3F6FA8"), Color("#8D4691"), Color("#505081"), Color("#A3604F"), Color("#C44F6A"), Color("#34508C")]
-	disc.add_theme_stylebox_override("panel", CareerTheme.make_box(inks[absi(hash(name)) % inks.size()], Color(1, 1, 1, 0.25), 2, size / 2, 0, 0))
-	disc.custom_minimum_size = Vector2(size, size)
-	disc.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var letters := ""
-	for part in name.split(" ", false):
-		letters += part.substr(0, 1).to_upper()
-	var l := CareerTheme.heading(letters.substr(0, 2), int(size * 0.36))
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	disc.add_child(l)
-	return disc
-
-
 func _table(request: Dictionary, columns: Array, sort: String, ascending: bool, height: int):
 	var t = PagedTable.new()
 	t.money_lookup = hq._money_lookup
@@ -202,8 +190,24 @@ func _render_movie(movie_id: int) -> void:
 		return
 	current = {"kind": "movie", "id": movie_id, "title": String(m.get("title", ""))}
 	title = "Film - %s" % m.get("title", "")
-	var about := _header(FilmPoster.make(String(m.get("title", "")), m.get("genre"), 124.0), String(m.get("title", "")),
-		"%s in %s, %d minutes. Produced by %s." % [m.get("genre_name", ""), m.get("language_name", ""), int(m.get("runtime_minutes", 0)), m.get("studio_name", "")])
+	var hero := FilmHero.make(String(m.get("title", "")), m.get("genre"), 148.0)
+	_body.add_child(hero)
+	hero.add_title(String(m.get("title", "")), 34)
+	var about: VBoxContainer = hero.about
+	var what := CareerTheme.muted("%s in %s, %d minutes. Produced by %s." % [m.get("genre_name", ""), m.get("language_name", ""), int(m.get("runtime_minutes", 0)), m.get("studio_name", "")], 15)
+	what.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+	about.add_child(what)
+	if int(m.get("is_mine", 0)) == 1:
+		var own: Array = client.query({"kind": "projects", "role": "", "name": String(m.get("title", "")), "limit": 50}).get("rows", []).filter(func(x: Dictionary) -> bool:
+			return int(x.get("movie_id", 0) if x.get("movie_id") != null else 0) == movie_id)
+		if not own.is_empty() and String(own[0].get("logline", "")) != "":
+			about.add_child(CareerTheme.muted(String(own[0].get("logline", "")), 15))
+	if m.get("released_at") == null and Words.making_step(String(m.get("stage", ""))) > 0:
+		about.add_child(StageTrack.steps(Words.MAKING, Words.making_step(String(m.get("stage", "")))))
+	var links := HFlowContainer.new()
+	links.add_theme_constant_override("h_separation", 8)
+	links.add_theme_constant_override("v_separation", 8)
+	about.add_child(links)
 
 	if m.get("franchise_id") != null:
 		var series_id := int(m.get("franchise_id", 0))
@@ -215,7 +219,7 @@ func _render_movie(movie_id: int) -> void:
 			hide()
 			_clear_stack()
 			hq.open_franchise(series_id))
-		about.add_child(series)
+		links.add_child(series)
 
 	var grid := _cards(4)
 	var released := m.get("released_at") != null
@@ -228,8 +232,7 @@ func _render_movie(movie_id: int) -> void:
 			adm_note = "%s worldwide in %d markets" % [PagedTable._group(int(m.get("total_admissions", 0))), markets]
 		_card(grid, "Admissions", PagedTable._group(int(m.get("admissions", 0))), adm_note)
 		_card(grid, "Gross", _money(m.get("gross_minor"), String(m.get("currency_code", ""))), "Box office in %s" % m.get("market_code", ""))
-		_card(grid, "Audience score", "%d / 100" % int(m.get("audience_score", 0)),
-			"From the historical record" if String(m.get("origin", "")) == "history" else "Word of mouth during the run")
+		hero.add_side(ScoreRing.make("Audience score", int(m.get("audience_score", 0)), "historical record" if String(m.get("origin", "")) == "history" else "word of mouth", 84.0))
 	else:
 		var status := String(RUN_STATUS.get(m.get("run_status"), "")) # no run yet: null
 		if status == "":
@@ -240,12 +243,12 @@ func _render_movie(movie_id: int) -> void:
 		_card(grid, "Studio", String(m.get("studio_name", "")), "Producer")
 	if m.get("studio_id") != null:
 		var studio := int(m.get("studio_id", 0))
-		about.add_child(_link("About %s" % m.get("studio_name", ""), func() -> void: show_company(studio)))
+		links.add_child(_chip("About %s" % m.get("studio_name", ""), func() -> void: show_company(studio)))
 	if m.get("effects_id") != null:
 		var house := int(m.get("effects_id", 0))
-		about.add_child(_link("Visual effects by %s" % m.get("effects_name", ""), func() -> void: show_company(house)))
+		links.add_child(_chip("Visual effects by %s" % m.get("effects_name", ""), func() -> void: show_company(house)))
 	if m.get("critics") != null:
-		_card(grid, "Critics", "%d / 100" % int(m.get("critics", 0)), "Average of %d reviews" % int(m.get("reviews", 0)))
+		hero.add_side(ScoreRing.make("Critics", int(m.get("critics", 0)), "average of %d reviews" % int(m.get("reviews", 0)), 84.0))
 
 	var versions: PackedStringArray = []
 	for v in client.query({"kind": "movie_versions", "entity_id": movie_id, "limit": 50}).get("rows", []):
@@ -258,14 +261,13 @@ func _render_movie(movie_id: int) -> void:
 	if int(m.get("is_mine", 0)) == 1 and m.get("run_id") != null:
 		var open := Button.new()
 		open.text = "Open in Box Office"
-		open.custom_minimum_size = Vector2(200, 40)
-		open.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		open.custom_minimum_size = Vector2(0, 38)
 		var run_id := int(m.get("run_id", 0))
 		open.pressed.connect(func() -> void:
 			hide()
 			_clear_stack()
 			hq.open_release(run_id))
-		about.add_child(open)
+		links.add_child(open)
 
 	var history: Array = client.query({"kind": "movie_runs", "entity_id": movie_id, "limit": 200}).get("rows", [])
 	var returned := history.any(func(x: Dictionary) -> bool: return String(x.get("run_kind", "")) == "re_release")
@@ -275,6 +277,10 @@ func _render_movie(movie_id: int) -> void:
 			lifetime += int(x.get("admissions", 0))
 		_card(grid, "Lifetime", PagedTable._group(lifetime), "Admissions in all runs and markets")
 
+	var figures := grid.get_child_count()
+	grid.columns = maxi(1, figures) if figures <= 4 else (4 if figures >= 7 else 3) # no row with a single figure in it
+
+	_cast(movie_id)
 	_body.add_child(CareerTheme.heading("Credits", 18))
 	var credits = _table({"kind": "movie_credits", "entity_id": movie_id}, [
 		{"key": "name", "title": "Name", "width": 220},
@@ -294,6 +300,7 @@ func _render_movie(movie_id: int) -> void:
 			return t, _body, movie_id)
 	if m.get("run_id") != null and not returned:
 		_body.add_child(CareerTheme.heading("Box office by market", 18))
+		_places(movie_id)
 		var mk = _table({"kind": "movie_markets", "entity_id": movie_id}, [
 			{"key": "market_name", "title": "Market", "width": 130},
 			{"key": "distributor_name", "title": "Distributor", "width": 180},
@@ -340,6 +347,48 @@ func _render_movie(movie_id: int) -> void:
 		], "published", false, 170)
 
 
+# Everybody who made the film, by their headshots: whoever directed it, then who is seen in it, then the rest.
+func _cast(movie_id: int) -> void:
+	var people: Array = client.query({"kind": "movie_credits", "entity_id": movie_id, "sort": "billing", "ascending": true, "limit": 40}).get("rows", [])
+	if people.is_empty():
+		return
+	_body.add_child(CareerTheme.heading("Cast and crew", 18))
+	var flow := HFlowContainer.new()
+	flow.name = "Cast"
+	flow.add_theme_constant_override("h_separation", 10)
+	flow.add_theme_constant_override("v_separation", 10)
+	_body.add_child(flow)
+	for r in people:
+		var id := int(r.get("person_id", 0))
+		var kind := String(r.get("role_kind", ""))
+		var card := PersonCard.make(client, id, String(r.get("name", "")), String(r.get("character_name")) if r.get("character_name") != null else String(ROLE_LABELS.get(kind, kind)))
+		card.pressed.connect(func() -> void: show_person(id))
+		flow.add_child(card)
+
+
+# Where the film was shown, each country as bright as people came.
+func _places(movie_id: int) -> void:
+	var sold := {}
+	var most := 1
+	for r in client.query({"kind": "movie_markets", "entity_id": movie_id, "limit": 200}).get("rows", []):
+		sold[int(r.get("market_id", 0))] = r
+		most = maxi(most, int(r.get("admissions_total", 0) if r.get("admissions_total") != null else 0))
+	if sold.size() < 2 or not WorldMap.knows(hq._markets.map(func(x: Dictionary) -> String: return String(x.get("code", "")))):
+		return
+	var map := WorldMap.make(false)
+	map.custom_minimum_size = Vector2(300, 250)
+	map.size_flags_vertical = Control.SIZE_FILL
+	_body.add_child(map)
+	var lights: Array = []
+	for x in hq._markets:
+		var r: Dictionary = sold.get(int(x.get("id", 0)), {})
+		var tickets := int(r.get("admissions_total", 0) if r.get("admissions_total") != null else 0)
+		lights.append({"id": int(x.get("id", 0)), "code": String(x.get("code", "")), "name": String(x.get("name", "")), "home": int(x.get("id", 0)) == int(hq._home_market_id()),
+			"state": WorldMap.AWAY if r.is_empty() else WorldMap.OPENS, "weight": float(tickets) / most,
+			"tip": "%s: %s" % [x.get("name", ""), "not shown there" if r.is_empty() else "%s tickets" % PagedTable._group(tickets)]})
+	map.show_lights(lights)
+
+
 # What a film took in all countries together, in the studio's own money and in dollars.
 func _total_card(grid: GridContainer, m: Dictionary) -> void:
 	var countries := int(m.get("total_countries", 0))
@@ -360,7 +409,7 @@ func _render_person(person_id: int) -> void:
 	for code in String(p.get("professions", "")).split(",", false):
 		professions.append(String(PROFESSION_LABELS.get(code, code.capitalize())))
 	var status := String(p.get("status", ""))
-	var about := _header(_monogram(String(p.get("name", "")), 92), String(p.get("name", "")), "%s from %s, %s, %s%s" % [" / ".join(professions), CareerTheme.place(p.get("market_name")), Words.gender_word(p.get("gender")).to_lower(),
+	var about := _header(PersonFace.make(String(p.get("name", "")), person_id, 108.0, p.get("gender"), int(p.get("age", 35))), String(p.get("name", "")), "%s from %s, %s, %s%s" % [" / ".join(professions), CareerTheme.place(p.get("market_name")), Words.gender_word(p.get("gender")).to_lower(),
 		"retired at %d" % int(p.get("age", 0)) if status == "retired" else "age %d" % int(p.get("age", 0)),
 		", debut %s" % String(p.get("debut_at_date", "")).substr(0, 4) if p.get("debut_at") != null else ""])
 	var story := life_text(p)
@@ -471,6 +520,15 @@ static func life_text(p: Dictionary) -> String:
 	elif p.get("stops_at") != null:
 		parts.append("Takes no new work from %s and finishes what is signed." % p.get("stops_at_date", ""))
 	return " ".join(parts)
+
+
+# The same, only as wide as its words, for a row of them.
+func _chip(text: String, open: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, 38)
+	b.pressed.connect(open)
+	return b
 
 
 func _link(text: String, open: Callable) -> Button:
