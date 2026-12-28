@@ -6,6 +6,7 @@
 - **Names:** all films, studios and distributors are fictional. No trademark check has been done.
 - **Settlement:** a return is settled under the same **test-only** policy as every other run (`test_fixed_45_5_50`, ADR 0008). This ADR approves no commercial split.
 - **Amounts in new careers since ADR 0019 (2026-12-24):** prints, restorations and dubs cost 15 times the tickets named here. Distributors ask a fifth of the share they ask for a new film, and a return keeps the reach of the film's budget class.
+- **Dubs since ADR 0038 (2026-12-28):** a film can be dubbed before it opens. A dub for a return has the same price, takes the same 21 days, and helps as much as the country is used to dubs (55 to 75% instead of 45%). The row "Dubbed version" below is history.
 - **Limit in new careers since ADR 0020 (2026-12-24):** where a film has been shown, at most as many people come again as came the first time.
 
 ## Context

@@ -755,7 +755,7 @@ namespace
         ac::CareerService svc(fresh_dir("wp002")), other(fresh_dir("wp002_twin"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 28 && scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38 AND status='provisional';") == 1, "migration 026 is the latest");
+        CHECK(pc::latest_career_schema_version() == 29 && scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38 AND status='provisional';") == 1, "migration 026 is the latest");
         const std::int64_t film = create_project(svc, "Paper Moon Hotel", "drama", "mid", why), player = player_of(svc), home = home_market(svc);
         REQUIRE(film != 0);
         REQUIRE(twin(svc, g_test_dir / "wp002_twin", other, why));
@@ -1078,13 +1078,15 @@ namespace
         CHECK(c.execute("INSERT INTO franchise_standing(franchise_id,film_id,reason,at_minute,before_standing,after_standing) SELECT f.id,(SELECT x.id FROM franchise_film x WHERE x.franchise_id=f.id ORDER BY x.id LIMIT 1),'dropped_plan',"
                         "(SELECT current_minute FROM career),f.standing,8500 FROM franchise f WHERE EXISTS(SELECT 1 FROM franchise_film x WHERE x.franchise_id=f.id);") &&
                   c.execute("UPDATE franchise SET standing=8500 WHERE EXISTS(SELECT 1 FROM franchise_film x WHERE x.franchise_id=franchise.id);"), "loved series: " + std::string(c.last_error()));
-        for (int i = 0; i < 12; ++i) // six years: the first quarters that rivals promise lie two to four years ahead
+        const std::string phases = "SELECT count(*) FROM franchise_phase WHERE announced_at IS NOT NULL;", works = "SELECT count(*) FROM franchise_film WHERE planned_for IS NOT NULL AND project_id IS NOT NULL;",
+                          seen = "SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id JOIN public_release p ON p.movie_id=m.id WHERE x.planned_for IS NOT NULL;";
+        // Six years, because the first quarters that rivals promise lie two to four years ahead; up to nine in a world where few series are loved.
+        for (int i = 0; i < 12 || (i < 18 && (scalar(c, phases) < 3 || scalar(c, works) < 3 || scalar(c, seen) < 1)); ++i)
         {
             REQUIRE(advance_days(svc, 180, why));
             REQUIRE(check_phases(c, why));
         }
-        const std::int64_t told = scalar(c, "SELECT count(*) FROM franchise_phase WHERE announced_at IS NOT NULL;"), begun = scalar(c, "SELECT count(*) FROM franchise_film WHERE planned_for IS NOT NULL AND project_id IS NOT NULL;"),
-                           shown = scalar(c, "SELECT count(*) FROM franchise_film x JOIN movie m ON m.project_id=x.project_id JOIN public_release p ON p.movie_id=m.id WHERE x.planned_for IS NOT NULL;"),
+        const std::int64_t told = scalar(c, phases), begun = scalar(c, works), shown = scalar(c, seen),
                            late = scalar(c, "SELECT count(*) FROM franchise_film x JOIN release_run r ON r.project_id=x.project_id AND r.kind='original' AND r.status<>'cancelled' WHERE x.planned_for IS NOT NULL AND r.release_at>x.planned_for+(92+180)*1440;"),
                            over = scalar(c, "SELECT count(*) FROM franchise_phase WHERE ended_at IS NOT NULL;"), kept = scalar(c, "SELECT count(*) FROM franchise_phase WHERE outcome='kept';");
         std::printf("       %lld phases of rivals: %lld films begun, %lld shown, %lld much too late; %lld phases over, %lld kept\n", (long long)told, (long long)begun, (long long)shown, (long long)late, (long long)over, (long long)kept);
@@ -1130,7 +1132,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38;") == 1, "upgraded to schema 26");
+        CHECK(scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38;") == 1, "upgraded to schema 26");
         const std::int64_t runs_now = scalar(c, "SELECT count(*) FROM run_collection WHERE run_id IS NOT NULL;"), history_now = scalar(c, "SELECT count(*) FROM run_collection WHERE run_id IS NULL;"), sum_now = scalar(c, all + ";");
         CHECK(runs_now == runs && history_now == history && sum_now == sum, "every film has the total it would have had: " + n(runs_now) + " runs of " + n(runs) + ", " + n(history_now) + " older films of " + n(history) + ", " + n(sum_now) + " for " + n(sum));
         CHECK(wish(svc, free_person(c, "actor")).ok, "and there is a wishlist");

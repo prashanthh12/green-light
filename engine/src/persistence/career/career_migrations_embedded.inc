@@ -3895,6 +3895,38 @@ CREATE INDEX news_item_front ON news_item(published_at,weight,company_id,reliabi
 )GLSQL",
 };
 
+static const char* const kMigration029Chunks[] = {
+    R"GLSQL(-- T7.13 (ADR 0038): a film can be dubbed before it opens, so that countries with another language hear it in their own from the first day.
+
+-- Ordered while the film is edited or later, as long as it is in cinemas. The finished work is a movie_version like any other.
+CREATE TABLE project_dub(
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL REFERENCES project(id),
+  company_id INTEGER NOT NULL REFERENCES company(id),
+  language_code TEXT NOT NULL REFERENCES language(code),
+  cost_minor INTEGER NOT NULL CHECK(cost_minor>0),
+  currency_code TEXT NOT NULL REFERENCES currency(code),
+  ordered_at INTEGER NOT NULL,
+  due_at INTEGER NOT NULL CHECK(due_at>ordered_at),
+  state TEXT NOT NULL CHECK(state IN('active','done','cancelled')), -- cancelled together with the film
+  closed_at INTEGER,
+  output_version_id INTEGER UNIQUE REFERENCES movie_version(id),
+  rule_version_id INTEGER NOT NULL REFERENCES rule_version(id),
+  CHECK((state='active')=(closed_at IS NULL)),
+  CHECK((state='done')=(output_version_id IS NOT NULL)),
+  UNIQUE(project_id,language_code)
+);
+CREATE INDEX project_dub_by_company ON project_dub(company_id,state,due_at);
+CREATE TRIGGER project_dub_final BEFORE UPDATE ON project_dub WHEN OLD.state<>'active'
+BEGIN SELECT RAISE(ABORT,'a finished dub never changes'); END;
+CREATE TRIGGER project_dub_no_delete BEFORE DELETE ON project_dub
+BEGIN SELECT RAISE(ABORT,'dubs are a permanent record'); END;
+
+-- How a country gets to see a film: in its own language as it was made, with subtitles, or dubbed. NULL for releases that were planned before this was written down.
+ALTER TABLE release_market ADD COLUMN shown_in TEXT CHECK(shown_in IS NULL OR shown_in IN('original','subtitles','dub'));
+)GLSQL",
+};
+
 static const EmbeddedMigration kEmbeddedMigrations[] = {
     {1, "career_core", "1cd2a77f85c9df9f", kMigration001Chunks, 2U},
     {2, "finance_ledger", "18a71b9d8e692a15", kMigration002Chunks, 1U},
@@ -3924,4 +3956,5 @@ static const EmbeddedMigration kEmbeddedMigrations[] = {
     {26, "wishes_totals_phases", "cb23ea6388c8bf40", kMigration026Chunks, 1U},
     {27, "gender_and_specialities", "d7fc7ba2b1edfc4f", kMigration027Chunks, 1U},
     {28, "faster_lookups", "828c15a151967e22", kMigration028Chunks, 1U},
+    {29, "dubbed_releases", "59fcfa9db8c3531c", kMigration029Chunks, 1U},
 };

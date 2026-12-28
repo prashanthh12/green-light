@@ -7,7 +7,7 @@ extends Node
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
-# --career-part=countries, making, wishes, people, casting, shares, crew, publicity, economy, businesses, saves or settings runs only that part, which starts a career of its own.
+# --career-part=countries, making, wishes, people, dubs, casting, shares, crew, publicity, economy, businesses, saves or settings runs only that part, which starts a career of its own.
 # --career-keep leaves the careers of the run where they are; --career-part=finances then looks at the first of them.
 # Exit code = number of failed checks.
 
@@ -146,6 +146,8 @@ func _run_all() -> void:
 			await _run_wishes()
 		elif _part == "people":
 			await _run_people()
+		elif _part == "dubs":
+			await _run_dubs()
 		elif _part == "casting":
 			await _run_casting()
 		elif _part == "shares":
@@ -341,6 +343,7 @@ func _run_all() -> void:
 	await _run_making()
 	await _run_wishes()
 	await _run_people()
+	await _run_dubs()
 	await _run_casting()
 	await _run_shares()
 	await _run_crew()
@@ -3634,8 +3637,55 @@ func _run_countries() -> void:
 		and planned >= 1 and fits and bool(r.get("ok", false)) and run_id > 0,
 		"stage=%s first=%s counts=%s planned=%d fits=%s plan=%s" % [str(made), first, " | ".join(counts), planned, fits, str(r)])
 
+	# A dub for each language of the countries it opens in: a long list, a quick answer, and one word more in the table of countries.
+	var began := Time.get_ticks_usec()
+	var dubs: Dictionary = native.get_dub_options(project)
+	var dub_ms := (Time.get_ticks_usec() - began) / 1000.0
+	var dub_faults: PackedStringArray = []
+	var ordered: Array = []
+	var opens_in: Array = chosen.map(func(x: Dictionary) -> int: return int(x["market_id"]))
+	for x in dubs.get("languages", []):
+		if bool(x.get("can_order", false)) != (x.get("places", []) as Array).any(func(at: Dictionary) -> bool: return bool(at.get("opens", false)) and not bool(at.get("event", false))):
+			dub_faults.append("%s: %s" % [x.get("name", ""), str(x)])
+		if bool(x.get("can_order", false)) and ordered.size() < 2:
+			ordered.append(String(x.get("language_code", "")))
+	if (dubs.get("languages", []) as Array).size() != 13 or ordered.is_empty() != (opens_in.size() <= 1):
+		dub_faults.append("%d languages, ordered %s, opens in %d" % [(dubs.get("languages", []) as Array).size(), str(ordered), opens_in.size()])
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		hq._productions.open_dubs(project, "Nineteen Harbours", release_at)
+		await _frames(4)
+		if not _dialog_fits(hq._productions._dubs_dialog) or hq._productions._dubs_dialog.lines.size() != 13:
+			dub_faults.append("the dialog at %d%%: %s with %d" % [int(scale * 100.0), str(hq._productions._dubs_dialog.size), hq._productions._dubs_dialog.lines.size()])
+		await _shot("173_dubs_%d" % int(scale * 100.0))
+		hq._productions._dubs_dialog.hide()
+	if not ordered.is_empty():
+		var o := await _wait(client.studio_command("order_dubs", {"project_id": project, "languages": ordered}, _cb))
+		if not bool(o.get("ok", false)):
+			dub_faults.append(str(o))
+
 	# Two weeks after the opening every page has something from everywhere.
 	r = await _wait(client.advance_to(release_at + 12 * 1440, false, _cb), 180.0)
+	hq.open_release(run_id)
+	await _frames(4)
+	var seen := {}
+	for t in hq.box_office()._detail_tables:
+		if String(t.base_request.get("kind", "")) == "release_markets":
+			if not t.columns.any(func(col: Dictionary) -> bool: return String(col.get("key", "")) == "shown_in"):
+				dub_faults.append("no room for the column at 100%: " + _about_table(t))
+			for x in t.rows():
+				seen[String(x.get("shown_in", ""))] = int(seen.get(String(x.get("shown_in", "")), 0)) + 1
+			for up in hq.box_office().find_children("*", "ScrollContainer", true, false):
+				if up.is_ancestor_of(t):
+					up.scroll_vertical = int(t.global_position.y - up.global_position.y) + up.scroll_vertical - 40
+			await _frames(3)
+			await _shot("174_countries_table")
+	print("[INFO] dubs for 19 countries: %.1f ms, opens in %d, ordered %s, shown %s" % [dub_ms, opens_in.size(), str(ordered), str(seen)])
+	if opens_in.size() > hq.box_office().MANY_COUNTRIES and (int(seen.get("original", 0)) == 0 or int(seen.get("dub", 0)) == 0 or int(seen.get("subtitles", 0)) == 0):
+		dub_faults.append("the table says %s" % str(seen))
+	_check("GD-T7-058", "with nineteen countries every language can be looked at, those can be ordered in which the film opens, and the table of countries says who hears a dub", dub_faults.is_empty() and dub_ms < 250.0, "%.0f ms; %s" % [dub_ms, "; ".join(dub_faults)])
 	var crowded: PackedStringArray = []
 	for scale in [1.0, 1.3]:
 		var at := "%d%%" % int(scale * 100.0)
@@ -4407,6 +4457,259 @@ func _run_people() -> void:
 	hq.show_page_named("Home")
 	await _until(func() -> bool: return not client.is_busy())
 	_check("GD-T7-053", "an order that is refused is still told when its page was left meanwhile", app._toast.text == "This part does not exist.", app._toast.text)
+	UiSettings.apply_scale(get_tree(), 1.0)
+	await _wait(client.close_career(_cb))
+	UiSettings.forget_career(uuid)
+
+
+# ------------------------------------------------------------- T7.13 dubbed versions before a film opens
+
+# Orders dubs the way a player does: from the film's page while it is edited, and from the release plan later on.
+func _run_dubs() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Two Voices Pictures", "founder_name": "Ira Quill", "home_market_code": "USA",
+		"start_year": 2026, "capital_tier": "major", "world_size": "mvp", "seed": 2036}, _cb), 120.0)
+	if bool(r.get("ok", false)):
+		r = await _wait(client.studio_command("create_project", {"title": "The Harbour Bell", "genre": "adventure", "budget_tier": "mid", "language": "eng"}, _cb))
+	var project := int(r.get("entity_id", 0))
+	if project <= 0:
+		_check("GD-T7-055", "career and film for the dubs", false, str(r))
+		return
+	var uuid := String(client.summary().get("uuid", ""))
+	var faults: PackedStringArray = []
+	var asked := {}
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	hq.open_project(project)
+	await _frames(3)
+	if _says(hq, "Dubbed versions"):
+		faults.append("dubs are no subject before the green light")
+	var early := false
+	var greenlit := false
+	for _i in 80:
+		await _advance_days(5)
+		var p := _project_row(project)
+		var stage := String(p.get("stage", ""))
+		if stage == "development" and int(p.get("required_open", 0)) > 0:
+			await _offer_team(project, asked)
+		if stage == "development" and not greenlit and int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
+			await _borrow_for(int(p.get("budget_minor", 0)))
+			greenlit = bool((await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))).get("ok", false))
+			await _wait(client.studio_command("announce", {"project_id": project}, _cb))
+		if stage in ["preproduction", "shooting"] and not early:
+			hq.open_project(project)
+			await _frames(3)
+			early = _says(hq, "Voices are recorded while the film is edited.") and hq._productions._dubs.order_button == null
+		if stage in ["postproduction", "release_ready", "cancelled"]:
+			break
+	if not early or String(_project_row(project).get("stage", "")) != "postproduction":
+		faults.append("before the edit: said=%s, stage %s" % [early, _project_row(project).get("stage", "")])
+
+	# ---- While the film is edited
+	var native = client.native
+	var o: Dictionary = native.get_dub_options(project)
+	var d = null
+	for scale in [1.3, 1.0]:
+		var at := "%d" % int(scale * 100.0)
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(4)
+		var section = hq._productions._dubs
+		if section == null or section.order_button == null:
+			faults.append("no way to order at %s%%" % at)
+			break
+		await _to_section(hq._productions, section)
+		await _shot("230_dubs_section_%s" % at)
+		if not hq.layout_fits() or not _inside(hq._productions) or not _cut_values(hq).is_empty():
+			faults.append("the film page at %s%%: %s" % [at, ", ".join(_cut_values(hq))])
+		section.order_button.pressed.emit()
+		await _frames(4)
+		d = hq._productions._dubs_dialog
+		if not _dialog_fits(d) or d.lines.size() != (o.get("languages", []) as Array).size() or d.lines.size() < 4:
+			faults.append("the dialog at %s%%: %d languages, %s of %s" % [at, d.lines.size(), str(d.size), str(get_tree().root.get_visible_rect().size)])
+		await _shot("231_dubs_dialog_%s" % at)
+		if scale > 1.0:
+			d.hide()
+	if d == null:
+		_check("GD-T7-055", "dubs on the page of a film that is edited", false, "; ".join(faults))
+		await _wait(client.close_career(_cb))
+		return
+	# Home speaks of dubs only when one should pay off, and its button leads to the same choice.
+	d.hide()
+	var paying := (o.get("languages", []) as Array).filter(func(x: Dictionary) -> bool: return bool(x.get("worth_it", false)) and bool(x.get("can_order", false)))
+	var hints: Array = hq.next_steps().filter(func(st: Dictionary) -> bool: return String(st.get("button", "")) == "Order Dubs")
+	if hints.size() != (0 if paying.is_empty() else 1) or (not hints.is_empty() and not String(paying[0].get("name", "-")) in String(hints[0].get("text", ""))):
+		faults.append("Home with %d dubs that pay off: %s" % [paying.size(), str(hints)])
+	hq.show_page_named("Home")
+	await _frames(3)
+	hq._follow_step({"page": "Productions", "view": "dubs", "project_id": project, "title": "The Harbour Bell"})
+	await _frames(4)
+	d = hq._productions._dubs_dialog
+	if not _dialog_fits(d) or not "The Harbour Bell" in d.title:
+		faults.append("the way from Home: '%s'" % d.title)
+	var before := 1 << 60
+	for l in d.lines:
+		var x: Dictionary = l["option"]
+		var gain := int(x.get("earns_minor", 0)) - int(x.get("cost_minor", 0))
+		if gain > before or l["info"].text != d.line_text(x) or (bool(x.get("worth_it", false)) and not l["check"].button_pressed):
+			faults.append("%s: %s" % [x.get("name", ""), l["info"].text])
+		before = gain
+	d.choose(false)
+	if not d.get_ok_button().disabled or not d.chosen().is_empty():
+		faults.append("nothing chosen can still be ordered")
+	# The first two of the list, whatever they bring today.
+	var cost := 0
+	var names: PackedStringArray = []
+	for l in d.lines.slice(0, 2):
+		l["check"].button_pressed = true
+		cost += int(l["option"].get("cost_minor", 0))
+		names.append(String(l["option"].get("name", "")))
+	await _frames(2)
+	if d.get_ok_button().disabled or not hq._productions.money(cost) in d._total.text or d.ok_button_text != "Order 2 Dubs":
+		faults.append("the total: %s" % d._total.text)
+	await _shot("232_dubs_chosen")
+	var cash := int(client.summary().get("cash_minor", 0))
+	d.get_ok_button().pressed.emit()
+	await _cash_moves_from(cash)
+	await _settled()
+	if cash - int(client.summary().get("cash_minor", 0)) != cost:
+		faults.append("paid %d for %d" % [cash - int(client.summary().get("cash_minor", 0)), cost])
+	var section = hq._productions._dubs
+	if section == null or not _says(section, "Being recorded. Ready with the film") or not _says(section, names[0]) or not _says(section, names[1]):
+		faults.append("the page does not show what is being recorded")
+	await _to_section(hq._productions, section)
+	await _shot("233_dubs_being_recorded")
+	_check("GD-T7-055", "a film that is edited can be dubbed from its page: languages with countries, tickets, price and income, the best first; the order costs what the dialog says, and all fits at 100% and 130%",
+		faults.is_empty(), "; ".join(faults))
+
+	# ---- The finished film and its release plan
+	faults.clear()
+	for _i in 60:
+		if String(_project_row(project).get("stage", "")) == "release_ready":
+			break
+		await _advance_days(5)
+	await _wait(client.studio_command("release_trailer", {"project_id": project}, _cb))
+	await _frames(2)
+	hq.open_project(project)
+	await _frames(4)
+	if not _says(hq._productions._dubs, "Ready since "):
+		faults.append("the dubs are not ready with the film")
+	var mail: Array = client.query({"kind": "inbox", "limit": 200}).get("rows", []).filter(func(m: Dictionary) -> bool: return String(m.get("kind", "")) == "release.dubs")
+	hq.show_page_named("Inbox")
+	await _frames(3)
+	if mail.size() != 1 or not names[0] in String(mail[0].get("body", "")) or not names[1] in String(mail[0].get("body", "")) or not await _mail_offers(hq, mail[0], "Open Project"):
+		faults.append("letters: %s" % str(mail))
+	var prod = null
+	var heard: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_project(project)
+		await _frames(3)
+		prod = hq._productions
+		prod._open_release(_project_row(project))
+		await _frames(3)
+		for entry in prod._release_lines:
+			entry["check"].button_pressed = true
+		await _frames(3)
+		if not _dialog_fits(prod._release_dialog) or not prod._release_dub_btn.visible or not names[0] in prod._release_dubs.text:
+			faults.append("the release plan at %d%%: %s in %s, %s" % [int(scale * 100.0), str(prod._release_dialog.size), str(get_tree().root.get_visible_rect().size), prod._release_dubs.text])
+		await _shot("234_release_plan_dubs_%d" % int(scale * 100.0))
+		if scale > 1.0:
+			prod._release_dialog.hide()
+	var with_words := 0
+	for entry in prod._release_lines:
+		var says: String = entry["quote"].text
+		var q: Dictionary = native.get_distribution_quote(project, int(entry["market_id"]), int(entry["distributors"].get_item_metadata(entry["distributors"].selected)))
+		if entry["language"] in names and bool(q.get("accepts", false)):
+			heard.append(says)
+			if not "Dubbed into %s." % entry["language"] in says:
+				faults.append("a country with a dub: %s" % says)
+		if String(q.get("shown_in", "")) == "subtitles" and ("With subtitles" in says or "dub would change that" in says):
+			with_words += 1
+	if with_words == 0:
+		faults.append("no country says that it reads subtitles")
+	# Another language from here: the plan comes back and counts it.
+	prod._release_date.select(0)
+	prod._release_date.item_selected.emit(0)
+	prod._release_dub_btn.pressed.emit()
+	await _frames(4)
+	d = prod._dubs_dialog
+	if prod._release_dialog.visible or not _dialog_fits(d) or not "until the dubs are ready people read subtitles" in d._head.text:
+		faults.append("dubs from the release plan: %s" % d._head.text)
+	await _shot("235_dubs_from_release_plan")
+	d.choose(false)
+	var third := ""
+	for l in d.lines:
+		if bool(l["option"].get("can_order", false)) and third == "":
+			l["check"].button_pressed = true
+			third = String(l["option"].get("name", ""))
+	d.get_ok_button().pressed.emit()
+	d.hide()
+	await _until(func() -> bool: return prod._release_dialog.visible)
+	await _settled()
+	if third == "" or not "%s (due " % third in prod._release_dubs.text or not "until a dub is ready" in prod._release_dubs.text:
+		faults.append("the plan with a late dub in %s: %s" % [third, prod._release_dubs.text])
+	await _shot("236_release_plan_late_dub")
+	# Five weeks ahead every dub is ready.
+	for i in prod._release_date.item_count:
+		if int(prod._release_date.get_item_metadata(i)) > native.add_days(int(client.summary().get("current_minute", 0)), 28):
+			prod._release_date.select(i)
+			prod._release_date.item_selected.emit(i)
+			break
+	if "until a dub is ready" in prod._release_dubs.text:
+		faults.append("a later opening waits for the dub: %s" % prod._release_dubs.text)
+	for entry in prod._release_lines:
+		if not entry["distributors"].disabled and not bool(native.get_distribution_quote(project, int(entry["market_id"]), int(entry["distributors"].get_item_metadata(entry["distributors"].selected))).get("accepts", false)):
+			entry["check"].button_pressed = false
+	prod._plan_release()
+	prod._release_dialog.hide()
+	await _until(func() -> bool: return int(client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("total", 0)) == 1)
+	await _settled()
+	var due: Array = client.query({"kind": "events", "limit": 100}).get("rows", []).filter(func(x: Dictionary) -> bool: return String(x.get("kind", "")) == "film.dubs_due")
+	hq.show_page_named("Calendar")
+	await _frames(4)
+	if not due.is_empty() and hq.EVENT_LABELS.get("film.dubs_due", "") == "":
+		faults.append("the calendar has no name for a dub")
+	_check("GD-T7-056", "the release plan says how each country sees the film and what a dub would change; dubs can be ordered from it, and one that comes too late is told", faults.is_empty() and not heard.is_empty(),
+		"%s heard=%s" % ["; ".join(faults), str(heard)])
+
+	# ---- In cinemas
+	faults.clear()
+	for _i in 12:
+		await _advance_days(7)
+		if String(_project_row(project).get("stage", "")) == "released":
+			break
+	await _advance_days(7)
+	var run: Dictionary = client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("rows", [{}])[0]
+	var countries: Array = client.query({"kind": "release_markets", "entity_id": int(run.get("id", 0)), "limit": 100}).get("rows", [])
+	var dubbed := countries.filter(func(m: Dictionary) -> bool: return String(m.get("shown_in", "")) == "dub")
+	var own := countries.filter(func(m: Dictionary) -> bool: return String(m.get("shown_in", "")) == "original")
+	if dubbed.is_empty() or own.is_empty() or dubbed.any(func(m: Dictionary) -> bool: return not String(m.get("market_language", "")) in names and String(m.get("market_language", "")) != third):
+		faults.append("countries: %s" % str(countries.map(func(m: Dictionary) -> String: return "%s %s" % [m.get("market_name", ""), m.get("shown_in", "")])))
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_page_named("Box Office")
+		await _frames(3)
+		hq.box_office().select_run(int(run.get("id", 0)))
+		await _frames(4)
+		var bo = hq.box_office()
+		var lists: Array = bo._detail_tables.filter(func(t) -> bool: return String(t.base_request.get("kind", "")) == "release_markets")
+		if countries.size() > bo.MANY_COUNTRIES:
+			if lists.is_empty() or _scrolls_sideways(lists[0]) > 0:
+				faults.append("the list of countries at %d%%" % int(scale * 100.0))
+		elif not _says(bo, " Dubbed into "):
+			faults.append("no country says that it hears a dub")
+		if not hq.layout_fits() or not _cut_values(hq).is_empty():
+			faults.append("box office at %d%%: %s" % [int(scale * 100.0), ", ".join(_cut_values(hq))])
+		for l in bo.find_children("*", "Label", true, false):
+			if " Dubbed into " in l.text and l.is_visible_in_tree():
+				for up in bo.find_children("*", "ScrollContainer", true, false):
+					if up.is_ancestor_of(l):
+						up.ensure_control_visible(l)
+				break
+		await _frames(2)
+		await _shot("237_countries_%d" % int(scale * 100.0))
+	_check("GD-T7-057", "the box office says in which countries people see the film dubbed, with subtitles or in its own language", faults.is_empty(), "; ".join(faults))
 	UiSettings.apply_scale(get_tree(), 1.0)
 	await _wait(client.close_career(_cb))
 	UiSettings.forget_career(uuid)

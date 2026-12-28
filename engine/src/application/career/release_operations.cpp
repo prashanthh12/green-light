@@ -4,6 +4,7 @@
 #include "film_collections.h"
 #include "film_plan.h"
 #include "crew.h"
+#include "dubbing.h"
 
 #include "cinebook.h"
 #include "exchange_rates.h"
@@ -546,12 +547,25 @@ namespace greenlight::application::career
             return m.openness_bp * (language == kWorldLanguage ? 10000 : travels) / 10000;
         }
 
-        /** Audiences abroad read subtitles, except at an event, which opens dubbed. */
-        std::int64_t language_factor(const FilmInputs& film, const MarketParams& m, const FilmSize& size)
+        /** Distributors dub an event themselves. */
+        bool is_event(const FilmSize& size) { return size.event_bp >= kEventMinScaleBp; }
+
+        /** Of those who care for a film in another language, how many can follow it: with subtitles, or with a dub of the studio (T7.13). */
+        std::int64_t followers_bp(const MarketParams& m, const FilmSize& size, bool dubbed)
+        {
+            const std::int64_t usual = is_event(size) ? kForeignEventBp : kForeignLanguageBp;
+            return dubbed ? std::max(usual, dubbed_audience_bp(m.code)) : usual;
+        }
+
+        std::int64_t language_factor(const FilmInputs& film, const MarketParams& m, const FilmSize& size, bool dubbed)
         {
             const std::int64_t taste = foreign_taste(film.language, film.home, m);
-            if (film.language == m.language) return taste;
-            return (size.event_bp >= kEventMinScaleBp ? kForeignEventBp : kForeignLanguageBp) * taste / 10000;
+            return film.language == m.language ? taste : followers_bp(m, size, dubbed) * taste / 10000;
+        }
+
+        const char* shown_in(const FilmInputs& film, const MarketParams& m, const FilmSize& size, bool dubbed)
+        {
+            return film.language == m.language ? "original" : (dubbed || is_event(size) ? "dub" : "subtitles");
         }
 
         std::int64_t opening_push(std::int64_t reputation, std::int64_t event_bp)
@@ -621,31 +635,52 @@ namespace greenlight::application::career
         }
     }
 
+    namespace
+    {
+        /** Everybody who draws people to a film: the names on the poster and, where that counts, the music. */
+        bool drawing_power(SqliteConnection& conn, const TeamFame& names, const char* composer_of, std::int64_t subject, std::int64_t market_id, std::int64_t& out, std::string* e)
+        {
+            out = 0;
+            if (!names.anybody) return true;
+            out = names.total();
+            std::int64_t composer = 0;
+            {
+                Sql q(conn, composer_of);
+                q.i(subject);
+                if (q.next()) composer = q.col_i(0);
+                if (!q.ok()) return q.fail_into(e);
+            }
+            if (composer == 0) return true;
+            // Songs sell a film before anybody has seen it, in some countries far more than in others (ADR 0024).
+            std::string country;
+            std::int64_t fame = 0;
+            Sql q(conn, "SELECT code FROM market WHERE id=?;");
+            q.i(market_id);
+            if (q.next()) country = q.col_t(0);
+            if (!q.ok()) return q.fail_into(e);
+            if (!studio_detail::person_popularity(conn, composer, market_id, fame)) return fail(e, conn.last_error());
+            out = std::min<std::int64_t>(10'000, out + fame * music_matters_bp(country) / 10'000 * kComposerStarPct / 100);
+            return true;
+        }
+
+        /** The same for a film that is still being made, from those who have signed. */
+        bool project_star_power(SqliteConnection& conn, std::int64_t project_id, std::int64_t market_id, std::int64_t& out, std::string* e)
+        {
+            TeamFame names;
+            return project_fame(conn, project_id, market_id, names, e) &&
+                   drawing_power(conn, names,
+                                 "SELECT k.person_id FROM talent_contract k JOIN project_role r ON r.id=k.project_role_id WHERE k.project_id=? AND k.status<>'terminated' AND r.role_kind='composer' "
+                                 "ORDER BY r.billing_order LIMIT 1;",
+                                 project_id, market_id, out, e);
+        }
+    }
+
     bool film_star_power(SqliteConnection& conn, std::int64_t movie_id, std::int64_t market_id, std::int64_t& out, std::string* e)
     {
         out = 0;
         TeamFame names;
-        if (!movie_fame(conn, movie_id, market_id, names, e)) return false;
-        if (!names.anybody) return true;
-        out = names.total();
-        std::int64_t composer = 0;
-        {
-            Sql q(conn, "SELECT person_id FROM movie_credit WHERE movie_id=? AND role_kind='composer' ORDER BY billing_order LIMIT 1;");
-            q.i(movie_id);
-            if (q.next()) composer = q.col_i(0);
-            if (!q.ok()) return q.fail_into(e);
-        }
-        if (composer == 0) return true;
-        // Songs sell a film before anybody has seen it, in some countries far more than in others (ADR 0024).
-        std::string country;
-        std::int64_t fame = 0;
-        Sql q(conn, "SELECT code FROM market WHERE id=?;");
-        q.i(market_id);
-        if (q.next()) country = q.col_t(0);
-        if (!q.ok()) return q.fail_into(e);
-        if (!studio_detail::person_popularity(conn, composer, market_id, fame)) return fail(e, conn.last_error());
-        out = std::min<std::int64_t>(10'000, out + fame * music_matters_bp(country) / 10'000 * kComposerStarPct / 100);
-        return true;
+        return movie_fame(conn, movie_id, market_id, names, e) &&
+               drawing_power(conn, names, "SELECT person_id FROM movie_credit WHERE movie_id=? AND role_kind='composer' ORDER BY billing_order LIMIT 1;", movie_id, market_id, out, e);
     }
 
     bool film_genre_fit(SqliteConnection& conn, std::int64_t market_id, const std::string& genre, const std::string& second, std::int64_t& out, std::string* e)
@@ -717,13 +752,22 @@ namespace greenlight::application::career
         if (!audience_now(conn, project_id, market_id, awareness, anticipation, found, e)) return false;
         if (!film_star_power(conn, film->movie_id, market_id, star, e)) return false;
         if (!film_genre_fit(conn, market_id, film->genre, film->second_genre, fit, e)) return false;
-        const std::int64_t language = language_factor(*film, mit->second, size);
+        std::map<std::string, std::int64_t> dubs;
+        if (film->language != mit->second.language && !film_dubs(conn, project_id, dubs, e)) return false;
+        const auto dub = dubs.find(mit->second.language);
         out.eligible = true;
         out.push_awareness = opening_push(d.reputation, size.event_bp);
-        const std::int64_t a = attraction_raw(std::max(awareness, out.push_awareness), appeal_of(anticipation, star, fit, std::nullopt, 0),
-                                              10000, language, std::nullopt);
-        const std::int64_t share = crowd_share(10000, crowd_from(a, size, mit->second), Crowd{}, mit->second);
+        const auto share_with = [&](bool dubbed)
+        {
+            const std::int64_t a = attraction_raw(std::max(awareness, out.push_awareness), appeal_of(anticipation, star, fit, std::nullopt, 0),
+                                                  10000, language_factor(*film, mit->second, size, dubbed), std::nullopt);
+            return crowd_share(10000, crowd_from(a, size, mit->second), Crowd{}, mit->second);
+        };
+        out.shown_in = shown_in(*film, mit->second, size, dub != dubs.end());
+        out.dub_ready_at = dub == dubs.end() ? 0 : dub->second;
+        const std::int64_t share = share_with(dub != dubs.end());
         out.forecast_share_bp = share;
+        out.dubbed_share_bp = out.shown_in == "subtitles" ? share_with(true) : share;
         out.required_share_bp = distributor_min_share_bp(d.reputation, mit->second.realistic);
         out.accepts = share >= out.required_share_bp;
         if (!out.accepts) out.reason = d.name + " expects too small an audience for this film.";
@@ -789,10 +833,10 @@ namespace greenlight::application::career
             t.i(contract_id).i(plan.release_at).t(kSettlementPolicyCode).i(kTestExhibitorBp).i(kTestDistributorBp).t(params).i(now).i(kRuleSettlement);
             if (!t.exec(e)) return false;
             Sql rm(conn,
-                "INSERT INTO release_market(run_id,market_id,contract_id,status,awareness,anticipation,star_power,genre_fit,language_bp,wom,wom_weight,interest_bp) "
-                "VALUES(?,?,?,'planned',?,?,?,?,?,?,?,?);");
+                "INSERT INTO release_market(run_id,market_id,contract_id,status,awareness,anticipation,star_power,genre_fit,language_bp,wom,wom_weight,interest_bp,shown_in) "
+                "VALUES(?,?,?,'planned',?,?,?,?,?,?,?,?,?);");
             rm.i(run_id).i(m.market_id).i(contract_id).i(clampv(m.awareness, 0, 10000)).i(clampv(m.anticipation, 0, 10000)).i(clampv(m.star, 0, 10000))
-                .i(clampv(m.genre_fit, 0, 10000)).i(m.language_bp).opt(m.wom).i(m.wom_weight).i(clampv(m.interest_bp, 0, 10000));
+                .i(clampv(m.genre_fit, 0, 10000)).i(m.language_bp).opt(m.wom).i(m.wom_weight).i(clampv(m.interest_bp, 0, 10000)).t(m.shown_in);
             if (!rm.exec(e)) return false;
         }
 
@@ -849,6 +893,60 @@ namespace greenlight::application::career
         return q.ok() ? true : q.fail_into(e);
     }
 
+    namespace
+    {
+        /**
+         * Tickets a film is expected to sell in a country from week `first` to week `last` of its run, next to others that pull `others`.
+         * From the day `dub_from` on (0: never) it is heard in the language of the country, which `dub_bp` can follow.
+         */
+        std::int64_t expected_tickets(RunMarket r, const MarketParams& m, const std::vector<Circuit>& chains, std::int64_t first, std::int64_t last, std::int64_t others,
+                                      std::int64_t dub_from = 0, std::int64_t dub_bp = 0)
+        {
+            std::int64_t screens = 0, sold = 0;
+            for (const Circuit& c : chains) screens += c.screens;
+            const std::int64_t shows = shows_per_screen_for_runtime(r.runtime);
+            for (std::int64_t w = first; w < last && screens > 0; ++w)
+            {
+                std::int64_t demand = 0, seated = 0;
+                for (std::int64_t d = 0; d < 7; ++d)
+                {
+                    const std::int64_t day = r.release_at + (w * 7 + d) * kDay;
+                    if (dub_from > 0 && day >= dub_from) r.language_bp = dub_bp;
+                    RunMarket then = r;
+                    then.admissions_total += demand;
+                    Crowd all = crowd_of(then, m, day);
+                    all.plain += others;
+                    demand += demand_for(then, m, day, all);
+                }
+                // Only circuits that would fill enough seats keep the film for another week.
+                for (const Circuit& c : chains)
+                {
+                    std::int64_t need = 0;
+                    if (!mul_div(demand, c.screens, screens, need)) continue;
+                    if (need * 10000 >= kMinOccupancyToBookBp * c.avg_seats * shows * 7) seated += need;
+                }
+                if (seated == 0) break;
+                sold += seated;
+                r.admissions_total += seated;
+            }
+            return sold;
+        }
+
+        /** How hard the other films pull in a country: as hard as it takes to sell the share they have sold lately. */
+        std::int64_t others_pull(const MarketParams& m, std::int64_t others_share_bp)
+        {
+            const std::int64_t taken = clampv(others_share_bp, 0, kMostShareLately);
+            return m.background / (10000 - taken) * taken / kRivalWeight;
+        }
+
+        std::int64_t next_friday(std::int64_t minute)
+        {
+            std::int64_t day = cal::start_of_day(minute);
+            while (cal::weekday_from_minute(day) != kWeekdayFriday) day += kDay;
+            return day;
+        }
+    }
+
     bool forecast_return(SqliteConnection& conn, const RunMarketStart& start, std::int64_t release_at, std::int64_t weeks, std::int64_t runtime, std::int64_t streams_at,
                          std::int64_t others_share_bp, ReturnForecast& out, std::string* e)
     {
@@ -875,33 +973,150 @@ namespace greenlight::application::career
         r.first_people = start.first_people;
         r.streams_at = streams_at;
         out.share_bp = crowd_share(10000, crowd_of(r, m, release_at), Crowd{}, m);
-        // Others on that day pull as hard as it takes to sell the share they have sold lately.
-        const std::int64_t taken = clampv(others_share_bp, 0, kMostShareLately), others = m.background / (10000 - taken) * taken / kRivalWeight;
-        std::int64_t screens = 0;
-        for (const Circuit& c : circuits[start.market_id]) screens += c.screens;
-        const std::int64_t shows = shows_per_screen_for_runtime(runtime);
-        for (std::int64_t w = 0; w < weeks && screens > 0; ++w)
+        r.runtime = runtime;
+        out.admissions = expected_tickets(r, m, circuits[start.market_id], 0, weeks, others_pull(m, others_share_bp));
+        return true;
+    }
+
+    // =====================================================================
+    // Dubbed versions (T7.13)
+    // =====================================================================
+
+    bool dub_outlook(SqliteConnection& conn, std::int64_t project_id, std::int64_t ready_at, std::int64_t now, std::vector<DubOutlook>& out, std::string* e)
+    {
+        out.clear();
+        std::optional<FilmInputs> film;
+        if (!load_film(conn, project_id, film, e)) return false;
+        if (!film.has_value()) // still being edited
         {
-            std::int64_t demand = 0, seated = 0;
-            for (std::int64_t d = 0; d < 7; ++d)
+            studio_detail::ProjectInfo p;
+            studio_detail::CompanyInfo c;
+            if (!studio_detail::load_project(conn, project_id, p, e)) return false;
+            if (p.id == 0) return true;
+            if (!studio_detail::load_company(conn, p.company_id, c, e)) return false;
+            film = FilmInputs{0, 0, kDubUsualMinutes, p.language, p.genre, p.title, p.budget_tier, c.home_market_id, p.second_genre};
+        }
+        std::map<std::int64_t, MarketParams> markets;
+        std::map<std::int64_t, std::vector<Circuit>> circuits;
+        std::map<std::int64_t, std::int64_t> lately;
+        MoneyByMarket money;
+        std::vector<RunMarket> runs;
+        if (!load_markets(conn, markets, e) || !load_circuits(conn, circuits, e) || !load_market_money(conn, money, e) || !films_share_lately(conn, now, lately, e) ||
+            !load_active_run_markets(conn, runs, e))
+        {
+            return false;
+        }
+        std::erase_if(runs, [&](const RunMarket& r) { return r.project_id != project_id; });
+        const std::int64_t today = cal::start_of_day(now);
+        for (const auto& [id, m] : markets)
+        {
+            if (m.language == film->language || circuits[id].empty()) continue;
+            FilmSize size = size_in(film->budget_tier, film->home, id, money);
+            if (!runs.empty() && runs.front().returning) size.event_bp = 0; // a film is news once
+            DubOutlook d;
+            d.market_id = id;
+            d.event = is_event(size);
+            d.subtitled_bp = followers_bp(m, size, false);
+            d.dubbed_bp = followers_bp(m, size, true);
+            const std::int64_t taste = foreign_taste(film->language, film->home, m), pull = others_pull(m, lately[id]);
+            std::int64_t with = 0, without = 0;
+            if (!runs.empty())
             {
-                const std::int64_t day = release_at + (w * 7 + d) * kDay;
-                RunMarket then = r;
-                then.admissions_total += demand;
-                Crowd all = crowd_of(then, m, day);
-                all.plain += others;
-                demand += demand_for(then, m, day, all);
+                const auto r = std::find_if(runs.begin(), runs.end(), [&](const RunMarket& x) { return x.market_id == id; });
+                if (r != runs.end() && r->status != "ended" && r->status != "cancelled")
+                {
+                    RunMarket start = *r;
+                    start.language_bp = d.subtitled_bp * taste / 10000;
+                    CompanyLite partner;
+                    if (!load_company_lite(conn, r->distributor_id, partner, e)) return false;
+                    if (r->status == "planned" && !r->returning) start.awareness = std::max(start.awareness, opening_push(partner.reputation, size.event_bp));
+                    const std::int64_t week = today <= r->release_at ? 0 : (today - r->release_at) / kDay / 7;
+                    without = expected_tickets(start, m, circuits[id], week, r->weeks, pull);
+                    with = expected_tickets(start, m, circuits[id], week, r->weeks, pull, ready_at, d.dubbed_bp * taste / 10000);
+                    d.opens = true;
+                }
             }
-            // Only circuits that would fill enough seats keep the film for another week.
-            for (const Circuit& c : circuits[start.market_id])
+            else
             {
-                std::int64_t need = 0;
-                if (!mul_div(demand, c.screens, screens, need)) continue;
-                if (need * 10000 >= kMinOccupancyToBookBp * c.avg_seats * shows * 7) seated += need;
+                RunMarket start;
+                start.market_id = id;
+                start.release_at = next_friday(std::max(ready_at, today + kMinReleaseLeadDays * kDay));
+                start.size = size;
+                start.runtime = film->runtime;
+                bool found = false;
+                if (!audience_now(conn, project_id, id, start.awareness, start.anticipation, found, e)) return false;
+                if (!(film->movie_id != 0 ? film_star_power(conn, film->movie_id, id, start.star, e) : project_star_power(conn, project_id, id, start.star, e))) return false;
+                if (!film_genre_fit(conn, id, film->genre, film->second_genre, start.genre_fit, e)) return false;
+                // The best-regarded distributor that would take the film decides how many hear of it; a dub can win one over.
+                std::vector<std::int64_t> reputations;
+                {
+                    Sql q(conn, "SELECT c.reputation FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='distributor' WHERE c.home_market_id=? AND c.status='active' ORDER BY c.reputation DESC,c.id;");
+                    q.i(id);
+                    while (q.next()) reputations.push_back(q.col_i(0));
+                    if (!q.ok()) return q.fail_into(e);
+                }
+                const auto sold_at = [&](std::int64_t followers) -> std::int64_t
+                {
+                    RunMarket r = start;
+                    r.language_bp = followers * taste / 10000;
+                    for (const std::int64_t reputation : reputations)
+                    {
+                        r.awareness = std::max(start.awareness, opening_push(reputation, size.event_bp));
+                        const Crowd own = crowd_of(r, m, r.release_at);
+                        if (crowd_share(10000, own, Crowd{}, m) < distributor_min_share_bp(reputation, m.realistic)) continue;
+                        d.opens = true;
+                        return expected_tickets(r, m, circuits[id], 0, kMaxRunWeeks, pull);
+                    }
+                    return 0;
+                };
+                without = sold_at(d.subtitled_bp);
+                with = sold_at(d.dubbed_bp);
             }
-            if (seated == 0) break;
-            out.admissions += seated;
-            r.admissions_total += seated;
+            d.extra_tickets = std::max<std::int64_t>(0, with - without);
+            // What is left for the producer under the terms in force (TEST-ONLY), after ticket tax.
+            d.earns_minor = money.count(film->home) == 0U || money.count(id) == 0U ? 0 :
+                            tickets_paid_in(d.extra_tickets * (10000 - kTestExhibitorBp - kTestDistributorBp) / 10000 * (10000 - m.tax_bp) / 10000, money.at(id), money.at(film->home));
+            out.push_back(d);
+        }
+        return true;
+    }
+
+    bool update_run_languages(SqliteConnection& conn, std::int64_t project_id, std::int64_t now, std::string* e)
+    {
+        std::optional<FilmInputs> film;
+        std::map<std::string, std::int64_t> dubs;
+        if (!load_film(conn, project_id, film, e)) return false;
+        if (!film.has_value()) return true;
+        if (!film_dubs(conn, project_id, dubs, e)) return false;
+        struct Row
+        {
+            std::int64_t run_id, market_id, release_at;
+            bool returning;
+        };
+        std::vector<Row> rows;
+        {
+            Sql q(conn,
+                "SELECT rm.run_id,rm.market_id,r.release_at,r.kind='re_release' FROM release_run r JOIN release_market rm ON rm.run_id=r.id WHERE r.project_id=? AND r.status IN('planned','booking','playing') "
+                "AND rm.status IN('planned','booking','playing') ORDER BY rm.run_id,rm.market_id;");
+            q.i(project_id);
+            while (q.next()) rows.push_back(Row{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3) != 0});
+            if (!q.ok()) return q.fail_into(e);
+        }
+        if (rows.empty()) return true;
+        std::map<std::int64_t, MarketParams> markets;
+        MoneyByMarket money;
+        if (!load_markets(conn, markets, e) || !load_market_money(conn, money, e)) return false;
+        for (const Row& r : rows)
+        {
+            const MarketParams& m = markets.at(r.market_id);
+            const auto dub = dubs.find(m.language);
+            // Ready by the opening day it counts from the first booking on, otherwise from the day it is ready.
+            if (m.language == film->language || dub == dubs.end() || dub->second > std::max(r.release_at, now)) continue;
+            FilmSize size = size_in(film->budget_tier, film->home, r.market_id, money);
+            if (r.returning) size.event_bp = 0;
+            Sql u(conn, "UPDATE release_market SET language_bp=?,shown_in='dub' WHERE run_id=? AND market_id=?;");
+            u.i(language_factor(*film, m, size, true)).i(r.run_id).i(r.market_id);
+            if (!u.exec(e)) return false;
         }
         return true;
     }
@@ -967,7 +1182,8 @@ namespace greenlight::application::career
         plan.version_id = film->version_id;
         plan.release_at = release_at;
         MoneyByMarket money;
-        if (!load_market_money(conn, money, &e)) return from_error(e);
+        std::map<std::string, std::int64_t> dubs;
+        if (!load_market_money(conn, money, &e) || !film_dubs(conn, project_id, dubs, &e)) return from_error(e);
         for (const DistributionAssignment& a : assignments)
         {
             RunMarketStart m;
@@ -977,7 +1193,11 @@ namespace greenlight::application::career
             if (!audience_now(conn, project_id, a.market_id, m.awareness, m.anticipation, found, &e)) return from_error(e);
             if (!film_star_power(conn, film->movie_id, a.market_id, m.star, &e)) return from_error(e);
             if (!film_genre_fit(conn, a.market_id, film->genre, film->second_genre, m.genre_fit, &e)) return from_error(e);
-            m.language_bp = language_factor(*film, markets.at(a.market_id), size_in(film->budget_tier, film->home, a.market_id, money));
+            const FilmSize size = size_in(film->budget_tier, film->home, a.market_id, money);
+            const auto dub = dubs.find(markets.at(a.market_id).language);
+            const bool dubbed = dub != dubs.end() && dub->second <= release_at; // a later one counts from the day it is ready
+            m.language_bp = language_factor(*film, markets.at(a.market_id), size, dubbed);
+            m.shown_in = shown_in(*film, markets.at(a.market_id), size, dubbed);
             plan.markets.push_back(m);
         }
         std::int64_t run_id = 0;
@@ -2925,6 +3145,13 @@ namespace greenlight::application::career
             day += 7 * kDay;
         }
         args.release_at = day;
+        // What people abroad cannot follow is dubbed first where that pays; it is ready before bookings open.
+        std::set<std::int64_t> abroad;
+        for (const auto& [market_id, distributor] : args.assignments)
+        {
+            if (markets.at(market_id).language != p.language) abroad.insert(market_id);
+        }
+        if (!abroad.empty() && !npc_order_dubs(ctx, company_id, project_id, abroad, e)) return false;
         (void)apply_studio_action(ctx, company_id, StudioAction::PlanRelease, args);
         return true;
     }

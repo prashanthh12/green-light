@@ -4,6 +4,7 @@
 #include "businesses.h"
 #include "cinebook.h"
 #include "crew.h"
+#include "dubbing.h"
 #include "exchange_rates.h"
 #include "film_facts.h"
 #include "film_plan.h"
@@ -1767,7 +1768,7 @@ namespace greenlight::application::career
             if (!plan.exec(e)) return false;
             Sql st(conn, "UPDATE project SET stage='release_ready' WHERE id=?;");
             st.i(p.id);
-            if (!st.exec(e)) return false;
+            if (!st.exec(e) || !dubs_film_finished(ctx, p.id, e)) return false;
             return ctx.notify_player(p.company_id, "movie_completed", p.title + " is finished",
                 "The final cut is locked. The internal screening suggests a quality of " + num(low / 100) + "-" + num(high / 100) +
                 " out of 100. The film is ready for release planning.",
@@ -2191,7 +2192,7 @@ namespace greenlight::application::career
         Sql st(conn, "UPDATE project SET stage='cancelled' WHERE id=?;");
         st.i(p.id);
         if (!st.exec(&e)) return from_error(e);
-        if (!franchise_cancelled(ctx, p.id, &e) || !effects_cancelled(ctx, p.id, &e) || !publicity_cancelled(ctx, p.id, &e)) return from_error(e);
+        if (!franchise_cancelled(ctx, p.id, &e) || !effects_cancelled(ctx, p.id, &e) || !publicity_cancelled(ctx, p.id, &e) || !dubs_cancelled(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id, "{\"pay_or_play_minor\":" + num(paid_out) + "}");
     }
 
@@ -2499,7 +2500,7 @@ namespace greenlight::application::career
             {StudioAction::AddPart, "add_part"}, {StudioAction::DropPart, "drop_part"}, {StudioAction::AnswerCounter, "answer_counter"},
             {StudioAction::PlanShoot, "plan_shoot"}, {StudioAction::NameCharacter, "name_character"},
             {StudioAction::AddWish, "add_wish"}, {StudioAction::RemoveWish, "remove_wish"}, {StudioAction::ChangePlan, "change_plan"}, {StudioAction::AnnouncePhase, "announce_phase"},
-            {StudioAction::SetPartGender, "set_part_gender"},
+            {StudioAction::SetPartGender, "set_part_gender"}, {StudioAction::OrderDubs, "order_dubs"},
         };
     }
 
@@ -2528,9 +2529,14 @@ namespace greenlight::application::career
     namespace
     {
         /** Release fields join the canonical form only when set, so T3 command hashes are unchanged. */
-        std::string release_suffix(const StudioArgs& a)
+        std::string release_suffix(StudioAction action, const StudioArgs& a)
         {
             std::string s;
+            if (action == StudioAction::OrderDubs)
+            {
+                for (const std::string& l : a.languages) s += "|" + num(static_cast<std::int64_t>(l.size())) + ":" + l;
+                return s;
+            }
             if (a.release_at != 0 || !a.assignments.empty())
             {
                 s = "|r" + num(a.release_at);
@@ -2605,7 +2611,7 @@ namespace greenlight::application::career
         auto text = [](const std::string& s) { return num(static_cast<std::int64_t>(s.size())) + ":" + s; };
         return std::string(studio_action_name(action)) + "|" + num(a.project_id) + "|" + num(a.role_id) + "|" + num(a.person_id) + "|" +
                num(a.pitch_id) + "|" + num(a.offer_id) + "|" + num(a.market_id) + "|" + num(a.amount_minor) + "|" + num(a.weeks) + "|" +
-               text(a.title) + "|" + text(a.genre) + "|" + text(a.budget_tier) + "|" + text(a.logline) + release_suffix(a);
+               text(a.title) + "|" + text(a.genre) + "|" + text(a.budget_tier) + "|" + text(a.logline) + release_suffix(action, a);
     }
 
     namespace
@@ -2707,6 +2713,7 @@ namespace greenlight::application::career
         case StudioAction::OfferCrossover: r = op_offer_crossover(ctx, actor, a.film_id, a.negotiation_id, a.amount_minor); break;
         case StudioAction::AcceptCrossover: r = op_accept_crossover(ctx, actor, a.negotiation_id); break;
         case StudioAction::DeclineCrossover: r = op_decline_crossover(ctx, actor, a.negotiation_id); break;
+        case StudioAction::OrderDubs: r = op_order_dubs(ctx, actor, a.project_id, a.languages); break;
         case StudioAction::OrderEdition: r = op_order_edition(ctx, actor, a.movie_id, a.edition, a.languages.empty() ? std::string() : a.languages.front()); break;
         case StudioAction::PlanRerelease:
         case StudioAction::PlanMarathon:

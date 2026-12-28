@@ -552,7 +552,7 @@ namespace
         ac::CareerService svc(fresh_dir("ct002"));
         REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Major), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 28 && scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=35 AND status='provisional';") == 1, "migration 028 is the latest");
+        CHECK(pc::latest_career_schema_version() == 29 && scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=35 AND status='provisional';") == 1, "migration 029 is the latest");
         const std::int64_t film = create_project(svc, "Seven Umbrellas", "comedy", "low", why);
         REQUIRE(film != 0);
         CHECK(parts(c, film, "director") == 1 && parts(c, film, "lead_actor") == 2 && parts(c, film, "supporting_actor") == 2, "a film starts as it always did");
@@ -819,7 +819,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=35;") == 1, "upgraded to schema 28");
+        CHECK(scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=35;") == 1, "upgraded to schema 29");
         CHECK(!before.empty() && text_scalar(c, stars) == before && measure(c) == power, "films are as famous as they were");
         CHECK(parts(c, film, "lead_actor") == 2 && add_part(svc, film, "lead_actor").ok && parts(c, film, "lead_actor") == 3 && drop_part(svc, role_of(c, film, "supporting_actor", 2)).ok, "a planned film can grow and shrink");
         svc.close_career();

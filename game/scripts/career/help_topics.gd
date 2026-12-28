@@ -98,6 +98,7 @@ const TOPICS := [
 		"- Run: the weeks a film plays in cinemas. A film that returns starts a new run.",
 		"- Premium formats: larger pictures, better sound or moving seats, for a higher price.",
 		"- Master: the copy of a film made for one such format.",
+		"- Dub: the film with new voices in another language.",
 		"- Greenlight: the decision to make the film, with its money put aside.",
 		"- Advance: money paid at once and taken off later payments.",
 		"- Blockbuster, hit, average, flop, disaster: how a run ended for its studio, measured by costs and receipts, not by tickets alone."]},
@@ -133,7 +134,8 @@ const TOPICS := [
 		"- You decide whether a part is for a woman, for a man or for anyone. People work a little better in a kind of film they specialise in; Specialists only shows just them.",
 		"- How It Is Made decides what the film costs. Four things count: the crew, the sets, the places and the days. Nothing is spent before the green light.",
 		"- Films come in six sizes, from tiny to giant. Large ones look better, need more people in the cinemas, and lose more when they fail.",
-		"- Further down come the script, visual effects, posters and trailers, cinema formats, and the release.",
+		"- Further down come the script, visual effects, posters and trailers, cinema formats, dubbed versions, and the release.",
+		"- Abroad people read subtitles unless you have the film dubbed into their language. More of them come to a dubbed film. Order dubs while the film is edited, so that they are ready for the opening.",
 		"- A film without money is suspended. It goes on when there is money again."]},
 	{"key": "Franchises", "title": "Franchises", "group": "The pages", "page": "Franchises", "text": [
 		"A franchise is a family of films with the same characters or the same world.",

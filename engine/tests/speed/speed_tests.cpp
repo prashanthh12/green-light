@@ -281,7 +281,7 @@ namespace
         {
             ac::CareerService svc(root);
             CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
-            CHECK(scalar(svc.writer(), "PRAGMA user_version;") == 28, "upgraded to schema 28");
+            CHECK(scalar(svc.writer(), "PRAGMA user_version;") == 29, "upgraded to schema 29");
             for (const std::string& name : names) CHECK(has_index(svc.writer(), name), "and has " + name);
             CHECK(fingerprint_of(svc) == print, "in the same world");
             REQUIRE(advance_to(svc, cal::add_months(state_of(svc).current_minute, 2), why));

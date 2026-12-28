@@ -12,6 +12,8 @@ const PagedTable = preload("res://components/paged_table.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 const EffectsSection = preload("res://scripts/career/effects_section.gd")
+const DubsSection = preload("res://scripts/career/dubs_section.gd")
+const DubsDialog = preload("res://scripts/career/dubs_dialog.gd")
 const OfferTerms = preload("res://scripts/career/offer_terms.gd")
 const PublicitySection = preload("res://scripts/career/publicity_section.gd")
 const NewFilmPage = preload("res://scripts/career/new_film_page.gd")
@@ -39,6 +41,7 @@ var app = null
 var _projects = null
 var _detail: VBoxContainer
 var _effects = null  # the effects section on screen, or null
+var _dubs = null  # the dubbed versions of the film on screen, or null
 var _publicity = null  # posters, teasers, songs and trailers of the film on screen, or null
 var _selected_id: int = 0
 var _money: Dictionary = {"symbol": "", "scale": 2}
@@ -71,12 +74,16 @@ var _campaign_weeks: SpinBox
 var _campaign_budget: SpinBox
 
 var _release_dialog: ConfirmationDialog
+var _release_scroll: ScrollContainer
 var _release_date: OptionButton
 var _release_rows: VBoxContainer
 var _release_count: Label
 var _release_lines: Array = []  # [{market_id, check, distributors, quote}]
 var _release_project: int = 0
 var _release_formats: Label
+var _release_dubs: Label
+var _release_dub_btn: Button
+var _dubs_dialog: DubsDialog # one for the film page and for the release plan (T7.13)
 var _release_fatigue: Label
 var _tease_dialog: ConfirmationDialog
 var _tease_project: Dictionary = {}
@@ -348,6 +355,11 @@ func _render_detail() -> void:
 		_shoot.queue_free()
 		_shoot = null
 	_render_formats(p)
+	_dubs = DubsSection.new()
+	_detail.add_child(_dubs)
+	if not _dubs.setup(self, p):
+		_dubs.queue_free()
+		_dubs = null
 	_effects = EffectsSection.new()
 	_detail.add_child(_effects)
 	if not _effects.setup(self, p, _catalogue.get("effects", {})):
@@ -1090,26 +1102,50 @@ func _build_dialogs() -> void:
 	rbox.add_child(CareerTheme.heading("Markets and distributors", 16))
 	rbox.add_child(CareerTheme.muted("A distributor takes a film only if its forecast share of the market is worth the screens. Each market needs one.", 12))
 	_release_count = hq.market_shortcuts(rbox, choose_markets)
-	var rscroll := ScrollContainer.new()
-	rscroll.custom_minimum_size = Vector2(0, 200)
-	rscroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	rbox.add_child(rscroll)
+	_release_scroll = ScrollContainer.new()
+	_release_scroll.custom_minimum_size = Vector2(0, 170)
+	_release_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rbox.add_child(_release_scroll)
 	_release_rows = VBoxContainer.new()
 	_release_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_release_rows.add_theme_constant_override("separation", 6)
-	rscroll.add_child(_release_rows)
+	_release_scroll.add_child(_release_rows)
 	var terms := CareerTheme.muted("%s (cinemas %d%%, distributor %d%% of net box office; the rest is yours)." % [
 		String(rules.get("settlement_label", "TEST-ONLY settlement terms")), int(rules.get("test_exhibitor_bp", 0)) / 100,
 		int(rules.get("test_distributor_bp", 0)) / 100], 12)
 	terms.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 	rbox.add_child(terms)
+	var versions := HBoxContainer.new()
+	versions.add_theme_constant_override("separation", 10)
+	rbox.add_child(versions)
+	var ready_box := VBoxContainer.new()
+	ready_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ready_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ready_box.add_theme_constant_override("separation", 4)
+	versions.add_child(ready_box)
 	_release_formats = CareerTheme.muted("", 12)
-	rbox.add_child(_release_formats)
+	_release_dubs = CareerTheme.muted("", 12)
+	for l in [_release_formats, _release_dubs]:
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(660, 0) # without a width of its own a hidden label measures one word on each line
+		ready_box.add_child(l)
+	_release_dub_btn = Button.new()
+	_release_dub_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_release_dub_btn.text = "Order Dubs…"
+	_release_dub_btn.pressed.connect(_dubs_for_release)
+	versions.add_child(_release_dub_btn)
 	_release_fatigue = CareerTheme.muted("", 12)
 	rbox.add_child(_release_fatigue)
-	_release_date.item_selected.connect(func(_i: int) -> void: _update_fatigue())
+	_release_date.item_selected.connect(func(_i: int) -> void:
+		for entry in _release_lines:
+			_update_quote(entry)
+		_update_release_dubs()
+		_update_fatigue())
 	_release_dialog.confirmed.connect(_plan_release)
 	add_child(_release_dialog)
+	_dubs_dialog = DubsDialog.new()
+	_dubs_dialog.setup(self)
+	add_child(_dubs_dialog)
 
 	# A scene after the credits
 	_tease_dialog = ConfirmationDialog.new()
@@ -1257,7 +1293,7 @@ func _open_release(p: Dictionary) -> void:
 		quote.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		quote.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		line.add_child(quote)
-		var entry := {"market_id": market_id, "check": check, "distributors": dists, "quote": quote}
+		var entry := {"market_id": market_id, "check": check, "distributors": dists, "quote": quote, "language": String(m.get("language", ""))}
 		_release_lines.append(entry)
 		dists.item_selected.connect(func(_i: int) -> void: _update_quote(entry))
 		check.toggled.connect(func(_on: bool) -> void:
@@ -1272,8 +1308,50 @@ func _open_release(p: Dictionary) -> void:
 				break
 		_update_quote(entry)
 	_count_markets()
+	_update_release_dubs()
 	_update_fatigue()
+	# As many countries at once as the window has room for beside everything else.
+	_release_scroll.custom_minimum_size.y = clampf(get_viewport_rect().size.y - 420.0, 170.0, 280.0)
 	_release_dialog.popup_centered()
+
+
+## Every language the film can be dubbed in, with prices and estimates. `after` runs when the dialog is done.
+func open_dubs(project_id: int, title: String, opens: int = 0, after: Callable = Callable()) -> void:
+	_dubs_dialog.open(project_id, title, opens, after)
+
+
+# The same from the release plan, which comes back with what the dubs change.
+func _dubs_for_release() -> void:
+	var title := _release_dialog.title.trim_prefix("Plan Release - ")
+	_release_dialog.hide()
+	open_dubs(_release_project, title, _opening_day(), func() -> void:
+		for entry in _release_lines:
+			_update_quote(entry)
+		_update_release_dubs()
+		_release_dialog.popup_centered())
+
+
+func _opening_day() -> int:
+	return int(_release_date.get_item_metadata(_release_date.selected))
+
+
+func _update_release_dubs() -> void:
+	var o: Dictionary = client.native.get_dub_options(_release_project)
+	var said: PackedStringArray = []
+	var late := false
+	var open := 0
+	for x in o.get("languages", []):
+		if String(x.get("state", "")) == "done":
+			said.append(String(x.get("name", "")))
+		elif String(x.get("state", "")) == "active":
+			said.append("%s (due %s)" % [x.get("name", ""), String(x.get("ready_at_date", "")).substr(0, 10)])
+			late = late or int(x.get("ready_at", 0)) > _opening_day()
+		elif bool(x.get("can_order", false)):
+			open += 1
+	_release_dubs.text = "Dubbed into: %s.%s" % [", ".join(said), " People read subtitles until a dub is ready." if late else ""] if not said.is_empty() \
+		else "Not dubbed: countries with other languages read subtitles, and fewer people come. Recording a dub takes %d days." % int(o.get("work_days", 0))
+	_release_dubs.add_theme_color_override("font_color", CareerTheme.AMBER_WARN if late else CareerTheme.TEXT_MUTED)
+	_release_dub_btn.visible = open > 0
 
 
 # Ticks every market where the distributor beside it takes the film, or the home market alone.
@@ -1355,10 +1433,29 @@ func _update_quote(entry: Dictionary) -> void:
 		var forecast := _share_text(int(q.get("forecast_share_bp", 0)))
 		quote.text = "Will distribute: forecast %s of the market (needs %s)." % [forecast, _share_text(int(q.get("required_share_bp", 0)))] if int(q.get("required_share_bp", 0)) > 0 \
 			else "Will distribute any film: forecast %s of the market." % forecast
+		quote.text += _heard_text(q, String(entry["language"]))
 		quote.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
 	else:
 		quote.text = "Declines: %s" % q.get("reason", "")
+		if String(q.get("shown_in", "")) == "subtitles" and int(q.get("dubbed_share_bp", 0)) >= int(q.get("required_share_bp", 0)):
+			quote.text += " A %s dub would change that." % entry["language"]
 		quote.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+
+
+# How people in a country with another language would see the film.
+func _heard_text(q: Dictionary, language: String) -> String:
+	match String(q.get("shown_in", "")):
+		"subtitles":
+			if int(q.get("dubbed_share_bp", 0)) > int(q.get("forecast_share_bp", 0)):
+				return " With subtitles; a %s dub would make it %s." % [language, _share_text(int(q.get("dubbed_share_bp", 0)))]
+			return " With subtitles."
+		"dub":
+			if int(q.get("dub_ready_at", 0)) == 0:
+				return " The distributor dubs it."
+			if int(q.get("dub_ready_at", 0)) > _opening_day():
+				return " With subtitles until the %s dub is ready on %s." % [language, String(q.get("dub_ready_at_date", "")).substr(0, 10)]
+			return " Dubbed into %s." % language
+	return ""
 
 
 # A share of a market: 12.3%, 0.04% or "almost nothing".

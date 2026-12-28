@@ -843,7 +843,7 @@ func _describe_edition() -> void:
 	match String(x.get("edition", "")):
 		"restoration": what = "The picture and sound are cleaned from the best surviving print. Cinemas pay more for it, and films over %d years old need it before premium masters can be made." % int(_limits.get("premium_restore_years", 20))
 		"directors_cut": what = "The director adds scenes that were left out. Audiences judge the longer film afresh; it can turn out better or worse. It plays on standard screens."
-		_: what = "In markets that speak this language, about %d%% of the audience can follow a dubbed film, and %d%% one with subtitles." % [int(_limits.get("dubbed_bp", 0)) / 100, int(_limits.get("subtitled_bp", 0)) / 100]
+		_: what = "In countries that speak this language, %d to %d%% of the audience can follow a dubbed film, most where people are used to dubs, and %d%% one with subtitles." % [int(_limits.get("dubbed_least_bp", 0)) / 100, int(_limits.get("dubbed_most_bp", 0)) / 100, int(_limits.get("subtitled_bp", 0)) / 100]
 	if can:
 		what += "\n\n%s, paid now. Ready on %s." % [_money(int(x.get("cost_minor", 0)), String(_e_options.get("currency_code", ""))), String(x.get("ready_at_date", "")).substr(0, 10)]
 		var sm: Dictionary = client.summary()

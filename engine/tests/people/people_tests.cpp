@@ -845,7 +845,7 @@ namespace
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         REQUIRE(create(again, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 28 && scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39 AND status='provisional';") == 1, "migration 027 is the latest");
+        CHECK(pc::latest_career_schema_version() == 29 && scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39 AND status='provisional';") == 1, "migration 027 is the latest");
         REQUIRE(check_people(c, why));
         REQUIRE(check_names(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM person_speciality s JOIN person_profession f ON f.person_id=s.person_id AND f.is_primary=1 AND f.profession='actor' WHERE s.genre_code='documentary' AND NOT EXISTS(SELECT 1 FROM movie_credit mc JOIN movie m "
@@ -1187,7 +1187,7 @@ namespace
             ac::CareerService svc(root);
             CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
             SqliteConnection& c = svc.writer();
-            CHECK(scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39;") == 1, "upgraded to schema 27");
+            CHECK(scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39;") == 1, "upgraded to schema 27");
             CHECK(g.size() > 1'000U && text_scalar(c, genders) == g && text_scalar(c, heroes) == h && text_scalar(c, homes) == s, "the same people as in a new career");
             CHECK(fingerprint_of(svc) == print, "and the same world");
             const std::int64_t film = create_project(svc, "Old Friends", "drama", "low", why);

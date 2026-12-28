@@ -48,6 +48,7 @@ namespace greenlight::application::career::rights_detail
         std::int64_t population = 0;
         MarketMoney money;
         std::int64_t money_scale = 1; // how large amounts of money are in this career (ADR 0019)
+        std::string code;
     };
     std::int64_t money_scale_of(const std::map<std::int64_t, MarketFacts>& markets);
     bool load_markets(persistence::sqlite::SqliteConnection& conn, std::map<std::int64_t, MarketFacts>& out, std::string* e);

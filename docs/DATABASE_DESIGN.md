@@ -546,6 +546,12 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 
 **Faster lookups (T7.12, migration `028_faster_lookups.sql`, ADR 0037):** four indexes and no new data. `commitment_open_by_project` (what a film has still to pay), `scheduled_event_by_subject` (the event of one edition or deal), `exhibition_agreement_showing` (chains that show something now) and `news_item_front` (a page of the news). The views `public_release` and `movie_market_run` are for questions about all films. For one film, `career_queries.cpp` asks the tables behind them.
 
+**Dubbed versions before a film opens (T7.13, migration `029_dubbed_releases.sql`, ADR 0038):**
+
+- `project_dub(project_id, language_code, …)`: a dub ordered for a film that is being edited or is in its first run, with its cost, the day it was ordered and the day it is due. `state` is `active`, `done` or `cancelled`. A finished one points to its `movie_version` (method `dub`); triggers refuse any later change. Each language once for a film.
+- `release_market.shown_in`: how a country sees the film (`original`, `subtitles` or `dub`). Empty for releases that were planned before this was written down.
+- `edition_job` still holds the dubs that are ordered for old films. `film_dubs` in `dubbing.cpp` reads both together.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |

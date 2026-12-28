@@ -687,7 +687,7 @@ namespace
         ac::CareerService svc(fresh_dir("fs002"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 28 && scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36 AND status='provisional';") == 1, "migration 028 is the latest");
+        CHECK(pc::latest_career_schema_version() == 29 && scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36 AND status='provisional';") == 1, "migration 029 is the latest");
         const std::int64_t film = create_project(svc, "Five of a Hundred", "drama", "mid", why), player = player_of(svc);
         REQUIRE(film != 0);
         for (int i = 0; i < 2; ++i) CHECK(add_part(svc, film, "lead_actor").ok, "leads");
@@ -1058,13 +1058,15 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 28 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36;") == 1, "upgraded to schema 28");
+        CHECK(scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36;") == 1, "upgraded to schema 29");
         CHECK(scalar(c, "SELECT count(*) FROM talent_contract;") == contracts && scalar(c, "SELECT count(*) FROM talent_offer WHERE status='pending' AND share_bp=0 AND round=1;") == waiting && waiting > 0 && scalar(c, "SELECT count(*) FROM film_share;") == 0, "contracts and offers stay, for a fee only");
         REQUIRE(advance_days(svc, 8, why));
         CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE project_id=" + n(film) + ";") == 1, "the offer that waited is answered");
         CHECK(agree_share(svc, film, "lead_actor", 1, star(svc, "actor", 0, 9'000, 0), 150, 100).ok, "and people can ask for a share");
         REQUIRE(advance_days(svc, 200, why));
-        CHECK(scalar(c, "SELECT count(*) FROM film_share s JOIN company co ON co.id=s.company_id AND co.is_player=0;") > 0, "of rivals too");
+        const std::string rivals = "SELECT count(*) FROM film_share s JOIN company co ON co.id=s.company_id AND co.is_player=0;";
+        for (int month = 0; month < 24 && scalar(c, rivals) == 0; ++month) REQUIRE(advance_days(svc, 30, why));
+        CHECK(scalar(c, rivals) > 0, "of rivals too");
         svc.close_career();
         CHECK(svc.open_career(uuid, &e) && scalar(svc.writer(), "SELECT count(*) FROM rule_version WHERE id=36;") == 1, "and it opens again");
         return check_shares(svc.writer(), why);

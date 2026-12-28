@@ -80,6 +80,7 @@ const EVENT_LABELS := {
 	"franchise.lapse": "A crossover offer lapses",
 	"franchise.permit_end": "Permission for a crossover ends",
 	"legacy.edition_due": "A new edition is finished",
+	"film.dubs_due": "Dubs are finished",
 	"legacy.proposal_lapse": "A distributor's proposal lapses",
 	"legacy.monthly": "News about old films",
 	"effects.bids": "Prices for visual effects",
@@ -1097,6 +1098,11 @@ func next_steps(projects: Array = _newest_projects()) -> Array:
 		var show_next := _next_publicity(p)
 		if show_next != "":
 			steps.append({"text": show_next, "page": "Productions", "button": "Choose a Day", "project_id": int(p.get("id", 0))})
+		if String(p.get("stage", "")) in ["postproduction", "release_ready"]:
+			var tongues := _dub_names(int(p.get("id", 0)))
+			if tongues != "":
+				steps.append({"text": "%s should sell more tickets abroad if it is dubbed into %s." % [p.get("title", ""), tongues],
+					"page": "Productions", "button": "Order Dubs", "view": "dubs", "project_id": int(p.get("id", 0)), "title": String(p.get("title", ""))})
 		if int(p.get("effects_offers", 0)) > 0:
 			steps.append({"text": "%s would make the visual effects of %s: compare price, time and past work." % ["One company" if int(p.get("effects_offers", 0)) == 1 else "%d companies" % int(p.get("effects_offers", 0)), p.get("title", "")],
 				"page": "Productions", "button": "See Prices", "project_id": int(p.get("id", 0))})
@@ -1262,6 +1268,20 @@ func _format_names(project_id: int, allowed_key: String, min_fit: int) -> String
 	return " and ".join(names)
 
 
+# The languages whose dub should earn more than it costs, while no dub has been ordered for the film.
+func _dub_names(project_id: int) -> String:
+	var opts: Dictionary = client.native.get_dub_options(project_id)
+	var names: PackedStringArray = []
+	for x in opts.get("languages", []):
+		if String(x.get("state", "")) != "":
+			return ""
+		if bool(x.get("worth_it", false)) and bool(x.get("can_order", false)):
+			names.append(String(x.get("name", "")))
+	if names.size() > 3:
+		return "%s, %s and %d more languages" % [names[0], names[1], names.size() - 2]
+	return names[0] if names.size() == 1 else (", ".join(names.slice(0, -1)) + " and " + names[-1] if names.size() > 1 else "")
+
+
 func _follow_step(st: Dictionary) -> void:
 	if int(st.get("project_id", 0)) > 0:
 		selected_project_id = int(st.get("project_id", 0))
@@ -1291,6 +1311,8 @@ func _follow_step(st: Dictionary) -> void:
 		_productions.open_casting(selected_project_id)
 	elif _productions != null and String(st.get("view", "")) == "new_film":
 		_productions.open_new_film()
+	elif _productions != null and String(st.get("view", "")) == "dubs":
+		_productions.open_dubs(selected_project_id, String(st.get("title", "")))
 	if int(st.get("cinebook_run", 0)) > 0:
 		_cinebook.open_film(int(st.get("cinebook_run", 0)), String(st.get("tab", "")))
 	if st.has("tab") and _franchises != null:
@@ -1485,7 +1507,7 @@ func _show_mail(r: Dictionary) -> void:
 		see_work.text = "See Prices" if kind in ["effects_bids", "effects_reply"] else "Open Project"
 		see_work.pressed.connect(func() -> void: open_project(work_id))
 		_inbox_actions.add_child(see_work)
-	elif kind.begins_with("publicity."):
+	elif kind.begins_with("publicity.") or kind == "release.dubs":
 		var shown = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var shown_id := int(shown.get("project_id", 0)) if shown is Dictionary else 0
 		var see_film := Button.new()

@@ -31,6 +31,8 @@
  * no phase was announced: remove_wishes.
  * And before T7.12 some rows were found by reading whole tables:
  * remove_faster_lookups. Nothing in the world is different.
+ * And before T7.13 no film was dubbed before it opened: remove_dubbing. What
+ * the dubs cost stays paid, and countries that were promised one still come.
  * And before T7.11 nobody was said to be a woman or a man, and nobody was at
  * home in a kind of film: remove_people_traits. What learned people made of
  * their films stays as it was.
@@ -80,8 +82,8 @@ namespace older_saves
             {"rule_version", "id NOT IN(24,25,28,29,30)"},
             {"person_attribute", "rule_version_id<>28"},
             {"reputation_history", "rule_version_id<>28"},
-            {"journal_entry", "source_key NOT LIKE 'showcase:%' AND source_key NOT LIKE 'edition:%'"},
-            {"journal_line", "entry_id NOT IN(SELECT id FROM src.journal_entry WHERE source_key LIKE 'showcase:%' OR source_key LIKE 'edition:%')"},
+            {"journal_entry", "source_key NOT LIKE 'showcase:%' AND source_key NOT LIKE 'edition:%' AND source_key NOT LIKE 'gone:dub:%'"},
+            {"journal_line", "entry_id NOT IN(SELECT id FROM src.journal_entry WHERE source_key LIKE 'showcase:%' OR source_key LIKE 'edition:%' OR source_key LIKE 'gone:dub:%')"},
             {"inbox_item", "(source_event_id IS NULL OR source_event_id NOT IN(SELECT id FROM src.scheduled_event WHERE kind LIKE 'legacy.%' OR kind LIKE 'media.%' OR kind='industry.year'))"},
         };
         const auto it = kLeftOut.find(table);
@@ -121,10 +123,41 @@ namespace older_saves
         }
     }
 
+    /** Takes the dubs of films that had not opened yet out of a closed career, which is one of schema 28 then. */
+    template <class Connection>
+    bool remove_dubbing(Connection& c, std::string* why)
+    {
+        for (const char* sql : {"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "CREATE TEMP TABLE made AS SELECT output_version_id AS id FROM project_dub WHERE output_version_id IS NOT NULL;", "DROP TABLE project_dub;",
+                                "DELETE FROM movie_version WHERE id IN(SELECT id FROM temp.made);", "DROP TABLE temp.made;", "DELETE FROM inbox_item WHERE kind='release.dubs';", "DELETE FROM scheduled_event WHERE kind='film.dubs_due';",
+                                "UPDATE edition_job SET rule_version_id=24 WHERE rule_version_id=40;", "ALTER TABLE release_market DROP COLUMN shown_in;", "DELETE FROM rule_version WHERE id=40;", "DELETE FROM migration_history WHERE version=29;",
+                                "PRAGMA user_version=28;", "COMMIT;", "PRAGMA foreign_keys=ON;"})
+        {
+            if (c.execute(sql)) continue;
+            *why = "remove dubs: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        // The bills stay, under names that new dubs never use.
+        std::vector<std::string> steps;
+        if (!c.execute("BEGIN IMMEDIATE;") || !take_triggers(c, steps)) { *why = "remove dubs: triggers"; return false; }
+        steps.insert(steps.begin(), "UPDATE journal_entry SET source_key='gone:'||source_key WHERE source_key LIKE 'dub:%';");
+        steps.push_back("COMMIT;");
+        for (const std::string& sql : steps)
+        {
+            if (c.execute(sql.c_str())) continue;
+            *why = "remove dubs: " + std::string(c.last_error()) + " in " + sql;
+            return false;
+        }
+        std::int64_t lost = -1;
+        c.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", lost);
+        if (lost != 0) *why = "remove dubs: " + std::to_string(lost) + " rows still point at them";
+        return lost == 0;
+    }
+
     /** Takes the indexes of T7.12 out of a closed career, which is one of schema 27 then. */
     template <class Connection>
     bool remove_faster_lookups(Connection& c, std::string* why)
     {
+        if (!remove_dubbing(c, why)) return false;
         for (const char* sql : {"BEGIN IMMEDIATE;", "DROP INDEX commitment_open_by_project;", "DROP INDEX scheduled_event_by_subject;", "DROP INDEX exhibition_agreement_showing;", "DROP INDEX news_item_front;",
                                 "DELETE FROM migration_history WHERE version=28;", "PRAGMA user_version=27;", "COMMIT;"})
         {

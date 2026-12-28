@@ -101,6 +101,7 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kCutTickets = 5'000, kCutDays = 45, kCutFeePct = 20; // of what the director asks for a new film
     inline constexpr std::int64_t kCutLengthLo = 5, kCutLengthHi = 15;                 // percent of new scenes
     inline constexpr std::int64_t kCutChangeLo = -500, kCutChangeHi = 1'100;           // what they do to the film
+    // Price, time and use of a dub as rule 24 wrote them down; since ADR 0038 dubbing.h decides.
     inline constexpr std::int64_t kDubTickets = 3'000, kDubDays = 30;
     inline constexpr std::int64_t kDubRating = 7'000, kDubSpread = 1'000;
     inline constexpr std::int64_t kDubbedLanguageBp = 8'000;   // instead of 45% with subtitles
