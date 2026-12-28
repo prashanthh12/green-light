@@ -57,6 +57,7 @@ func run(p_app) -> void:
 	var started := Time.get_ticks_msec()
 	await _run_all()
 	await _run_leftovers()
+	await _run_minimised()
 	print("\n%d/%d career smoke checks passed (%d ms)" % [_passed, _passed + _failed, Time.get_ticks_msec() - started])
 	client.shutdown()
 	get_tree().quit(_failed)
@@ -106,19 +107,48 @@ func _frames(n: int) -> void:
 
 # Optional visual check (windowed runs only): --career-shots=<dir>
 func _shot(name: String) -> void:
-	if _shots_dir == "" or DisplayServer.get_name() == "headless":
+	if not _takes_pictures():
 		return
-	# Low-processor mode only redraws on change, so frame_post_draw may never fire
-	# (seen on the Pixel 7). Force continuous drawing just for the capture.
-	var low_power := OS.low_processor_usage_mode
-	OS.low_processor_usage_mode = false
-	await _frames(3)
-	await RenderingServer.frame_post_draw
-	var img := get_viewport().get_texture().get_image()
-	OS.low_processor_usage_mode = low_power
-	var err := img.save_png(_shots_dir.path_join(name + ".png"))
+	var err := (await _picture()).save_png(_shots_dir.path_join(name + ".png"))
 	if err != OK:
 		push_warning("career smoke: could not save %s (%s)" % [name, error_string(err)])
+
+
+func _takes_pictures() -> bool:
+	return _shots_dir != "" and DisplayServer.get_name() != "headless"
+
+
+# Draws the page itself instead of waiting until the window does (frame_post_draw). A minimised window draws
+# nothing, and one without news does so rarely: a run then stood still until somebody opened its window.
+func _picture() -> Image:
+	await _frames(3)
+	RenderingServer.force_draw(false)
+	return get_viewport().get_texture().get_image()
+
+
+# Only runs that take pictures can say this, and it comes last: the window stays minimised, because opening it
+# again would take the keyboard away from whoever works beside the run.
+func _run_minimised() -> void:
+	if not _takes_pictures():
+		return
+	app.show_main_menu()
+	await _frames(30)
+	var open: Image = await _picture()
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MINIMIZED)
+	await _frames(10)
+	var small := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_MINIMIZED
+	app.show_new_career()
+	var taken: Array = []
+	(func() -> void: taken.append(await _picture())).call()
+	var began := Time.get_ticks_msec()
+	while taken.is_empty() and Time.get_ticks_msec() - began < 5000:
+		await get_tree().process_frame
+	var ms := Time.get_ticks_msec() - began
+	var fresh: bool = not taken.is_empty() and taken[0].get_size() == open.get_size() and taken[0].get_data() != open.get_data()
+	_check("GD-T7-064", "a run goes on taking pictures when its window is minimised, and they show the page of that moment", small and fresh,
+		"minimised=%s taken=%d after %d ms" % [small, taken.size(), ms])
+	if not taken.is_empty():
+		taken[0].save_png(_shots_dir.path_join("999_minimised.png"))
 
 
 static func _remove_tree(path: String) -> void:
