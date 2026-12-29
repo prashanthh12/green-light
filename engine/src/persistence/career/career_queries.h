@@ -4,6 +4,7 @@
 #include "../sqlite/sqlite_connection.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,6 +44,7 @@ namespace greenlight::persistence::career
                                     // T6.10: effects_bids, effects_contracts, effects_films
                                     // T7.11: person_specialities (entity_id: person)
                                     // T7.16: movie_standing (entity_id: movie)
+                                    // T7.17: studio_board, studio_films (entity_id: studio, none: the player's; role film: a film), studio_countries
                                     // T7.4: businesses (application/career/businesses.h, from the runtime), business_months (entity_id: ownership)
                                     // T7.3: finance_films, finance_dues, finance_entries (application/career/finance_reports.h, from the runtime)
                                     // T6.1: formats, format_networks, box_office_formats, movie_versions, mastering_jobs
@@ -72,6 +74,18 @@ namespace greenlight::persistence::career
         std::int64_t offset = 0;
         std::vector<QueryRow> rows;
     };
+
+    /** T7.17 a studio gets a place by its audience score once so many of its films have one (provisional). */
+    inline constexpr std::int64_t kScoredFilms = 3;
+
+    /** T7.17 where a film stands by total collection: among all films, and among those that opened in the same year. */
+    struct FilmPlace
+    {
+        std::int32_t year = 0;
+        std::int64_t ever_place = 0, ever_films = 0, year_place = 0, year_films = 0;
+    };
+    /** Every film that was in cinemas, by its id. */
+    bool read_film_places(sqlite::SqliteConnection& reader, std::map<std::int64_t, FilmPlace>& out, std::string* error_message);
 
     QueryPage query_page(sqlite::SqliteConnection& reader, const PageRequest& request);
 

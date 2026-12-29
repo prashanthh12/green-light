@@ -6,6 +6,7 @@ extends Node
 # --profile-dir=<folder>  opens the first career in this folder. Give it a copy: time moves on in it.
 # --profile-size=tiny, mvp or standard  the world of the new career (standard is the usual one).
 # --profile-seed=<n>, --profile-months=<n>
+# --profile-shots=<folder>  pictures of the pages, from top to bottom; --profile-only=<page> looks at one page (or "Windows").
 # --profile-out=<file>    where the figures go, one JSON object (user://career_profile.json).
 # Times are milliseconds of the main thread: "open" until a page is built, "frames" until it is on screen.
 
@@ -18,17 +19,21 @@ var app = null
 var client = null
 var _done := false
 var _result: Dictionary = {}
+var _shots := ""
 var _out := {"pages": [], "windows": [], "tables": []}
 
 
 func run(p_app, started_ms: float) -> void:
 	app = p_app
 	client = app.client
-	var opts := {"dir": "", "size": "standard", "seed": "5", "months": "3", "out": "user://career_profile.json"}
+	var opts := {"dir": "", "size": "standard", "seed": "5", "months": "3", "out": "user://career_profile.json", "shots": "", "only": ""}
 	for a in OS.get_cmdline_user_args():
 		for k in opts:
 			if a.begins_with("--profile-%s=" % k):
 				opts[k] = a.split("=", true, 1)[1]
+	_shots = String(opts["shots"])
+	if _shots != "":
+		DirAccess.make_dir_recursive_absolute(_shots)
 	OS.low_processor_usage_mode = false # draw every frame, or there is nothing to measure
 	_out["about"] = {"build": "debug" if OS.is_debug_build() else "release", "system": OS.get_name(), "device": OS.get_model_name(),
 		"processor": OS.get_processor_name(), "picture": RenderingServer.get_video_adapter_name(), "driver": DisplayServer.get_name(),
@@ -75,6 +80,20 @@ static func _spread(values: PackedFloat32Array) -> Dictionary:
 	return {"n": s.size(), "median": snappedf(_at(s, 0.5), 0.01), "p95": snappedf(_at(s, 0.95), 0.01), "worst": snappedf(_at(s, 1.0), 0.01)}
 
 
+# The page as it is on screen, then the rest of it if it is longer than that.
+func _picture(what: String) -> void:
+	var hq = app.current_screen()
+	var scrolls := _all_of(hq.profile() if hq.profile().visible else hq._content, ScrollContainer).filter(func(s: ScrollContainer) -> bool: return s.get_v_scroll_bar().visible and s.size.x > 600.0)
+	for part in 9:
+		RenderingServer.force_draw(false)
+		get_viewport().get_texture().get_image().save_png(_shots.path_join("%s_%d.png" % [what.to_lower().replace(": ", "_").replace(" ", "_"), part + 1]))
+		if scrolls.is_empty() or scrolls[0].scroll_vertical + scrolls[0].size.y >= scrolls[0].get_v_scroll_bar().max_value - 1.0:
+			return
+		scrolls[0].scroll_vertical += int(scrolls[0].size.y) - 60
+		for i in 3:
+			await get_tree().process_frame
+
+
 # What it takes until something new is on screen, and what a frame costs after that.
 func _timed(what: String, list: String, open: Callable) -> void:
 	var t := Time.get_ticks_usec()
@@ -95,6 +114,8 @@ func _timed(what: String, list: String, open: Callable) -> void:
 	var row := {"name": what, "open": snappedf(built, 0.1), "frames": snappedf(maxf(0.0, settled - frame["median"] * SETTLE_FRAMES), 0.1), "frame": frame}
 	_out[list].append(row)
 	print("[profile] %-46s open %7.1f  frames %6.1f  frame %5.2f%s" % [what, row["open"], row["frames"], frame["median"], "  SLOW" if built + row["frames"] > SLOW_MS else ""])
+	if _shots != "" and list != "tables" and not what.ends_with(", again") and app.current_screen().has_method("current_page_name"):
+		await _picture(what)
 
 
 static func _all_of(root: Node, type: Variant) -> Array:
@@ -133,7 +154,11 @@ func _measure(opts: Dictionary) -> void:
 	if own:
 		await _advance_months(int(opts["months"]))
 	var hq = app.current_screen()
-	await _pages(hq)
+	if String(opts["only"]) != "Windows":
+		await _pages(hq, String(opts["only"]))
+	if String(opts["only"]) not in ["", "Windows"]:
+		await _wait(client.close_career(_cb))
+		return
 	await _windows(hq)
 	await _tables(hq)
 	hq.show_page(0)
@@ -148,8 +173,8 @@ func _measure(opts: Dictionary) -> void:
 		app.show_main_menu()
 
 
-func _pages(hq) -> void:
-	for page in hq.PAGES:
+func _pages(hq, only: String) -> void:
+	for page in hq.PAGES if only == "" else [only]:
 		await _timed(page, "pages", func() -> void: hq.show_page_named(page))
 		if page == "Finances":
 			for section in hq.finances().SECTIONS:

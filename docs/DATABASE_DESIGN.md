@@ -558,6 +558,8 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 - `audition.saw_acting`, `saw_presence`, `saw_kind` (0..10000): what the studio saw. Empty for auditions held before this was written down.
 - `distribution_terms`: new contracts carry the approved `fixed_45_5_50` with `test_only = 0` and rule version 42. Rows with `test_only = 1` and rule version 16 were signed before 2026-12-28 and keep the same shares. The column stays for them and for tests.
 
+**My Studio (T7.17, ADR 0041):** nothing is stored. The read models `studio_board`, `studio_films` and `studio_countries` and the report `my_studio` are worked out from films, runs, reviews, awards, records, agreements and the closed years. Saves stay at schema 30.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |

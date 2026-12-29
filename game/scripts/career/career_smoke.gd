@@ -7,7 +7,7 @@ extends Node
 #   Godot --headless --path game -- --career-smoke
 # Animations are off in this run unless --career-motion is added.
 # --career-seed=<n> plays another world than the usual one.
-# --career-part=countries, making, wishes, people, dubs, dates, casting, shares, crew, publicity, economy, businesses, saves or settings runs only that part, which starts a career of its own.
+# --career-part=countries, making, wishes, people, dubs, dates, casting, shares, crew, publicity, economy, businesses, studio, saves or settings runs only that part, which starts a career of its own.
 # --career-keep leaves the careers of the run where they are; --career-part=finances then looks at the first of them.
 # Exit code = number of failed checks.
 
@@ -22,6 +22,9 @@ const ShareBars = preload("res://components/share_bars.gd")
 const PosterCard = preload("res://components/poster_card.gd")
 const PlaceCard = preload("res://components/place_card.gd")
 const LifeLine = preload("res://components/life_line.gd")
+const LeagueRow = preload("res://components/league_row.gd")
+const BadgeChip = preload("res://components/badge_chip.gd")
+const GoalCard = preload("res://components/goal_card.gd")
 const AuditionResult = preload("res://components/audition_result.gd")
 const FilmWords = preload("res://scripts/career/film_words.gd")
 const PortraitArt = preload("res://components/portrait_art.gd")
@@ -207,6 +210,8 @@ func _run_all() -> void:
 			_remove_tree(ProjectSettings.globalize_path(SAVES_DIR))
 		elif _part == "settings":
 			await _run_settings()
+		elif _part == "studio":
+			await _run_studio()
 		elif _part == "finances":
 			await _reopen_for_finances()
 			return
@@ -393,6 +398,7 @@ func _run_all() -> void:
 	await _run_publicity()
 	await _run_economy()
 	await _run_businesses()
+	await _run_studio()
 	await _run_saves()
 	_remove_tree(ProjectSettings.globalize_path(SAVES_DIR))
 	await _run_settings()
@@ -2863,6 +2869,7 @@ func _run_franchises(uuid: String) -> void:
 	await _run_long_term(hq)
 	await _run_finances(hq)
 	await _run_profiles(hq, id)
+	await _run_my_studio(hq)
 	app.show_main_menu()
 	await _frames(2)
 	await _wait(client.close_career(_cb))
@@ -5518,6 +5525,258 @@ func _run_profiles(hq, franchise: int) -> void:
 # ------------------------------------------------------------- T7.7 shares of a film
 
 # The part of this kind and number in the credits, as the page lists it.
+# My Studio (T7.17): whatever a tab shows fits its place, at this interface size.
+func _crowded_studio(hq, picture: String, scale: float) -> PackedStringArray:
+	var out: PackedStringArray = []
+	UiSettings.apply_scale(get_tree(), scale)
+	for tab in ["Overview", "Films", "Rank", "Achievements", "Box Office", "Rights"]:
+		hq.open_my_studio(tab)
+		await _frames(4)
+		var page = hq.my_studio()
+		var at := "%s at %d%%" % [tab, int(scale * 100.0)]
+		var box: VBoxContainer = page.box_of(tab)
+		var scroll: ScrollContainer = box.get_parent()
+		scroll.scroll_vertical = 0
+		if page.current_tab() != tab or box.get_child_count() == 0:
+			out.append("%s is empty" % at)
+		if not hq.layout_fits() or not _inside(page) or box.get_combined_minimum_size().x > scroll.size.x + 0.5:
+			out.append("%s needs %d of %d: %s" % [at, int(box.get_combined_minimum_size().x), int(scroll.size.x), _widest(box)])
+		for v in _cut_values(box):
+			out.append("%s: %s" % [at, v])
+		await _shot("%s_%s_%d" % [picture, tab.to_lower().replace(" ", "_"), int(scale * 100.0)])
+		var n := 2
+		while _takes_pictures() and scroll.scroll_vertical + int(scroll.size.y) < int(box.size.y) and n < 7:
+			scroll.scroll_vertical += int(scroll.size.y) - 60
+			await _frames(2)
+			await _shot("%s_%s_%d_%d" % [picture, tab.to_lower().replace(" ", "_"), int(scale * 100.0), n])
+			n += 1
+	return out
+
+
+# A studio of today: nothing made, nothing reached, and every tab says what to do about it.
+func _run_studio() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Smoke Signal Films", "founder_name": "Ira Quill", "home_market_code": "FRA",
+		"start_year": 2026, "capital_tier": "indie", "world_size": "tiny", "seed": 2036}, _cb), 120.0)
+	if not bool(r.get("ok", false)):
+		_check("GD-T7-070", "career created for My Studio", false, str(r))
+		return
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+	var faults: PackedStringArray = []
+	_tap(hq._crest, hq._crest.size * 0.5)
+	await _frames(3)
+	if hq.current_page_name() != "My Studio":
+		faults.append("the picture of the studio opens %s" % hq.current_page_name())
+	for scale in [1.3, 1.0]:
+		faults.append_array(await _crowded_studio(hq, "244_new_studio", scale))
+	var page = hq.my_studio()
+	var board: Dictionary = client.query({"kind": "studio_board", "limit": 500})
+	if page.board.size() != int(board.get("total", 0)) or int(page.me.get("is_mine", 0)) != 1 or page.me.get("score_place") != null or int(page.me.get("films", -1)) != 0:
+		faults.append("the table of %d studios, you %s" % [page.board.size(), str(page.me)])
+	# Nothing made is no place: nobody is the first by prizes because nobody has one.
+	for m in page.MEASURES:
+		if (page.me.get(m["key"] + "_place") != null) != (m["key"] == "reputation"):
+			faults.append("a place by %s: %s" % [m["name"], page.me.get(m["key"] + "_place")])
+	if page.report.get("goals", []).any(func(g: Dictionary) -> bool: return int(g["reached"]) > 0):
+		faults.append("a goal is reached on the first day")
+	for x in [["Overview", "Your films appear here"], ["Films", "No film of yours"], ["Achievements", "levels reached"], ["Box Office", "Nobody has bought"], ["Rights", "four rights to sell"]]:
+		hq.open_my_studio(x[0])
+		await _frames(2)
+		if not _says(hq.my_studio().box_of(x[0]), x[1]):
+			faults.append("%s does not say '%s'" % x)
+		if x[0] != "Achievements":
+			if not _press(hq.my_studio().box_of(x[0]), "Go to Productions"):
+				faults.append("%s has no way to a first film" % x[0])
+			await _frames(2)
+			if hq.current_page_name() != "Productions":
+				faults.append("%s leads to %s" % [x[0], hq.current_page_name()])
+	hq.open_my_studio("Rank")
+	hq.my_studio().show_measure("score")
+	await _frames(2)
+	if not _says(hq.my_studio(), "needs three films") or hq.my_studio().ranked().size() != int(board.get("total", 0)):
+		faults.append("a place by score without a film: %s" % hq.my_studio().next_words())
+	# The profile of the own studio leads here, the one of another studio does not.
+	hq.show_company(int(client.summary().get("player_company_id", 0)))
+	await _frames(3)
+	if not _press(hq.profile(), "Your studio: open My Studio") or hq.current_page_name() != "My Studio" or hq.profile().visible:
+		faults.append("the profile of the studio does not lead to it")
+	for s in board.get("rows", []):
+		if int(s.get("is_mine", 0)) == 0:
+			hq.show_company(int(s["id"]))
+			await _frames(3)
+			if _has_button(hq.profile(), "open My Studio"):
+				faults.append("%s is taken for your studio" % s["name"])
+			break
+	hq.profile().hide()
+	_check("GD-T7-070", "My Studio opens from the menu, the studio's picture and its profile; before the first film every tab says what will be there and leads on; it fits at 100% and 130%",
+		faults.is_empty(), "; ".join(faults.slice(0, 10)))
+	app.show_main_menu()
+	await _frames(2)
+	await _wait(client.close_career(_cb))
+
+
+# The same page for a studio that has made films: the figures are the engine's, and everything leads on.
+func _run_my_studio(hq) -> void:
+	var faults: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		faults.append_array(await _crowded_studio(hq, "245_my_studio", scale))
+	hq.open_my_studio("Overview")
+	await _frames(3)
+	var page = hq.my_studio()
+	var said: Dictionary = client.native.get_my_studio()
+	var films: Array = said.get("films", [])
+	var total: int = films.reduce(func(sum: int, f: Dictionary) -> int: return sum + int(f["total_minor"]), 0)
+	var overview: Control = page.box_of("Overview")
+	if films.size() < 2 or int(page.me.get("films", 0)) != films.size() or absi(int(page.me.get("total_minor", 0)) - total) > films.size():
+		faults.append("%d films with %d, the table says %s" % [films.size(), total, str(page.me)])
+	if not _says(overview, hq.home_money_short(int(page.me.get("total_minor", 0)))) or not _says(overview, "Ira Quill") or not _says(overview, "of %d studios" % page.board.size()):
+		faults.append("the overview does not say what the studio collected, whose it is and where it stands")
+	for name in ["Best", "Newest", "Franchises"]:
+		var part := overview.find_child(name, true, false)
+		if part == null or part.get_child_count() == 0:
+			faults.append("nothing under %s" % name)
+	if _nodes_of(overview, LifeLine).size() != 1:
+		faults.append("no life of the studio")
+	_check("GD-T7-071", "My Studio shows all that belongs to a studio that has made films, with the engine's figures, and fits at 100% and 130%", faults.is_empty(), "; ".join(faults.slice(0, 10)))
+
+	# ---- Rank: eight measures, each with its table; a press opens a studio
+	faults = []
+	hq.open_my_studio("Rank")
+	await _frames(3)
+	page = hq.my_studio()
+	for m in page.MEASURES:
+		page.show_measure(m["key"])
+		await _frames(2)
+		var rows := _nodes_of(page.box_of("Rank"), LeagueRow)
+		var own := rows.filter(func(x: Button) -> bool: return x.mine)
+		var place = page.me.get(m["key"] + "_place")
+		if own.size() != 1 or own[0].place != (int(place) if place != null else 0) or own[0].studio != String(client.summary().get("studio_name", "")):
+			faults.append("by %s: %d rows are yours" % [m["name"], own.size()])
+		for i in range(1, rows.size()):
+			if rows[i - 1].place > rows[i].place and rows[i].place > 0:
+				faults.append("by %s: No. %d stands above No. %d" % [m["name"], rows[i - 1].place, rows[i].place])
+		# The engine's order for this measure begins with the same place.
+		if not rows.is_empty() and rows[0].place != 1 and page.board.any(func(s: Dictionary) -> bool: return s.get(m["key"] + "_place") != null):
+			faults.append("by %s the table begins with No. %d" % [m["name"], rows[0].place])
+		if page.next_words().find("%") >= 0 or page.next_words() == "" or not _says(page.box_of("Rank"), page.next_words()):
+			faults.append("by %s: '%s'" % [m["name"], page.next_words()])
+	page.show_measure("total")
+	await _frames(2)
+	_press(page.box_of("Rank"), "Show all %d studios" % page.board.size())
+	await _frames(2)
+	var all := _nodes_of(page.box_of("Rank"), LeagueRow)
+	if all.size() != page.board.size():
+		faults.append("all studios are %d of %d" % [all.size(), page.board.size()])
+	await _shot("246_all_studios")
+	all[0].pressed.emit()
+	await _frames(3)
+	if hq.profile().current.get("kind", "") != "company" or int(hq.profile().current.get("id", 0)) != int(page.ranked()[0]["id"]):
+		faults.append("the first studio opens %s" % str(hq.profile().current))
+	hq.profile().hide()
+	_check("GD-T7-072", "the rank of your studio can be read by eight measures, in a table where your own row is lit, with what is missing to the next place", faults.is_empty(), "; ".join(faults.slice(0, 10)))
+
+	# ---- Films: choose, sort, and go on to profile, money and rights
+	faults = []
+	hq.open_my_studio("Films")
+	await _frames(3)
+	page = hq.my_studio()
+	for sort in page.FILM_SORTS:
+		page.film_sort = sort[1]
+		page._again()
+		var last := 9223372036854775807
+		for f in page._shown_films():
+			var v = page._profit(f) if sort[1] == "profit" else f.get(sort[1])
+			var worth: int = int(v) if v != null else -9223372036854775807
+			if worth > last:
+				faults.append("by %s %s stands too low" % [sort[0], f["title"]])
+			last = worth
+	page.film_sort = "total_minor"
+	for x in page.FILM_FILTERS:
+		page.film_filter = x[1]
+		page._again()
+		await _frames(1)
+		if page.box_of("Films").find_children("Film*", "PanelContainer", true, false).size() != page._shown_films().size():
+			faults.append("%s shows %d of %d" % [x[0], page.box_of("Films").find_children("Film*", "PanelContainer", true, false).size(), page._shown_films().size()])
+	page.film_filter = ""
+	page._again()
+	await _frames(2)
+	var first: Dictionary = page._shown_films()[0]
+	var id := int(first["movie_id"])
+	var card: Control = page.box_of("Films").find_child("Film%d" % id, true, false)
+	if _nodes_of(card, BadgeChip).size() != first.get("badges", []).size() or not _says(card, hq.home_money_short(int(first["total_minor"]))):
+		faults.append("%s has %d of %d badges" % [first["title"], _nodes_of(card, BadgeChip).size(), first.get("badges", []).size()])
+	_press(card, "Profile")
+	await _frames(4)
+	if int(hq.profile().current.get("id", 0)) != id or _nodes_of(hq.profile(), BadgeChip).size() != mini(client.native.get_film_badges(id).size(), 8) or client.native.get_film_badges(id).size() != first.get("badges", []).size():
+		faults.append("the profile of %s has %d badges" % [first["title"], _nodes_of(hq.profile(), BadgeChip).size()])
+	await _shot("247_film_with_badges")
+	hq.profile().hide()
+	_press(card, "Money")
+	await _frames(3)
+	if hq.current_page_name() != "Finances":
+		faults.append("Money leads to %s" % hq.current_page_name())
+	hq.open_my_studio("Films")
+	await _frames(2)
+	page = hq.my_studio()
+	_press(page.box_of("Films").find_child("Film%d" % id, true, false), "Rights")
+	await _frames(4)
+	var right: Control = page.box_of("Rights").find_child("Right%d" % id, true, false)
+	if page.current_tab() != "Rights" or right == null:
+		faults.append("Rights leads to %s" % page.current_tab())
+	else:
+		for kind in ["streaming", "music"]:
+			hq.open_my_studio("Rights")
+			await _frames(2)
+			var cell: Button = hq.my_studio().box_of("Rights").find_child("Right%d" % id, true, false).find_child(kind, true, false)
+			cell.pressed.emit()
+			await _frames(3)
+			var to := "Streaming" if kind == "streaming" else "Other Rights"
+			if hq.current_page_name() != to or int(hq.selected_license_movie_id if kind == "streaming" else hq.selected_rights_movie_id) != id:
+				faults.append("%s of %s leads to %s" % [kind, first["title"], hq.current_page_name()])
+	_check("GD-T7-073", "your films can be chosen and sorted, wear their badges here and in their profile, and lead on to their money and rights", faults.is_empty(), "; ".join(faults.slice(0, 10)))
+
+	# ---- Achievements, box office, rights: complete, and the sums are right
+	faults = []
+	hq.open_my_studio("Achievements")
+	await _frames(3)
+	page = hq.my_studio()
+	var goals: Array = said.get("goals", [])
+	var shown := {}
+	for c in _nodes_of(page.box_of("Achievements"), GoalCard):
+		shown[String(c.goal["code"])] = true
+		if not GoalCard.ICONS.has(String(c.goal["code"])):
+			faults.append("no picture for %s" % c.goal["code"])
+	if shown.size() != goals.size() or not _says(page.box_of("Achievements"), "%d of %d levels reached" % [page._levels().x, page._levels().y]) or page._levels().x < 3:
+		faults.append("%d of %d goals, %s levels" % [shown.size(), goals.size(), str(page._levels())])
+	hq.open_my_studio("Box Office")
+	await _frames(3)
+	var years: Array = page._money_years()
+	var tickets := 0
+	for y in client.query({"kind": "studio_years", "entity_id": int(client.summary().get("player_company_id", 0)), "limit": 500}).get("rows", []):
+		tickets += int(y.get("admissions", 0))
+	if tickets + int(page.me.get("year_admissions", 0)) != int(page.me.get("admissions", 0)):
+		faults.append("%d tickets in closed years, %d this year, %d in all" % [tickets, int(page.me.get("year_admissions", 0)), int(page.me.get("admissions", 0))])
+	if years.is_empty() or not bool(years[-1]["open"]) or page.box_of("Box Office").find_child("ByFilm", true, false) == null or page.box_of("Box Office").find_child("ByGenre", true, false) == null:
+		faults.append("box office without years, films or genres")
+	hq.open_my_studio("Rights")
+	await _frames(3)
+	if page.box_of("Rights").find_child("Matrix", true, false).get_child_count() != mini(said.get("rights", []).size(), page.rights_shown):
+		faults.append("rights of %d films" % page.box_of("Rights").find_child("Matrix", true, false).get_child_count())
+	# Something new is reached: a sentence, and a number in the menu until the page is opened.
+	hq.show_page_named("Home")
+	hq._goals_before = hq._goals_now()
+	var quiet: String = hq._new_goals()
+	hq._goals_before["released"] = 0
+	var told: String = hq._new_goals()
+	if quiet != "" or told.find("Achievement: ") < 0 or not hq._goal_badge.visible or hq._new_goals() != "":
+		faults.append("told '%s' and '%s'" % [quiet, told])
+	hq.open_my_studio("")
+	if hq._goal_badge.visible:
+		faults.append("the number stays in the menu")
+	_check("GD-T7-074", "achievements, ticket sales by year and the rights of every film are complete, and a newly reached goal is announced once", faults.is_empty(), "; ".join(faults.slice(0, 10)))
+
+
 func _one_part(project: int, kind: String, billing: int) -> Dictionary:
 	for x in _parts_of(project, kind):
 		if int(x.get("billing_order", 0)) == billing:
@@ -7296,7 +7555,7 @@ func _run_settings() -> void:
 		faults.append("Ctrl+2 leads to %s" % client.summary().get("current", {}).get("date", ""))
 	hq.show_page_named("Home")
 	await _key(KEY_PAGEDOWN, true)
-	if hq.current_page_name() != "Inbox":
+	if hq.current_page_name() != hq.PAGES[1]: # the page after Home
 		faults.append("Ctrl+Page Down opens %s" % hq.current_page_name())
 	await _key(KEY_PAGEUP, true)
 	await _key(KEY_PAGEUP, true)
