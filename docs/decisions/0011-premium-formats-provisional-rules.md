@@ -76,7 +76,7 @@ The roadmap's T6.1 gate asks for technical preparation, partnerships, format com
 
 - Everything a studio pays goes to account `5600 Premium formats` under the project, so it counts in the film's profit.
 - The partner books `4500 Technology licensing` in its own currency, converted at the exchange rate like theatrical settlements (ADR 0018).
-- The licence is a **fixed fee** (`fee_policy='fixed_licence'`). The partner takes no share of ticket receipts, because the theatrical settlement policy is not approved.
+- The licence is a **fixed fee** (`fee_policy='fixed_licence'`). The partner takes no share of ticket receipts, because the theatrical settlement policy was not approved then. The split approved on 2026-12-28 (ADR 0040) has no part for format partners, so this stays.
 
 ### NPC studios
 

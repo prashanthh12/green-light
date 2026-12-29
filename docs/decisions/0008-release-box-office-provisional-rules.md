@@ -1,6 +1,6 @@
 # ADR 0008 — T4 distribution, exhibition, CineBook and box office: provisional rules and a TEST-ONLY settlement
 
-- **Status:** Accepted as **provisional** (T4). The demand, exhibition and release numbers below are placeholders for balancing. The settlement split is a **TEST-ONLY fixture**, not a commercial rate. The mechanisms (one command path, versioned immutable terms, exact integer money, per-currency books, no duplicate revenue) are what this ADR fixes.
+- **Status:** Accepted as **provisional** (T4). The demand, exhibition and release numbers below are placeholders for balancing. The settlement split was a **TEST-ONLY fixture** until 2026-12-28; the owner has approved the same shares since (45% cinemas, 5% distributor, the rest for the studio, ADR 0040). The mechanisms (one command path, versioned immutable terms, exact integer money, per-currency books, no duplicate revenue) are what this ADR fixes.
 - **Date:** 2026-12-17
 - **Ratings in new careers since ADR 0020 (2026-12-24):** audiences judge on the whole scale from 0 to 100. A film that beats its hopes gains at most 40% of the room left to 100. Reputation moves by (audience score − 50) divided by 2.2.
 - **Rule versions:** `t4-exh-1` (14), `t4-demand-1` (15), `test_fixed_45_5_50` (16, `test_only`), `t4-release-1` (17). Constants live in `engine/src/application/career/release_rules.h`.
@@ -42,6 +42,8 @@ The final theatrical split is **not approved** (ROADMAP T4.1, GDD §24). The ROA
   - They add foreign markets according to budget tier and risk profile.
 
 ### 2. Distribution terms: versioned, immutable, TEST-ONLY
+
+**Since 2026-12-28 (ADR 0040) these shares are the approved rule.** New contracts carry `fixed_45_5_50`, `test_only = 0` and rule version 42, and the labels are gone. What follows is how it was until then; contracts signed in that time stay as they are.
 
 - `distribution_terms` rows are immutable (triggers). Amendments add a new revision and apply only to show days after the latest settled day (prospective only).
 - Every T4 revision is stored with `test_only = 1`, `policy_code = 'test_fixed_45_5_50'`, and `params_json` that says "TEST-ONLY".
@@ -164,7 +166,7 @@ The final theatrical split is **not approved** (ROADMAP T4.1, GDD §24). The ROA
 - Earlier attempts:
   - appeal³ with B = 830 M gave mostly disasters;
   - appeal² with B = 350 M gave a 230% median.
-- These numbers depend on the TEST-ONLY split and will move when the real policy is approved.
+- These numbers depend on the split. The owner approved the same shares on 2026-12-28 (ADR 0040), so they did not move.
 
 ## Consequences
 
@@ -173,9 +175,9 @@ The final theatrical split is **not approved** (ROADMAP T4.1, GDD §24). The ROA
   - nothing is oversold;
   - each recognised day is settled exactly once.
 
-  The build must still be labelled a **technical prototype** for revenue balance until the settlement policy is approved.
+  Until the settlement policy was approved (2026-12-28, ADR 0040) the build was labelled a **technical prototype** for revenue balance.
 - **Open for approval:**
-  - the real settlement policy (percentages, fees, expense order, timing, sleeper-hit protection);
+  - ~~the real settlement policy~~ decided on 2026-12-28: 45 / 5 / 50, the same every week (ADR 0040);
   - the demand model weights;
   - distributor acceptance;
   - screen sizing.

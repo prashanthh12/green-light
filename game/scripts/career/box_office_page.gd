@@ -3,13 +3,13 @@ extends VBoxContainer
 # Box Office (T4). Everything here is a read model: the weekly chart and daily
 # grosses are public, as the trade press would print them; producer receipts,
 # audience-interest estimates, distribution terms and settlements appear only
-# for the player's own releases. Settlement terms are a TEST-ONLY fixture until
-# the real commercial split is approved, and every place that shows them says so.
+# for the player's own releases.
 
 const CareerTheme = preload("res://themes/career_theme.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
+const Words = preload("res://scripts/career/film_words.gd")
 const CineBookPage = preload("res://scripts/career/cinebook_page.gd")
 
 const RUN_LABELS := {"planned": "Planned", "booking": "Booking open", "playing": "In cinemas", "completed": "Completed",
@@ -328,14 +328,14 @@ func _render_run() -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 18)
 	_run_detail.add_child(head)
-	head.add_child(FilmPoster.make(String(run.get("title", "")), run.get("genre_name"), 112.0))
+	head.add_child(hq.film_link(FilmPoster.make(String(run.get("title", "")), run.get("genre_name"), 112.0), run))
 	var about := VBoxContainer.new()
 	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	about.add_theme_constant_override("separation", 6)
 	head.add_child(about)
 	var name_lbl := CareerTheme.heading(String(run.get("title", "")), 26)
 	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	about.add_child(name_lbl)
+	about.add_child(hq.film_link(name_lbl, run))
 	var returning := String(run.get("run_kind", "")) == "re_release"
 	var ahead := status in ["planned", "booking"]
 	var opening := ("returns to cinemas on" if ahead else "returned to cinemas on") if returning else ("opens" if ahead else "opened")
@@ -349,7 +349,7 @@ func _render_run() -> void:
 	_run_detail.add_child(grid)
 	_fact(grid, "Total collection", _money(int(run.get("total_minor", 0)), String(run.get("total_currency", ""))), "All countries together, tickets with tax")
 	_fact(grid, "Admissions", PagedTable._group(int(run.get("admissions", 0))), "All markets, final days")
-	_fact(grid, "Your receipts", _money(int(run.get("receipts_minor", 0)), currency), "Settled producer share (TEST-ONLY terms)")
+	_fact(grid, "Your receipts", _money(int(run.get("receipts_minor", 0)), currency), "Your part of the ticket money, paid once a week")
 	if run.get("verdict") != null:
 		var costs := int(run.get("costs_minor", 0))
 		_fact(grid, "Verdict", VERDICT_LABELS.get(String(run.get("verdict", "")), ""), "Costs %s" % _money(costs, currency))
@@ -386,9 +386,6 @@ func _render_run() -> void:
 		], "market", true, 50, true)
 		countries.custom_minimum_size = Vector2(0, 320)
 	for m in markets if markets.size() <= MANY_COUNTRIES else []:
-		var terms := ""
-		if m.get("policy_code") != null:
-			terms = " Terms: %s%s." % [String(m.get("policy_code", "")), " (TEST-ONLY)" if int(m.get("test_only", 0)) == 1 else ""]
 		var line := Label.new()
 		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		line.add_theme_font_override("font", CareerTheme.bold_font())
@@ -396,7 +393,7 @@ func _render_run() -> void:
 			_money(int(m.get("gross_total_minor", 0)), String(m.get("currency_code", "")))]
 		var more := CareerTheme.muted("%s on %s screens via %s. %s%s.%s" % [RUN_LABELS.get(String(m.get("status", "")), ""), PagedTable._group(int(m.get("screens", 0))),
 			m.get("distributor_name", ""), "Awareness not measured" if m.get("awareness") == null else "%.1f%% of people know it" % CareerTheme.rounded(float(m.get("awareness")) / 100.0, 1),
-			"" if m.get("audience_score") == null else ", audience score %d" % int(m.get("audience_score")), shown_text(m) + terms], 13)
+			"" if m.get("audience_score") == null else ", audience score %d" % int(m.get("audience_score")), shown_text(m)], 13)
 		var pair := VBoxContainer.new()
 		pair.add_theme_constant_override("separation", 1)
 		pair.add_child(line)
@@ -464,9 +461,7 @@ func _render_run() -> void:
 	var settle := VBoxContainer.new()
 	settle.name = "Settlements"
 	tabs.add_child(settle)
-	var warn := CareerTheme.muted("TEST-ONLY settlement terms: a placeholder split used to exercise the money flow, not a commercial rate. The real split needs sign-off.", 12)
-	warn.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
-	settle.add_child(warn)
+	settle.add_child(CareerTheme.muted("%s The money for each week arrives on the Thursday after it." % Words.split_words(client.native.get_studio_catalogue().get("release", {})), 13))
 	_table(settle, {"kind": "settlements", "entity_id": _selected_run, "market_id": _place}, [
 		{"key": "period_from", "title": "From", "fmt": "date", "sort": "period", "width": 100, "expand": false},
 		{"key": "period_until", "title": "To", "fmt": "date", "width": 100, "expand": false, "spare": 5},
@@ -477,7 +472,6 @@ func _render_run() -> void:
 		{"key": "distributor_minor", "title": "Distributor", "fmt": "money_exact", "width": 110, "spare": 1},
 		{"key": "producer_home_minor", "title": "You", "fmt": "money_exact", "currency_key": "producer_currency", "width": 120},
 		{"key": "exchange_rate", "title": "Rate", "width": 118, "spare": 4},
-		{"key": "policy_code", "title": "Terms", "width": 130, "spare": 3},
 	], "period", false, 25, true)
 
 

@@ -8,6 +8,8 @@ extends "res://scripts/career/deals_page.gd"
 # costs; plans, editions and answers are engine commands. Every number is
 # provisional (t6-rereleases-1, ADR 0015).
 
+const Words = preload("res://scripts/career/film_words.gd")
+
 const TABS := ["Your Films", "Proposals", "Back in Cinemas", "All-Time Records"]
 const EDITION_LABELS := {"original": "First version", "restored": "Restored print", "directors_cut": "Director's cut", "restoration": "Restored print", "dub": "Dubbed version"}
 const REASON_LABELS := {"classic": "Always a few", "new_here": "Never shown here", "nostalgia": "Memories", "anniversary": "Anniversary", "sequel": "New film of the series",
@@ -198,11 +200,11 @@ func _render_film() -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 12)
 	_film_box.add_child(head)
-	head.add_child(FilmPoster.make(String(f.get("title", "")), f.get("genre_name"), 64.0))
+	head.add_child(hq.film_link(FilmPoster.make(String(f.get("title", "")), f.get("genre_name"), 64.0), f))
 	var about := VBoxContainer.new()
 	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(about)
-	about.add_child(CareerTheme.one_line(CareerTheme.heading(String(f.get("title", "")), 24)))
+	about.add_child(hq.film_link(CareerTheme.one_line(CareerTheme.heading(String(f.get("title", "")), 24)), f))
 	about.add_child(CareerTheme.muted("%s, first shown on %s." % [f.get("genre_name", ""), f.get("released_at_date", "")], 13))
 	_film_actions(about, f)
 
@@ -388,7 +390,7 @@ func _render_offer() -> void:
 		_:
 			_offer_box.add_child(CareerTheme.muted("Nobody answered before %s." % p.get("expires_at_date", ""), 13))
 	if open:
-		_offer_box.add_child(CareerTheme.muted("Settlement terms are TEST-ONLY until the real policy is approved.", 12))
+		_offer_box.add_child(CareerTheme.muted(Words.split_words(_release), 12))
 
 
 func ask_to_accept(p: Dictionary) -> void:
@@ -427,7 +429,7 @@ func _render_return() -> void:
 	grid.add_child(CareerTheme.stat("Lifetime", PagedTable._group(int(r.get("lifetime_admissions", 0))), "Since %s" % r.get("first_opened_at_date", "")))
 	if mine:
 		var currency := String(r.get("producer_currency", ""))
-		grid.add_child(CareerTheme.stat("Your receipts", _money(int(r.get("receipts_minor", 0)), currency), "TEST-ONLY terms"))
+		grid.add_child(CareerTheme.stat("Your receipts", _money(int(r.get("receipts_minor", 0)), currency), "Your part of the ticket money"))
 		if r.get("costs_minor") != null and String(r.get("status", "")) == "completed":
 			grid.add_child(CareerTheme.stat("Its costs", _money(int(r.get("costs_minor", 0)), currency), "Preparation and advertising"))
 		elif r.get("prepared_minor") != null:
@@ -495,10 +497,7 @@ func _build_dialogs() -> void:
 	_p_total = Label.new()
 	_p_total.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(_p_total)
-	var terms := CareerTheme.muted("%s (cinemas %d%%, distributor %d%% of net box office; the rest is yours)." % [String(_release.get("settlement_label", "TEST-ONLY settlement terms")),
-		int(_release.get("test_exhibitor_bp", 0)) / 100, int(_release.get("test_distributor_bp", 0)) / 100], 12)
-	terms.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
-	box.add_child(terms)
+	box.add_child(CareerTheme.muted(Words.split_words(_release), 13))
 	_p_date.item_selected.connect(func(_i: int) -> void: _look_again())
 	_p_version.item_selected.connect(func(_i: int) -> void: _look_again())
 	_plan_dialog.confirmed.connect(_plan)

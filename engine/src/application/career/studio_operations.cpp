@@ -24,6 +24,7 @@
 #include "cast_size.h"
 #include "film_shares.h"
 #include "studio_economy.h"
+#include "talent_earnings.h"
 #include "talent_wishes.h"
 
 #include "../../core/calendar/civil_calendar.h"
@@ -205,7 +206,7 @@ namespace greenlight::application::career
             }
             Sql upd(conn, "UPDATE payment_obligation SET status='paid',settled_at=?,journal_entry_id=? WHERE id=?;");
             upd.i(ctx.now()).i(entry).i(obligation_id);
-            return upd.exec(e);
+            return upd.exec(e) && note_earning(conn, contract, amount, currency, e);
         }
 
         bool pay_project_obligations(StudioContext& ctx, std::int64_t project_id, const char* milestone, const std::string& title,
@@ -1417,14 +1418,24 @@ namespace greenlight::application::career
         {
             return from_error(e);
         }
-        if (!fit_craft_to_film(conn, person_id, p.genre, p.second_genre, craft, &e)) return from_error(e);
-        const std::int64_t suitability = (craft * 60 + presence * 40) / 100;
+        std::vector<std::string> known;
+        if (!load_specialities(conn, person_id, known, &e)) return from_error(e);
+        const std::int64_t kind = at_home_bp(known, p.genre, p.second_genre);
+        craft = craft_in_film(craft, kind);
+        const std::int64_t acting_pct = role_kind == "lead_actor" ? kLeadActingPct : 100; // what counts in the finished film
+        const std::int64_t suitability = (craft * acting_pct + presence * (100 - acting_pct)) / 100;
         std::int64_t low = 0, high = 0;
         estimate_band(ctx.rng(), suitability, kAuditionReadNoise, kAuditionHalfWidth, low, high);
+        // What was seen of each part agrees with the whole: the same luck, and a little that moves from one to the other (ADR 0040).
+        const std::int64_t read = low == 0 ? high - kAuditionHalfWidth : low + kAuditionHalfWidth;
+        core::random::RandomEngine own(core::hash::derive_seed32(ctx.state().seed, "t7.audition", static_cast<std::uint64_t>(role_id) * 1'000'003U + static_cast<std::uint64_t>(person_id)));
+        const std::int64_t tilt = uniform_i64(own, -kAuditionTilt, kAuditionTilt);
+        const std::int64_t acting = clamp_i64(craft + read - suitability + tilt * (100 - acting_pct) / 100, 0, 10'000);
+        const std::int64_t seen = clamp_i64(presence + read - suitability - tilt * acting_pct / 100, 0, 10'000);
         Sql ins(conn,
-            "INSERT INTO audition(project_role_id,person_id,company_id,held_at,estimate_low,estimate_high,cost_minor,journal_entry_id) "
-            "VALUES(?,?,?,?,?,?,?,?);");
-        ins.i(role_id).i(person_id).i(actor).i(ctx.now()).i(low).i(high).i(cost).i(entry);
+            "INSERT INTO audition(project_role_id,person_id,company_id,held_at,estimate_low,estimate_high,cost_minor,journal_entry_id,saw_acting,saw_presence,saw_kind) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?);");
+        ins.i(role_id).i(person_id).i(actor).i(ctx.now()).i(low).i(high).i(cost).i(entry).i(acting).i(seen).i(kind);
         if (!ins.exec(&e)) return from_error(e);
         const std::int64_t id = pc::last_insert_id(conn);
         return OpResult::success(id, "{\"estimate_low\":" + num(low) + ",\"estimate_high\":" + num(high) + ",\"cost_minor\":" + num(cost) + "}");
@@ -1594,7 +1605,7 @@ namespace greenlight::application::career
                 std::int64_t presence = 0;
                 if (!person_attr(conn, k.person_id, "screen_presence", presence, e)) return false;
                 const std::int64_t w = k.billing == 1 ? 2 : 1;
-                in.lead_weighted_sum += w * ((craft * 60 + presence * 40) / 100);
+                in.lead_weighted_sum += w * ((craft * kLeadActingPct + presence * (100 - kLeadActingPct)) / 100);
                 in.lead_weight += w;
             }
             else if (k.role_kind == "supporting_actor")

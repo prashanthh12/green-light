@@ -132,7 +132,7 @@ const TOPICS := [
 		"All films you are making. Choose one on the left; on the right is everything about it.",
 		"- New Film starts a film of your own: its genres, how many people act in it, and the names of the characters. Director Pitches shows ideas that directors bring you.",
 		"- Open Casting shows every part and who could take it. Choose somebody, choose what you offer, and see how likely they say yes.",
-		"- You decide whether a part is for a woman, for a man or for anyone. People work a little better in a kind of film they specialise in; Specialists only shows just them.",
+		"- You decide whether a part is for a woman, for a man or for anyone. People work a little better in a kind of film they specialise in; the tick at Specialists shows just them.",
 		"- How It Is Made decides what the film costs. Four things count: the crew, the sets, the places and the days. Nothing is spent before the green light.",
 		"- Films come in six sizes, from tiny to giant. Large ones look better, need more people in the cinemas, and lose more when they fail.",
 		"- Further down come the script, visual effects, posters and trailers, cinema formats and dubbed versions.",

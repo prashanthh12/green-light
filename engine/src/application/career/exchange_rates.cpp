@@ -111,6 +111,18 @@ namespace greenlight::application::career
         return true;
     }
 
+    bool rates_of_day(SqliteConnection& conn, std::int64_t at, MoneyByMarket& money, std::string* e)
+    {
+        Sql q(conn, "SELECT m.id,(SELECT x.per_dollar_micro FROM exchange_rate x WHERE x.currency_code=m.currency_code AND x.at_minute<=? ORDER BY x.at_minute DESC LIMIT 1) FROM market m;");
+        q.i(at);
+        while (q.next())
+        {
+            const auto m = money.find(q.col_i(0));
+            if (m != money.end() && !q.col_null(1)) m->second.per_dollar_micro = q.col_i(1);
+        }
+        return q.ok() ? true : q.fail_into(e);
+    }
+
     bool ExchangeQuote::convert(std::int64_t amount, std::int64_t& out) const
     {
         if (numerator == denominator)

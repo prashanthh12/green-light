@@ -257,7 +257,9 @@ Model distribution contracts separately from exhibition agreements. Each screeni
 
 Scheduling: filter cinemas by market, compatible movie version, available time, certification and contract eligibility. Allocate shows based on expected demand, expected exhibitor contribution, operating costs and existing commitments. Enforce runtime plus turnaround, local operating hours and physical capacity. Preserve already-booked screenings unless an explicit cancellation/refund process runs. Dynamic expansion can add future shows and partner agreements where permitted.
 
-### Settlement policy boundary — unresolved GDD decision
+### Settlement policy boundary
+
+**Decided by the owner on 2026-12-28 (ADR 0040):** `fixed_45_5_50`, the same shares every week. `kExhibitorBp` and `kDistributorBp` in `release_rules.h` are the only place that holds them, and the pages read them from the catalogue (`exhibitor_bp`, `distributor_bp`). The boundary below stays, so that another policy could be added for new contracts.
 
 ```cpp
 // Illustrative interface; no production revenue percentages are selected.
@@ -271,7 +273,7 @@ public:
 };
 ```
 
-Support versioned policies for fixed shares, weekly shares, demand triggers, floors, marginal tiers and renegotiation without hardcoding any as final. A prototype may use a labelled test-only fixed split to verify accounting. The 70%/50% examples are not approved. Contract snapshots must define bases, rounding, effective periods, fee order and expenses. Historical settlements must not change when rules are updated. New partner joining, lead distributor and sleeper-hit protection are proposed mechanics awaiting approval.
+Support versioned policies for fixed shares, weekly shares, demand triggers, floors, marginal tiers and renegotiation without hardcoding any as final. Until T7.16 the game used a labelled test-only split to verify accounting. The 70%/50% examples are not approved. Contract snapshots must define bases, rounding, effective periods, fee order and expenses. Historical settlements must not change when rules are updated. New partner joining, lead distributor and sleeper-hit protection are proposed mechanics awaiting approval.
 
 ## 13. CineBook and audience simulation
 
@@ -311,7 +313,7 @@ Use signed 64-bit integer minor units per currency with checked arithmetic and w
 
 Use balanced journal entries per currency; cross-currency transfers use explicit FX clearing legs and rounding/realized FX entries as needed. Track cash, receivables, payables, committed budgets, expenses and revenue separately. Reservations are not cash expenses. Each recognition/settlement has a unique business key. Ensure distributions reconcile to the eligible receipt base including taxes/fees/rounding and each entity's applicable accounts. Reversals reference original entries. Financial entries are immutable after commit.
 
-Example test-only invariant: net receipts of 100 monetary units distributed as 45 exhibitor, 5 distributor, 50 producer reconcile exactly to 100; this is not a proposed commercial rate. Co-production profit allocations are separate from funding shares and theatrical settlement.
+Example invariant: net receipts of 100 monetary units distributed as 45 exhibitor, 5 distributor, 50 producer reconcile exactly to 100. These are the approved shares since T7.16 (ADR 0040). Co-production profit allocations are separate from funding shares and theatrical settlement.
 
 ## 16. Premium formats, OTT and other systems
 
@@ -388,6 +390,8 @@ Rules for new code:
 **Dubbed versions (T7.13, `dubbing.{h,cpp}`, migration `029_dubbed_releases.sql`, ADR 0038).** `language_factor` in `release_operations.cpp` is the only place that turns subtitles or a dub into an audience; quotes, plans and the running release ask it. `film_dubs` lists every dub of a film with the day it is ready, however it was ordered. `op_order_dubs` pays, writes one `project_dub` for each language and schedules one `film.dubs_due`; the handler and the end of post-production both call `finish_dubs`, so an early dub waits for its film. `update_run_languages` changes `language_bp` and `shown_in` of a planned or running release when a dub will be ready on its opening day, or is ready now. `dub_outlook` estimates the extra tickets with `expected_tickets`, which `forecast_return` uses too: public facts only, the running release if there is one, otherwise the best-regarded distributor that would take the film. `npc_order_dubs` runs right before a rival plans its release and sends the same command as the player. The commands' canonical form got the languages only for `order_dubs`, so older commands keep their ids. Each dub has a dice of its own (`t7.dub`). The pages ask through `get_dub_options`, and `get_distribution_quote` says how a country would see the film and what a dub would make of its forecast.
 
 **Dates of a film that has not begun (T7.14, `film_dates.{h,cpp}`, ADR 0039).** `FilmDates` is the only place that answers when a film can begin. `load` reads what everybody who has signed does elsewhere, `with` adds one more person, and `from` finds the first start on which no reservation clashes. Offers, the casting page, the wishlist, the film's page and the green light all ask it. `keep_film_dates` writes the answer: `project_plan.planned_preproduction_at` and every reservation of the film except the writer's. It runs when somebody signs and in `move_waiting_films`, the daily pass over films in development whose planned day has passed; that pass goes from the company to its films by index and reads nothing that grows with the years. An offer keeps the day it named, and `load_open_offer` declines it with `schedule_conflict` when the first common day has moved more than `kLaterThanAskedDays` since. No table and no migration: older careers are put right by the first daily pass.
+
+**Earnings, auditions and film profiles (T7.16, `talent_earnings.{h,cpp}`, `film_profile.gd`, migration `030_talent_earnings.sql`, ADR 0040).** `pay_obligation` and the payment of a film share call `note_earning`, the only place that adds to `person_earning`, at the rate of that day. `ensure_talent_earnings` fills the table once: earlier films by `earlier_pay_bp`, everything paid since from the bills; rule version 41 marks that it was done. Lists, profiles, the casting page and the wishlist read the same sum, and `earning_steps` names the amounts of the filter in the player's money. `op_audition` keeps what was seen of acting, presence and genre; it draws the small shift between them from a dice of its own (`t7.audition`), so nobody else's dice moves. The query `movie_standing` works out the four places of a film from the same totals as `collections`. In the game `FilmProfile` builds the page of a film from public queries, and `PagedTable.film_in` is the only place that knows which column of which list names a film; a press on the poster in a row opens it, a press beside it selects the row.
 
 **Safe saves (T7.5, `save_copies.{h,cpp}`, `sqlite_trouble.h`, ADR 0030).** `CopyKeeper` is a thread with a connection of its own. `open_career` starts it and every command asks it, which costs nothing until the next copy is due. It reads the career in one transaction, copies it in small steps that rest as long as they took, lets go of the career, checks the copy with `validate_career_content`, and only then trims older ones. `close_career` cancels it. `return_to_copy`, `import_career` and `finish_interrupted_saves` share one way to exchange a save: `career.sqlite3.ready`, the old file moved aside, the new one put in place. `sqlite_trouble.h` keeps the first trouble with the disk or the file on its way up, per thread, because errors travel as text and a rollback clears what the connection says. `CareerService::guarded` turns it into a code and plain words. The jobs `ReturnToCopy`, `DeleteCopy` and `DeleteCareer` run on the worker; the snapshot has the state of the last copy and the free room of the device. Tests use `engine/tests/support/fault_disk.h`, an SQLite file system that is full, loses its power or fails on purpose.
 
@@ -479,7 +483,7 @@ Offline-first does not eliminate malformed files or local data risks. Validate i
 | T6 | Advanced modules | OTT, premium formats, franchises, awards, reruns, richer media incrementally |
 | T7 | Optimization and release readiness | Device profiling, long-run tests, balancing, signed builds |
 
-This is a technical dependency order, not a time estimate. Final distribution policy must be approved before production balancing; a test-only policy unblocks technical validation. UI prototypes may be built throughout, while final visual polish remains deferred.
+This is a technical dependency order, not a time estimate. The distribution policy was approved on 2026-12-28 (ADR 0040); a test-only policy with the same shares served technical validation before. UI prototypes may be built throughout, while final visual polish remains deferred.
 
 ## 25. Decision and risk register
 

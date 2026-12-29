@@ -546,7 +546,7 @@ namespace greenlight::application::career
                 c.code = q.col_t(1);
                 c.name = q.col_t(2);
                 c.net_tickets = part_of(q.col_i(3) / 100 * kYoungFilmsPct, 10'000 - q.col_i(5), 10'000);
-                c.grown = part_of(part_of(c.net_tickets, kGrownFilmsPct, kYoungFilmsPct), kTestExhibitorBp, 10'000);
+                c.grown = part_of(part_of(c.net_tickets, kGrownFilmsPct, kYoungFilmsPct), kExhibitorBp, 10'000);
                 c.price = q.col_i(4);
                 c.currency = q.col_t(6);
                 countries.emplace(q.col_i(0), std::move(c));
@@ -690,7 +690,7 @@ namespace greenlight::application::career
             const auto it = known.find(b.id);
             std::int64_t normal = 0, sum = 0;
             if (b.kind == BusinessKind::Effects || b.kind == BusinessKind::Music) normal = normal_work(b.kind, b.size, b.reputation, scale);
-            if (b.kind == BusinessKind::Cinemas) normal = part_of(part_of(c.net_tickets, kTestExhibitorBp, 10'000), b.size * b.seats, std::max<std::int64_t>(1, c.seats));
+            if (b.kind == BusinessKind::Cinemas) normal = part_of(part_of(c.net_tickets, kExhibitorBp, 10'000), b.size * b.seats, std::max<std::int64_t>(1, c.seats));
             if (it != known.end())
             {
                 b.known_years = it->second.first;

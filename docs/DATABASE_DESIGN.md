@@ -212,7 +212,7 @@ Screening completion recognizes valid receipts once. Advance cash receipts can p
 
 Use double-entry accounting per company and currency. Each journal entry belongs to one company and one currency; lines use the same company/currency accounts. Positive debit and credit columns are mutually exclusive. Post only when total debits equal credits; posting is immutable. A reversal is a new balanced entry referencing the original. Intercompany settlement links payer/payee entries via a common business key; cross-currency transactions use explicit FX clearing and historical quote references. Store obligations and actual payments separately. Committed budgets reserve funds but are not themselves expenses.
 
-Illustrative test-only receipt: 100 units gross, 10 tax, 90 net. A hypothetical allocation of 40 exhibitor + 5 distributor + 45 producer reconciles to 90. This is a fixture, NOT approved commercial terms. In the exhibitor's books, advance sale: debit cash 100, credit advance liability 100. On recognition debit advance liability 100, credit tax payable 10, distributor/producer payable 50, exhibitor earned revenue 40 (illustrative agency accounting). Remittance debits payables and credits cash. Producer books its own receivable/revenue and subsequent cash settlement. Actual principal/agent treatment, fee base and tax rules must be selected before production balancing.
+Illustrative test-only receipt: 100 units gross, 10 tax, 90 net. A hypothetical allocation of 40 exhibitor + 5 distributor + 45 producer reconciles to 90. This is a worked example, not the shares of the game; those are 45% / 5% / the rest since T7.16 (ADR 0040). In the exhibitor's books, advance sale: debit cash 100, credit advance liability 100. On recognition debit advance liability 100, credit tax payable 10, distributor/producer payable 50, exhibitor earned revenue 40 (illustrative agency accounting). Remittance debits payables and credits cash. Producer books its own receivable/revenue and subsequent cash settlement. Actual principal/agent treatment, fee base and tax rules must be selected before production balancing.
 
 `settlement_line` records the signed allocation amount, recipient, kind, source receipt/correction, policy revision and calculation trace. Sum eligible allocations against the defined base before settlement is posted. Tax allocations outside net must not be counted again. Co-producer and talent profit participation follow separate contracts. Profit calculations use recognized revenue minus applicable costs, never worldwide gross. Use immutable source keys for idempotent recognition and settlement. Do not recalculate history when tuning formulas.
 
@@ -551,6 +551,12 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 - `project_dub(project_id, language_code, …)`: a dub ordered for a film that is being edited or is in its first run, with its cost, the day it was ordered and the day it is due. `state` is `active`, `done` or `cancelled`. A finished one points to its `movie_version` (method `dub`); triggers refuse any later change. Each language once for a film.
 - `release_market.shown_in`: how a country sees the film (`original`, `subtitles` or `dub`). Empty for releases that were planned before this was written down.
 - `edition_job` still holds the dubs that are ordered for old films. `film_dubs` in `dubbing.cpp` reads both together.
+
+**Earnings and what an audition showed (T7.16, migration `030_talent_earnings.sql`, ADR 0040):**
+
+- `person_earning(person_id, before_minor, earned_minor, currency_code, rule_version_id)`: what somebody earned in their career, in the money of the player's country. `before_minor` is an estimate for films from before the career and never changes; `earned_minor` grows with every fee and share on the day it is paid. Whoever never earned anything has no row.
+- `audition.saw_acting`, `saw_presence`, `saw_kind` (0..10000): what the studio saw. Empty for auditions held before this was written down.
+- `distribution_terms`: new contracts carry the approved `fixed_45_5_50` with `test_only = 0` and rule version 42. Rows with `test_only = 1` and rule version 16 were signed before 2026-12-28 and keep the same shares. The column stays for them and for tests.
 
 ## 18. Verification and test scenarios
 

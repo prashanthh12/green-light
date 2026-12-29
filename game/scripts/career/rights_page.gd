@@ -209,11 +209,11 @@ func _render_film() -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 12)
 	_detail.add_child(head)
-	head.add_child(FilmPoster.make(String(_film.get("title", "")), _film.get("genre"), 64.0))
+	head.add_child(hq.film_link(FilmPoster.make(String(_film.get("title", "")), _film.get("genre"), 64.0), {"title": _film.get("title", ""), "movie_id": movie_id}))
 	var about := VBoxContainer.new()
 	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(about)
-	about.add_child(CareerTheme.one_line(CareerTheme.heading(String(_film.get("title", "")), 24)))
+	about.add_child(hq.film_link(CareerTheme.one_line(CareerTheme.heading(String(_film.get("title", "")), 24)), {"title": _film.get("title", ""), "movie_id": movie_id}))
 	about.add_child(CareerTheme.muted(_film_status(), 13))
 
 	# An offer that waits for an answer comes first.

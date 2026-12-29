@@ -428,6 +428,37 @@ static func settle_dialog(d: Window) -> void:
 		style_button(d.get_ok_button(), "primary")
 
 
+## Makes a picture or a line of text open something: a hand over it, a little light, and a press. A finger that
+## moves over it scrolls the page instead. `opens` keeps what a press does, for the page checks.
+static func pressable(c: Control, then: Callable, tip: String, focus: bool = false) -> Control:
+	c.mouse_filter = Control.MOUSE_FILTER_PASS
+	c.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	c.tooltip_text = tip
+	c.accessibility_name = tip
+	c.set_meta("opens", then)
+	var down := [Vector2.INF]
+	c.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT:
+			if e.pressed:
+				down[0] = e.global_position
+				return
+			var near: bool = down[0].distance_to(e.global_position) < 10.0
+			down[0] = Vector2.INF
+			if near:
+				c.accept_event()
+				then.call()
+		elif e.is_action_pressed("ui_accept"):
+			c.accept_event()
+			then.call())
+	c.mouse_entered.connect(func() -> void: c.self_modulate = Color(1.16, 1.16, 1.16))
+	c.mouse_exited.connect(func() -> void: c.self_modulate = Color.WHITE)
+	if focus:
+		c.focus_mode = Control.FOCUS_ALL
+		c.focus_entered.connect(c.queue_redraw)
+		c.focus_exited.connect(c.queue_redraw)
+	return c
+
+
 static func panel(bg: Color = SURFACE) -> PanelContainer:
 	var p := PanelContainer.new()
 	p.add_theme_stylebox_override("panel", make_box(bg, CLEAR, 0, 8, 14, 11))

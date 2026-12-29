@@ -589,7 +589,7 @@ func _fill_breakdown(kind: String) -> void:
 	if incoming and total > 0:
 		var pair := _pair()
 		_drawn(pair, DonutChart.new(), {"title": "Where the income comes from", "caption": "Every source and its share", "whole": "All income", "parts": parts.map(func(p: Dictionary) -> Dictionary: return {"name": p["name"], "value": p["value"]})})
-		_waterfall(pair, report["tickets"], "All your films. The shares of cinemas and distributors are test terms")
+		_waterfall(pair, report["tickets"], "All your films, from what people paid to what reached you")
 	var box := _card("Income in detail" if incoming else "Expenses by department")
 	if parts.is_empty():
 		_note(box, "Nothing yet in this time.")
@@ -770,7 +770,7 @@ func _fill_film() -> void:
 	_chart(_top, {"title": "Earned minus spent, month by month", "caption": even, "labels": labels, "names": names, "mark": mark, "mark_text": "Costs earned back",
 		"series": [{"name": "Earned minus spent so far", "values": total.map(func(t: Dictionary) -> int: return int(t["total_minor"])), "color": IN, "kind": "line", "wash": true}]}, 240)
 	if int(report["tickets"]["gross_minor"]) > 0:
-		_waterfall(_top, report["tickets"], "What people paid, and who got it. The shares of cinemas and distributors are test terms")
+		_waterfall(_top, report["tickets"], "What people paid, and who got it")
 	_planned_and_paid(shown)
 	var pair := _pair()
 	for kind in ["income", "expense"]:
@@ -1061,7 +1061,7 @@ func _build_transactions() -> void:
 	_accounts.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_accounts.hide()
 	_body.add_child(_accounts)
-	_accounts.add_child(CareerTheme.muted("Double-entry books in %s. Opening capital is owner's equity; costs post here as they are paid. Theatrical receipts arrive weekly when distributors settle (TEST-ONLY settlement terms for now)." % _summary().get("currency_code", ""), 13))
+	_accounts.add_child(CareerTheme.muted("Double-entry books in %s. Opening capital is owner's equity; costs post here as they are paid. Theatrical receipts arrive weekly when distributors settle." % _summary().get("currency_code", ""), 13))
 	_table(_accounts, {"kind": "accounts"}, [
 		{"key": "code", "title": "Account", "sort": "code", "width": 80, "expand": false},
 		{"key": "name", "title": "Name", "width": 200},

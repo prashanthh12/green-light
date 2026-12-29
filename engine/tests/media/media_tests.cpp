@@ -382,8 +382,8 @@ namespace
               "FX conversions follow the recorded rate");
         REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
-        CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
-              "every signed term is a labelled test-only policy");
+        CHECK(scalar(c, older_saves::kOtherSplits) == 0,
+              "every signed term is the approved split");
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.status IN('planned','booking','playing') AND "
                   "(SELECT count(*) FROM release_run x WHERE x.project_id=r.project_id AND x.status IN('planned','booking','playing'))>1;") == 0,
@@ -771,7 +771,7 @@ namespace
 
     bool md001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 29, "migration 029 is the latest");
+        CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
         const fs::path root = fresh_dir("md001");
         std::string uuid, outlets;
         std::uint64_t print = 0;
@@ -901,7 +901,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 29, "upgraded to schema 29");
+        CHECK(scalar(c, "PRAGMA user_version;") == 30, "upgraded to schema 30");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='media.daily' AND state='pending';") == 1 && c.execute("SAVEPOINT x;") && c.execute("DELETE FROM scheduled_event WHERE kind IN('media.daily','industry.generations','industry.screens','effects.year');"), "the press starts work");
         CHECK(text_scalar(c, digest) == before, "every snapshot, entry, plan, run, event and letter is as it was");
         CHECK(c.execute("ROLLBACK TO x;") && c.execute("RELEASE x;"), "put back");

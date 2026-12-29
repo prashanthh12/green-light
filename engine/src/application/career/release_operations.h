@@ -79,7 +79,7 @@ namespace greenlight::application::career
         std::int64_t release_at = 0;
         std::vector<RunMarketStart> markets;
     };
-    /** Writes a checked plan down: the run, one contract with TEST-ONLY terms per market, and the daily market event. */
+    /** Writes a checked plan down: the run, one contract with its terms per market, and the daily market event. */
     bool book_run(StudioContext& ctx, const RunPlan& plan, std::int64_t& run_id, std::string* error_message);
 
     /** How the curiosity about a returning film fades from day to day (bp of the opening day). */

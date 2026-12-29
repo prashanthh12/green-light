@@ -2,6 +2,7 @@
 
 #include "film_facts.h"
 #include "rereleases.h"
+#include "talent_earnings.h"
 #include "world_data_pack.h"
 
 #include "../../core/hash/fnv1a.h"
@@ -435,7 +436,7 @@ namespace greenlight::application::career
             if (earned == d.earned && d.to.amount_minor == 0) continue;
             Sql upd(conn, "UPDATE film_share SET earned_minor=?1,paid_minor=paid_minor+?2,first_paid_at=CASE WHEN paid_minor+?2>0 THEN COALESCE(first_paid_at,?3) END WHERE contract_id=?4;");
             upd.i(earned).i(d.to.amount_minor).i(now).i(d.contract);
-            if (!upd.exec(e)) return false;
+            if (!upd.exec(e) || !note_earning(conn, d.contract, d.to.amount_minor, d.to.currency, e)) return false;
             d.to.first = d.paid == 0 && d.to.amount_minor > 0;
             if (d.to.amount_minor > 0) out.push_back(d.to);
         }

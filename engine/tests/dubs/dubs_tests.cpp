@@ -421,8 +421,8 @@ namespace
               "FX conversions follow the recorded rate");
         REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
-        CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
-              "every signed term is a labelled test-only policy");
+        CHECK(scalar(c, older_saves::kOtherSplits) == 0,
+              "every signed term is the approved split");
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.status IN('planned','booking','playing') AND "
                   "(SELECT count(*) FROM release_run x WHERE x.project_id=r.project_id AND x.status IN('planned','booking','playing'))>1;") == 0,
@@ -664,7 +664,7 @@ namespace
         ac::CareerService svc(fresh_dir("dv001"));
         REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Major), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 29 && scalar(c, "PRAGMA user_version;") == 29, "migration 029 is the latest");
+        CHECK(pc::latest_career_schema_version() == 30 && scalar(c, "PRAGMA user_version;") == 30, "migration 030 is the latest");
         CHECK(text_scalar(c, "SELECT module||'/'||version||'/'||status FROM rule_version WHERE id=40;") == "dubbing/t7-dubs-1/provisional", "the rules are registered as provisional");
         CHECK(scalar(c, "SELECT count(*) FROM project_dub;") == 0, "nothing is dubbed on the first day");
         std::set<std::int64_t> prices;
@@ -1130,7 +1130,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=40;") == 1, "upgraded to schema 29");
+        CHECK(scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=40;") == 1, "upgraded to schema 30");
         CHECK(scalar(c, "SELECT count(*) FROM release_market WHERE shown_in IS NOT NULL;") == 0 && sold_in(c, run, germany) == sold, "how old releases were shown is not known, and nothing else changed");
         const ac::DubOption* german = nullptr;
         const ac::DubOptions menu = options_for(svc, s->project);

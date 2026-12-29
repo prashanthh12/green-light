@@ -27,6 +27,7 @@
 #include "../../src/persistence/sqlite/sqlite_connection.h"
 #include "../support/archive_checks.h"
 #include "../support/exchange_checks.h"
+#include "../support/older_saves.h"
 
 #include <algorithm>
 #include <chrono>
@@ -435,8 +436,8 @@ namespace
               "FX conversions follow the recorded rate");
         REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
-        CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
-              "every signed term is a labelled test-only policy");
+        CHECK(scalar(c, older_saves::kOtherSplits) == 0,
+              "every signed term is the approved split");
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.status IN('planned','booking','playing') AND "
                   "(SELECT count(*) FROM release_run x WHERE x.project_id=r.project_id AND x.status IN('planned','booking','playing'))>1;") == 0,

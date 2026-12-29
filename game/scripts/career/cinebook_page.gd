@@ -396,14 +396,14 @@ func _show_film() -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 16)
 	_film_box.add_child(head)
-	head.add_child(FilmPoster.make(String(f.get("title", "")), f.get("genre_name"), 92.0))
+	head.add_child(hq.film_link(FilmPoster.make(String(f.get("title", "")), f.get("genre_name"), 92.0), f))
 	var about := VBoxContainer.new()
 	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	about.add_theme_constant_override("separation", 4)
 	head.add_child(about)
 	var title := CareerTheme.heading(String(f.get("title", "")), 24)
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	about.add_child(title)
+	about.add_child(hq.film_link(title, f))
 	about.add_child(CareerTheme.muted("%s, %s, by %s%s" % [f.get("genre_name", ""), f.get("language_name", ""), f.get("studio_name", ""), " (you)" if int(f.get("is_mine", 0)) == 1 else ""], 13))
 	var back := String(f.get("run_kind", "")) == "re_release"
 	about.add_child(CareerTheme.muted("%s %s, %s%s." % ["In cinemas since" if status == "playing" else ("Returns on" if back else "Opens on"), release,
@@ -789,9 +789,9 @@ func _clash_row(f: Dictionary, peak: int, slots: int) -> PanelContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	panel.add_child(row)
-	row.add_child(FilmPoster.make(String(f.get("title", "")), f.get("genre_name"), 46.0))
+	row.add_child(hq.film_link(FilmPoster.make(String(f.get("title", "")), f.get("genre_name"), 46.0), f))
 	var name_box := _clash_cell(row, 100, 2.0)
-	name_box.add_child(CareerTheme.one_line(CareerTheme.heading(String(f.get("title", "")), 17)))
+	name_box.add_child(hq.film_link(CareerTheme.one_line(CareerTheme.heading(String(f.get("title", "")), 17)), f))
 	name_box.add_child(CareerTheme.one_line(CareerTheme.muted("%s, %s" % ["Yours" if mine else String(f.get("studio_name", "")), f.get("genre_name", "")], 13)))
 	var opens: String = client.native.describe_minute(int(f.get("release_at", 0))).get("date", "")
 	name_box.add_child(CareerTheme.one_line(CareerTheme.muted(("Returns this week" if bool(f.get("returning", false)) else "Opens this week") if bool(f.get("opens_here", false)) else "In cinemas since %s" % opens, 13)))

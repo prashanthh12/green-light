@@ -108,19 +108,6 @@ namespace greenlight::application::career
             Total t;
             return add_up(sold, money, home, studio_market, t, e) && insert_total(conn, movie, run_id, kind, at, t, home, e);
         }
-
-        /** The rates of another day; a career without rates compares the price of a ticket, as it does everywhere. */
-        bool rates_of(SqliteConnection& conn, std::int64_t at, MoneyByMarket& money, std::string* e)
-        {
-            Sql q(conn, "SELECT m.id,(SELECT x.per_dollar_micro FROM exchange_rate x WHERE x.currency_code=m.currency_code AND x.at_minute<=? ORDER BY x.at_minute DESC LIMIT 1) FROM market m;");
-            q.i(at);
-            while (q.next())
-            {
-                const auto m = money.find(q.col_i(0));
-                if (m != money.end() && !q.col_null(1)) m->second.per_dollar_micro = q.col_i(1);
-            }
-            return q.ok() ? true : q.fail_into(e);
-        }
     }
 
     bool record_collection(SqliteConnection& conn, std::int64_t run_id, std::int64_t now, std::string* error_message)
@@ -163,7 +150,7 @@ namespace greenlight::application::career
         std::int64_t start = 0;
         {
             Sql q(conn, "SELECT COALESCE(min(at_minute),0) FROM exchange_rate;");
-            if (!q.one(start, error_message) || !rates_of(conn, start, first, error_message)) return false;
+            if (!q.one(start, error_message) || !rates_of_day(conn, start, first, error_message)) return false;
         }
         if (!conn.execute("SAVEPOINT collections;")) return fail(error_message, conn.last_error());
         const auto work = [&]() -> bool
@@ -177,7 +164,7 @@ namespace greenlight::application::career
             std::int64_t day = -1;
             for (const auto& [run, ended] : runs)
             {
-                if (ended != day && !rates_of(conn, ended, then, error_message)) return false;
+                if (ended != day && !rates_of_day(conn, ended, then, error_message)) return false;
                 day = ended;
                 if (!count_run(conn, run, ended, then, home, error_message)) return false;
             }

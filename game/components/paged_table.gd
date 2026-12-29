@@ -26,10 +26,19 @@ const Icons = preload("res://components/icons.gd")
 const FilmArt = preload("res://components/film_art.gd")
 const CrestArt = preload("res://components/crest_art.gd")
 
+# Lists whose rows are films, so that `id` is the film's own number.
+const FILM_LISTS := ["movies", "filmography", "license_films", "rights_films", "effects_films", "franchise_candidates"]
+const POSTER_ROOM := 40.0 # from the left edge of its cell, with a little to spare for a finger
+
+## What a press on the small poster of a row does: func(row, kind of list). The headquarters sets it.
+static var open_film: Callable
+
 signal row_selected(row: Dictionary)
 signal row_activated(row: Dictionary)
 signal page_loaded(total: int)
 
+var _pressed_row: Dictionary = {}
+var _pressed_from := Vector2.INF
 var client = null
 var base_request: Dictionary = {}
 var columns: Array = []  # the ones on screen
@@ -72,6 +81,7 @@ func _init() -> void:
 	_tree.item_activated.connect(_on_item_activated)
 	_tree.column_title_clicked.connect(_on_title_clicked)
 	_tree.resized.connect(_on_resized)
+	_tree.gui_input.connect(_on_poster_input)
 	add_child(_tree)
 	_empty = CareerTheme.muted("Nothing to show here yet.", 14)
 	_empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -269,6 +279,12 @@ func _fit() -> bool:
 	if spare > 0.0:
 		for i in columns.size():
 			_tree.set_column_custom_minimum_width(i, floori(_widths[i] - (_widths[i] - _least[i]) * minf(1.0, over / spare)))
+	# Still too much: a very long name is cut then as well, and shown whole when it is pointed at.
+	if over > spare:
+		for i in columns.size():
+			if bool(columns[i].get("whole", false)) and _least[i] - (over - spare) >= 90.0:
+				_tree.set_column_custom_minimum_width(i, floori(_least[i] - (over - spare) - 1.0))
+				break
 	return false
 
 
@@ -328,6 +344,8 @@ func _set_art(item: TreeItem, i: int, row: Dictionary, c: Dictionary) -> void:
 	match String(c.get("art", "")):
 		"poster":
 			item.set_icon(i, FilmArt.poster(String(row.get("title", row.get(c["key"], ""))), FilmArt.row_genre(client, row), 22.0))
+			if int(film_in(row, String(base_request.get("kind", "")))[0]) > 0:
+				item.set_tooltip_text(i, "%s. Press the poster for the film's profile." % row.get("title", row.get(c["key"], "")))
 		"crest":
 			item.set_icon(i, CrestArt.crest(String(row.get(c["key"], "")), 24))
 		"event":
@@ -385,6 +403,45 @@ func _on_title_clicked(column: int, _mouse_button: int) -> void:
 		_ascending = String(columns[column].get("fmt", "text")) in ["text", "date"]
 	_offset = 0
 	refresh()
+
+
+## The film of a row: [movie, project], 0 where there is none. Lists of films have it as their own number.
+static func film_in(row: Dictionary, kind: String) -> Array:
+	var movie := int(row.get("movie_id")) if row.get("movie_id") != null else 0
+	if movie == 0 and kind in FILM_LISTS:
+		movie = int(row.get("id", 0))
+	var project := int(row.get("project_id")) if row.get("project_id") != null and int(row.get("is_mine", 1) if row.get("is_mine") != null else 1) == 1 else 0
+	return [movie, project]
+
+
+# The row whose poster lies under this place; empty beside the posters.
+func poster_at(place: Vector2) -> Dictionary:
+	var item := _tree.get_item_at_position(place)
+	var i := _tree.get_column_at_position(place)
+	if item == null or i < 0 or i >= columns.size() or String(columns[i].get("art", "")) != "poster":
+		return {}
+	var left := 0.0
+	for j in i:
+		left += _tree.get_column_width(j)
+	var row := _row_for(item)
+	var film := film_in(row, String(base_request.get("kind", "")))
+	return row if place.x < left + POSTER_ROOM and (int(film[0]) > 0 or int(film[1]) > 0) else {}
+
+
+func _on_poster_input(e: InputEvent) -> void:
+	if not open_film.is_valid():
+		return
+	if e is InputEventMouseMotion and e.button_mask == 0:
+		_tree.mouse_default_cursor_shape = Control.CURSOR_ARROW if poster_at(e.position).is_empty() else Control.CURSOR_POINTING_HAND
+	elif e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT:
+		if e.pressed:
+			_pressed_row = poster_at(e.position)
+			_pressed_from = e.global_position
+		elif not _pressed_row.is_empty():
+			var row := _pressed_row
+			_pressed_row = {}
+			if _pressed_from.distance_to(e.global_position) < 10.0:
+				open_film.call(row, String(base_request.get("kind", "")))
 
 
 func _row_for(item: TreeItem) -> Dictionary:

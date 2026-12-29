@@ -706,7 +706,7 @@ namespace
             }
             ac::CareerService svc(root);
             const auto size = static_cast<std::int64_t>(fs::file_size(root / id / "career.sqlite3"));
-            const std::int64_t room = k < 8 ? size * k / 6 : size + 150'000LL + 45'000LL * (k - 7); // the update wants about 360 KB more than the save, so this ends on both sides of it
+            const std::int64_t room = k < 8 ? size * k / 6 : size + 150'000LL + 100'000LL * (k - 7); // the update wants a few hundred KB more than the save, so this ends on both sides of it
             disk.set_room(room);
             const bool ok = svc.open_career(id, &e);
             REQUIRE(note("update", ok, svc, e));

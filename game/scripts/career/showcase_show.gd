@@ -197,7 +197,7 @@ func _line_for(x: Dictionary) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 16)
 	if get_viewport_rect().size.y >= 660.0:
-		row.add_child(FilmPoster.make(String(x.get("title", "")), x.get("genre_name"), 34.0))
+		row.add_child(hq.film_link(FilmPoster.make(String(x.get("title", "")), x.get("genre_name"), 34.0), {"title": x.get("title", ""), "movie_id": x.get("movie_id")}))
 	var name_lbl := Label.new()
 	name_lbl.text = String(x.get("title", ""))
 	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL

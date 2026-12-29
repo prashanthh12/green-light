@@ -25,7 +25,8 @@ namespace greenlight::application::career
         BestFit = 0, // fame, films of this kind, audience scores, and a fee that suits the film
         MostFamous = 1,
         LowestFee = 2,
-        KnowsTheKind = 3 // at home in these genres, then most films of them
+        KnowsTheKind = 3, // at home in these genres, then most films of them
+        TopEarner = 4     // who earned the most in their career (T7.16)
     };
     const char* casting_order_code(CastingOrder order) noexcept;
     bool parse_casting_order(const std::string& code, CastingOrder& out) noexcept;
@@ -46,6 +47,8 @@ namespace greenlight::application::career
         bool only_free = false;          // T7.14: nobody the film would have to wait for
         Gender gender = Gender::Any;     // T7.11: only women or only men, for a job or a part that anybody can do
         bool only_at_home = false;       // T7.11: people who are at home in a genre of this film
+        std::int64_t from_age = 0, to_age = 0;                     // T7.16: both ends count; 0: open
+        std::int64_t least_earned_minor = 0, most_earned_minor = 0; // T7.16: in their career, from one amount up to below another; 0: open
         std::int64_t count = 24;
     };
 
@@ -59,6 +62,7 @@ namespace greenlight::application::career
         std::int64_t age = 0;
         std::int64_t fame = 0;       // 0..10000 at home
         std::int64_t asks_minor = 0; // without a share
+        std::int64_t earned_minor = 0; // in their whole career, in the player's money (T7.16)
         std::int64_t films = 0;      // the public has seen, in any job
         std::int64_t score = -1;     // audiences' average for them, 0..100
         std::int64_t kind_films = 0; // of the genres of this film
@@ -86,6 +90,7 @@ namespace greenlight::application::career
         std::int64_t starts_at = 0;       // T7.14: when the film is planned to begin; 0: it has begun, and its days are settled
         std::int64_t available_minor = 0;
         std::int64_t making_minor = 0;    // what the film costs without its people
+        std::int64_t audition_minor = 0;  // what an audition for this part costs; 0: nobody auditions for it (T7.16)
         std::string problem;              // why nobody can be asked for this part now
         bool more = false;                // there are more people than were asked for
         /** Chances of a yes (bp) for offers from kOfferFromPct on, one for every kOfferStepPct. */

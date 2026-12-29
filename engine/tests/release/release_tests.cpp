@@ -476,8 +476,8 @@ namespace
               "FX conversions follow the recorded rate");
         REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
-        CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
-              "every signed term is a labelled test-only policy");
+        CHECK(scalar(c, older_saves::kOtherSplits) == 0,
+              "every signed term is the approved split");
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.status IN('planned','booking','playing') AND "
                   "(SELECT count(*) FROM release_run x WHERE x.project_id=r.project_id AND x.status IN('planned','booking','playing'))>1;") == 0,
@@ -584,9 +584,9 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 29, "migration 029 is the latest");
-            CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 14 AND 17;") == 4, "four T4 rule versions");
-            CHECK(text_scalar(c, "SELECT status FROM rule_version WHERE id=16;") == "test_only", "settlement rule is TEST-ONLY");
+            CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
+            CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17,42);") == 4, "four T4 rule versions");
+            CHECK(text_scalar(c, "SELECT status FROM rule_version WHERE id=42;") == "approved", "the owner approved how the ticket money is split");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17) AND status='provisional';") == 3, "other T4 rules provisional");
             CHECK(scalar(c, "SELECT count(*) FROM market m WHERE NOT EXISTS(SELECT 1 FROM market_exhibition x WHERE x.market_id=m.id);") == 0,
                   "every market has exhibition parameters");
@@ -610,7 +610,7 @@ namespace
         std::string e;
         CHECK(again.open_career(uuid, &e), "reopen: " + e);
         CHECK(scalar(again.writer(), "SELECT count(*) FROM cinema_circuit;") == circuits, "reopen adds no circuits");
-        CHECK(scalar(again.writer(), "SELECT count(*) FROM rule_version WHERE id BETWEEN 14 AND 17;") == 4, "rules not duplicated");
+        CHECK(scalar(again.writer(), "SELECT count(*) FROM rule_version WHERE id IN(14,15,17,42);") == 4, "rules not duplicated");
 
         // A T3 save (migrations 001-004) gains the theatrical world when opened.
         const fs::path root3 = fresh_dir("rl001_t3");
@@ -629,7 +629,7 @@ namespace
         }
         ac::CareerService svc3(root3);
         CHECK(svc3.open_career(uuid3, &e), "open T3 save: " + e);
-        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 29, "upgraded to schema 29");
+        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 30, "upgraded to schema 30");
         CHECK(scalar(svc3.writer(), "SELECT count(*) FROM cinema_circuit;") > 0, "circuits added on upgrade");
         return true;
     }
@@ -720,8 +720,8 @@ namespace
         CHECK(run_status(c, run) == "planned", "run planned");
         CHECK(scalar(c, "SELECT booking_opens_at FROM release_run WHERE id=" + n(run) + ";") == release - 7 * kDay, "bookings open a week ahead");
         CHECK(scalar(c, "SELECT count(*) FROM distribution_terms t JOIN distribution_contract k ON k.id=t.contract_id WHERE k.run_id=" + n(run) +
-                        " AND t.revision=1 AND t.test_only=1 AND t.effective_from=" + n(release) + ";") == 1,
-              "signed terms revision 1, TEST-ONLY, from release day");
+                        " AND t.revision=1 AND t.test_only=0 AND t.effective_from=" + n(release) + ";") == 1,
+              "signed terms revision 1, the approved ones, from release day");
 
         REQUIRE(advance_to(svc, release - 7 * kDay + 60, why));
         CHECK(run_status(c, run) == "booking", "bookings open");
@@ -1231,16 +1231,15 @@ namespace
                 CHECK(v != nullptr, std::string("column ") + priv);
                 if (!is_mine) CHECK(v->kind == pc::QueryValue::Kind::Null, std::string("rival ") + priv + " hidden");
             }
-            CHECK(field(row, "terms_test_only")->i == 1, "terms flagged TEST-ONLY");
         }
         const pc::QueryPage mine_markets = page("release_markets", run_mine);
         REQUIRE(clean(mine_markets, "release_markets"));
         CHECK(mine_markets.rows.size() == 1U && field(mine_markets.rows[0], "awareness")->kind == pc::QueryValue::Kind::Int, "own interest shown");
-        CHECK(field(mine_markets.rows[0], "test_only")->i == 1, "own terms labelled TEST-ONLY");
+        CHECK(field(mine_markets.rows[0], "exhibitor_bp")->i == 4'500 && field(mine_markets.rows[0], "distributor_bp")->i == 500, "own terms: 45 percent for cinemas, 5 for the distributor");
         CHECK(field(mine_markets.rows[0], "audience_score")->kind == pc::QueryValue::Kind::Int, "audience score after release");
         const pc::QueryPage rival_markets = page("release_markets", run_rival);
         REQUIRE(clean(rival_markets, "release_markets"));
-        for (const char* priv : {"awareness", "anticipation", "policy_code", "test_only", "exhibitor_bp", "distributor_bp"})
+        for (const char* priv : {"awareness", "anticipation", "exhibitor_bp", "distributor_bp"})
         {
             CHECK(field(rival_markets.rows[0], priv)->kind == pc::QueryValue::Kind::Null, std::string("rival ") + priv + " hidden");
         }
@@ -1257,7 +1256,8 @@ namespace
         for (const pc::QueryRow& row : settle.rows)
         {
             CHECK(field(row, "run_id")->i == run_mine, "only the player's settlements");
-            CHECK(field(row, "test_only")->i == 1, "settlement terms labelled TEST-ONLY");
+            const std::int64_t net = field(row, "net_minor")->i;
+            CHECK(std::llabs(field(row, "exhibitor_minor")->i - net * 45 / 100) <= 1 && std::llabs(field(row, "distributor_minor")->i - net * 5 / 100) <= 1, "45 percent for cinemas, 5 for the distributor, the rest for the studio");
         }
         for (const std::string kind : {"circuits", "distributors"}) REQUIRE(clean(page(kind, 0, m), kind));
         CHECK(!page("circuits", 0, m).rows.empty() && !page("distributors", 0, m).rows.empty(), "cinemas and distributors listed");

@@ -13,6 +13,7 @@
 #include "casting_desk.h"
 #include "franchise_phases.h"
 #include "talent_wishes.h"
+#include "talent_earnings.h"
 #include "film_plan.h"
 #include "film_shares.h"
 #include "dubbing.h"
@@ -25,6 +26,7 @@
 #include "streaming_rights.h"
 #include "release_operations.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -139,6 +141,8 @@ namespace greenlight::application::career
         bool character_ideas_for_player(std::uint32_t seed, Gender wanted, std::size_t count, std::vector<CharacterIdea>& out, std::string& error);
         /** What a film of each budget class costs the player to make (read connection). Classes this career does not have are left out. */
         bool budgets_for_player(std::vector<std::pair<std::string, std::int64_t>>& out, std::string& error);
+        /** Three round amounts that part people by what they earned (T7.16). */
+        bool earning_steps_for_player(std::array<std::int64_t, 3>& out, std::string& error);
         /** Whether a distributor would take the player's film in a market, from public forecasts (read connection). */
         bool distribution_quote_for_player(std::int64_t project_id, std::int64_t market_id, std::int64_t distributor_id,
                                            DistributionQuote& out, std::string& error);

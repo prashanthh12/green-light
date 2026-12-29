@@ -1,4 +1,5 @@
-// T7.11 women and men, whom parts are written for, and the kinds of film people are at home in (PT-001 ..).
+// T7.11 women and men, whom parts are written for, and the kinds of film people are at home in (PT-001 ..),
+// and T7.16 what they earned, what an audition shows and the place of a film (PT-010 ..).
 //
 // Standalone harness in the project's test style: every case prints [PASS] or
 // [FAIL] with its id, and the exit code is the number of failures.
@@ -17,6 +18,7 @@
 #include "../../src/application/career/film_collections.h"
 #include "../../src/application/career/franchise_phases.h"
 #include "../../src/application/career/franchises.h"
+#include "../../src/application/career/talent_earnings.h"
 #include "../../src/application/career/talent_wishes.h"
 #include "../../src/application/career/people_traits.h"
 #include "../../src/application/career/career_world_builder.h"
@@ -44,6 +46,7 @@
 #include "../support/older_saves.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -845,7 +848,7 @@ namespace
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         REQUIRE(create(again, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 29 && scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39 AND status='provisional';") == 1, "migration 027 is the latest");
+        CHECK(pc::latest_career_schema_version() == 30 && scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39 AND status='provisional';") == 1, "migration 027 is the latest");
         REQUIRE(check_people(c, why));
         REQUIRE(check_names(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM person_speciality s JOIN person_profession f ON f.person_id=s.person_id AND f.is_primary=1 AND f.profession='actor' WHERE s.genre_code='documentary' AND NOT EXISTS(SELECT 1 FROM movie_credit mc JOIN movie m "
@@ -1187,9 +1190,9 @@ namespace
             ac::CareerService svc(root);
             CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
             SqliteConnection& c = svc.writer();
-            CHECK(scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39;") == 1, "upgraded to schema 27");
+            CHECK(scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39;") == 1, "upgraded to schema 27");
             CHECK(g.size() > 1'000U && text_scalar(c, genders) == g && text_scalar(c, heroes) == h && text_scalar(c, homes) == s, "the same people as in a new career");
-            CHECK(fingerprint_of(svc) == print, "and the same world");
+            CHECK(older_saves::forget_test_terms(c) && fingerprint_of(svc) == print, "and the same world, but for the split of tickets that was a test then");
             const std::int64_t film = create_project(svc, "Old Friends", "drama", "low", why);
             REQUIRE(film != 0);
             REQUIRE(staff_small(svc, film, why));
@@ -1251,6 +1254,364 @@ namespace
         return true;
     }
 
+    // =====================================================================
+    // PT-010 .. PT-014: T7.16 what people earned, what an audition shows, and the place of a film
+    // =====================================================================
+
+    std::vector<std::string> split(const std::string& text, char at)
+    {
+        std::vector<std::string> out(1);
+        for (const char x : text)
+        {
+            if (x == at) out.emplace_back();
+            else out.back().push_back(x);
+        }
+        return out;
+    }
+
+    std::string home_money(SqliteConnection& c)
+    {
+        return text_scalar(c, "SELECT m.currency_code FROM career k JOIN company o ON o.id=k.player_company_id JOIN market m ON m.id=o.home_market_id WHERE k.id=1;");
+    }
+
+    /** What every career keeps to: earlier films by the table, later ones by what was really paid. */
+    bool check_earnings(SqliteConnection& c, std::string& why)
+    {
+        const std::string home = home_money(c);
+        CHECK(scalar(c, "SELECT count(*) FROM person_earning WHERE currency_code<>'" + home + "' OR rule_version_id<>41;") == 0, "in the money of the player's country");
+        // Whoever was only ever paid in that money earned exactly what the bills and the shares say.
+        const std::string foreign = "(SELECT k.person_id FROM talent_contract k WHERE k.currency_code<>'" + home + "')";
+        const std::string paid = "COALESCE((SELECT sum(o.amount_minor) FROM payment_obligation o JOIN talent_contract k ON k.id=o.contract_id WHERE k.person_id=p.id AND o.status='paid'),0)"
+                                 "+COALESCE((SELECT sum(s.paid_minor) FROM film_share s WHERE s.person_id=p.id),0)";
+        CHECK(scalar(c, "SELECT count(*) FROM person p WHERE p.id NOT IN" + foreign + " AND COALESCE((SELECT e.earned_minor FROM person_earning e WHERE e.person_id=p.id),0)<>" + paid + ";") == 0, "every fee and every share counts once");
+        CHECK(scalar(c, "SELECT count(*) FROM person p WHERE " + paid + ">0 AND NOT EXISTS(SELECT 1 FROM person_earning e WHERE e.person_id=p.id AND e.earned_minor>0);") == 0, "whoever was paid has earned something");
+        std::map<std::int64_t, std::int64_t> before;
+        std::int64_t rows = 0;
+        const std::int64_t credits = scalar(c, "SELECT count(*) FROM run_collection x JOIN movie_credit mc ON mc.movie_id=x.movie_id WHERE x.run_id IS NULL;");
+        for (const std::string& line : split(text_scalar(c, "SELECT group_concat(mc.person_id||':'||mc.role_kind||':'||mc.billing_order||':'||x.total_minor,';') FROM run_collection x JOIN movie_credit mc ON mc.movie_id=x.movie_id WHERE x.run_id IS NULL;"), ';'))
+        {
+            const std::vector<std::string> x = split(line, ':');
+            std::int64_t part = 0;
+            CHECK(x.size() == 4U && core::math::mul_div_floor(std::stoll(x[3]), ac::earlier_pay_bp(x[1], std::stoll(x[2])), 10'000, part), "a credit: " + line);
+            before[std::stoll(x[0])] += part;
+            ++rows;
+        }
+        CHECK(rows == credits && credits > 100, "credits from before: " + n(rows));
+        std::int64_t sum = 0;
+        for (const auto& [person, amount] : before)
+        {
+            sum += amount;
+            CHECK(scalar(c, "SELECT COALESCE((SELECT before_minor FROM person_earning WHERE person_id=" + n(person) + "),0);") == amount, "earlier films of " + n(person));
+        }
+        CHECK(sum > 0 && scalar(c, "SELECT sum(before_minor) FROM person_earning;") == sum, "and nobody else has any");
+        return true;
+    }
+
+    bool pt010_earnings(std::string& why)
+    {
+        for (const std::int64_t v : {std::int64_t{10'000'000}, std::int64_t{13'900'000}}) CHECK(ac::round_amount(v) == 10'000'000, "ten: " + n(ac::round_amount(v)));
+        CHECK(ac::round_amount(14'000'000) == 20'000'000 && ac::round_amount(31'900'000) == 20'000'000 && ac::round_amount(32'000'000) == 50'000'000 && ac::round_amount(71'000'000) == 100'000'000 && ac::round_amount(7) == 5, "the nearest round amount");
+        CHECK(ac::earlier_pay_bp("director", 1) > ac::earlier_pay_bp("lead_actor", 1) && ac::earlier_pay_bp("lead_actor", 1) > ac::earlier_pay_bp("lead_actor", 2) && ac::earlier_pay_bp("lead_actor", 2) > ac::earlier_pay_bp("supporting_actor", 1) &&
+                  ac::earlier_pay_bp("editor", 1) > 0 && ac::earlier_pay_bp("nobody", 1) == 0, "what a job paid before");
+        ac::CareerService svc(fresh_dir("pt010")), other(fresh_dir("pt010_twin"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
+        SqliteConnection& c = svc.writer();
+        CHECK(scalar(c, "SELECT count(*) FROM person_earning WHERE earned_minor>0;") == 0, "nobody was paid before the first day");
+        REQUIRE(check_earnings(c, why));
+        std::string e;
+        std::array<std::int64_t, 3> steps{};
+        CHECK(ac::earning_steps(c, steps, &e) && steps[0] > 0 && steps[0] < steps[1] && steps[1] < steps[2], "three amounts: " + e);
+        for (const std::int64_t s : steps) CHECK(ac::round_amount(s) == s, "a round one: " + n(s));
+        // A film whose lead also gets a share of the first day: a fee when they sign, one when the film is ready, and the share.
+        const std::int64_t film = create_project(svc, "Paper Lanterns", "drama", "low", why), player = player_of(svc);
+        REQUIRE(film != 0);
+        const std::int64_t director = able(svc, "director"), writer = able(svc, "writer", n(director)), lead = able(svc, "actor", n(director) + "," + n(writer));
+        const auto earned = [&](std::int64_t person) { return scalar(c, "SELECT COALESCE((SELECT earned_minor FROM person_earning WHERE person_id=" + n(person) + "),0);"); };
+        REQUIRE(staff_core(svc, film, director, writer, lead, why));
+        REQUIRE(check_earnings(c, why));
+        const std::int64_t signing = earned(lead), fee = scalar(c, "SELECT fee_minor FROM talent_contract WHERE project_id=" + n(film) + " AND person_id=" + n(lead) + ";");
+        CHECK(signing > 0 && signing < fee, "the first part of a fee counts at once: " + n(signing) + " of " + n(fee));
+        CHECK(c.execute(("INSERT INTO film_share(contract_id,project_id,person_id,company_id,share_bp,share_from,currency_code) SELECT id,project_id,person_id," + n(player) +
+                         ",200,'first_day',currency_code FROM talent_contract WHERE project_id=" + n(film) + " AND person_id=" + n(lead) + ";").c_str()), "a share: " + c.last_error());
+        REQUIRE(produce(svc, film, why));
+        REQUIRE(check_earnings(c, why));
+        const std::int64_t by_film = scalar(c, "SELECT sum(o.amount_minor) FROM payment_obligation o JOIN talent_contract k ON k.id=o.contract_id WHERE k.project_id=" + n(film) + " AND k.person_id=" + n(lead) + " AND o.status='paid';");
+        CHECK(by_film == fee && earned(lead) >= fee && earned(director) > 0, "the whole fee once the film is made: " + n(by_film) + " of " + n(fee)); // they may have worked for others since
+        REQUIRE(show(svc, film, 2U, why));
+        REQUIRE(finish_run(svc, film, why));
+        const std::int64_t share = scalar(c, "SELECT paid_minor FROM film_share WHERE project_id=" + n(film) + ";");
+        const std::int64_t since = earned(lead);
+        CHECK(share > 0 && since >= fee + share, "and the share: " + n(share));
+        REQUIRE(check_earnings(c, why));
+        // The profile, the list of people and the casting page say the same.
+        const std::int64_t all = since + scalar(c, "SELECT before_minor FROM person_earning WHERE person_id=" + n(lead) + ";");
+        const pc::QueryPage profile = pc::query_page(c, request("person_profile", lead));
+        CHECK(profile.ok && int_of(profile.rows[0], "earned_minor") == all && int_of(profile.rows[0], "earned_since_minor") == since && text_of(profile.rows[0], "earned_currency") == home_money(c), "on their profile: " + profile.error);
+        const pc::QueryPage people = pc::query_page(c, request("people"));
+        CHECK(people.ok && int_of(row_of(people, "id", lead), "earned_minor") == all, "and in the list of people");
+        // An older career counts it all again, and gets the same for everybody who was paid in one money.
+        REQUIRE(twin(svc, g_test_dir / "pt010_twin", other, why));
+        SqliteConnection& o = other.writer();
+        const std::string sums = "SELECT group_concat(person_id||':'||before_minor||':'||earned_minor,',' ORDER BY person_id) FROM person_earning WHERE person_id NOT IN(SELECT person_id FROM talent_contract WHERE currency_code<>'" + home_money(c) + "');";
+        const std::string kept = text_scalar(o, sums);
+        const std::int64_t together = scalar(o, "SELECT sum(earned_minor) FROM person_earning;");
+        CHECK(o.execute("DELETE FROM person_earning;") && o.execute("DELETE FROM rule_version WHERE id=41;") && ac::ensure_talent_earnings(o, &e), "counted again: " + e);
+        CHECK(!kept.empty() && text_scalar(o, sums) == kept, "the same for each");
+        const std::int64_t again = scalar(o, "SELECT sum(earned_minor) FROM person_earning;");
+        CHECK(together > 0 && std::llabs(again - together) <= together / 100, "and nearly the same with other money: " + n(together) + " and " + n(again)); // a share is paid week by week, and counted at one rate
+        CHECK(ac::ensure_talent_earnings(o, &e) && scalar(o, "SELECT sum(earned_minor) FROM person_earning;") == again, "only once");
+        CHECK(player > 0 && scalar(c, "SELECT count(*) FROM pragma_foreign_key_check;") == 0, "foreign keys valid");
+        return true;
+    }
+
+    bool pt011_filters(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("pt011"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t film = create_project(svc, "The Long Table", "drama", "low", why), player = player_of(svc);
+        REQUIRE(film != 0);
+        std::string e;
+        std::array<std::int64_t, 3> steps{};
+        CHECK(ac::earning_steps(c, steps, &e), "amounts: " + e);
+        const auto many = [&](const pc::PageRequest& q, auto fits, const std::string& what) {
+            const pc::QueryPage page = pc::query_page(c, q);
+            CHECK(page.ok && page.total == static_cast<std::int64_t>(page.rows.size()), what + ": " + page.error);
+            for (const pc::QueryRow& row : page.rows) CHECK(fits(row), what + ": " + text_of(row, "name") + ", " + n(int_of(row, "age")) + ", " + n(int_of(row, "earned_minor")));
+            return true;
+        };
+        // Every span of ages, and every span of earnings, together hold everybody exactly once.
+        const auto parts_of = [&](const std::vector<std::pair<std::int64_t, std::int64_t>>& spans, bool ages, std::int64_t& found) {
+            found = 0;
+            for (const auto& [from, to] : spans)
+            {
+                pc::PageRequest q = request("people", 0, 0, "actor");
+                (ages ? q.from_age : q.least_earned_minor) = from;
+                (ages ? q.to_age : q.most_earned_minor) = to;
+                REQUIRE(many(q, [&, f = from, t = to](const pc::QueryRow& row) {
+                    const std::int64_t v = int_of(row, ages ? "age" : "earned_minor");
+                    return v >= f && (t == 0 || (ages ? v <= t : v < t));
+                }, ages ? "ages" : "earnings"));
+                found += pc::query_page(c, q).total;
+            }
+            return true;
+        };
+        const std::int64_t actors = pc::query_page(c, request("people", 0, 0, "actor")).total;
+        std::int64_t found = 0;
+        REQUIRE(parts_of({{0, 24}, {25, 34}, {35, 44}, {45, 59}, {60, 0}}, true, found));
+        CHECK(found == actors && actors > 100, "all ages: " + n(found) + " of " + n(actors));
+        REQUIRE(parts_of({{0, steps[0]}, {steps[0], steps[1]}, {steps[1], steps[2]}, {steps[2], 0}}, false, found));
+        CHECK(found == actors, "all earnings: " + n(found) + " of " + n(actors));
+        pc::PageRequest best = request("people");
+        best.sort = "earned";
+        best.ascending = false;
+        const pc::QueryPage page = pc::query_page(c, best);
+        CHECK(page.ok && page.rows.size() > 50U, "by earnings: " + page.error);
+        for (std::size_t i = 1; i < page.rows.size(); ++i) CHECK(int_of(page.rows[i - 1], "earned_minor") >= int_of(page.rows[i], "earned_minor"), "the highest first");
+        // The casting page filters and orders alike.
+        ac::CastingSearch s;
+        ac::CastingDesk desk;
+        const std::int64_t now = state_of(svc).current_minute;
+        s.role_id = role_of(c, film, "lead_actor", 1);
+        s.count = 100;
+        s.from_age = 35;
+        s.to_age = 44;
+        CHECK(ac::casting_desk(c, player, now, s, desk, &e) && desk.people.size() >= 5U, "from 35 to 44: " + e);
+        for (const ac::Candidate& x : desk.people) CHECK(x.age >= 35 && x.age <= 44, x.name + " is " + n(x.age));
+        s.from_age = s.to_age = 0;
+        s.least_earned_minor = steps[0];
+        s.most_earned_minor = steps[1];
+        CHECK(ac::casting_desk(c, player, now, s, desk, &e) && !desk.people.empty(), "earned from " + n(steps[0]) + " to " + n(steps[1]) + ": " + e);
+        for (const ac::Candidate& x : desk.people)
+        {
+            CHECK(x.earned_minor >= steps[0] && x.earned_minor < steps[1], x.name + " earned " + n(x.earned_minor));
+            CHECK(x.earned_minor == scalar(c, "SELECT before_minor+earned_minor FROM person_earning WHERE person_id=" + n(x.person_id) + ";"), "what the career says");
+        }
+        s.least_earned_minor = s.most_earned_minor = 0;
+        s.order = ac::CastingOrder::TopEarner;
+        ac::CastingOrder parsed = ac::CastingOrder::BestFit;
+        CHECK(ac::casting_desk(c, player, now, s, desk, &e) && desk.people.size() > 20U && ac::parse_casting_order(ac::casting_order_code(s.order), parsed) && parsed == s.order, "top earners: " + e);
+        for (std::size_t i = 1; i < desk.people.size(); ++i) CHECK(desk.people[i - 1].earned_minor >= desk.people[i].earned_minor, "whoever earned the most comes first");
+        // On the wishlist too.
+        const std::int64_t rich = desk.people[0].person_id;
+        CHECK(wish(svc, rich).ok, "a wish");
+        std::vector<ac::Wish> list;
+        CHECK(ac::wish_list(c, player, now, list, &e) && list.size() == 1U && list[0].earned_minor == desk.people[0].earned_minor, "the same amount there: " + e);
+        return true;
+    }
+
+    bool pt012_auditions(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("pt012")), other(fresh_dir("pt012_twin"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t film = create_project(svc, "Glass Harbour", "drama", "low", why), player = player_of(svc);
+        REQUIRE(film != 0);
+        const std::int64_t lead = role_of(c, film, "lead_actor", 1), side = role_of(c, film, "supporting_actor", 1);
+        // Somebody who acts well and does not fill the screen: worth more in a supporting part.
+        const std::int64_t tried = one_of(svc, "female");
+        CHECK(set_attr(c, tried, "craft", 7'000) && set_attr(c, tried, "screen_presence", 3'000) && known_for(c, tried, {"drama"}), "an actor");
+        REQUIRE(twin(svc, g_test_dir / "pt012_twin", other, why));
+        // The page says what an audition costs, and that only actors hold one.
+        ac::CastingSearch s;
+        ac::CastingDesk desk;
+        std::string e;
+        const std::int64_t now = state_of(svc).current_minute;
+        s.role_id = role_of(c, film, "director", 1);
+        CHECK(ac::casting_desk(c, player, now, s, desk, &e) && desk.audition_minor == 0, "a director does not audition: " + e);
+        s.role_id = lead;
+        CHECK(ac::casting_desk(c, player, now, s, desk, &e) && desk.audition_minor > 0, "a lead does: " + e);
+        const auto audition = [&](ac::CareerService& where, std::int64_t role, std::int64_t person) {
+            ac::StudioArgs a;
+            a.role_id = role;
+            a.person_id = person;
+            return studio(where, ac::StudioAction::Audition, a);
+        };
+        CHECK(no(audition(svc, role_of(c, film, "director", 1), tried), "Only acting roles"), "not even when asked");
+        CHECK(audition(svc, lead, tried).ok && audition(svc, side, tried).ok && no(audition(svc, lead, tried), "already auditioned"), "once for each part");
+        const pc::QueryPage page = pc::query_page(c, request("auditions", film));
+        CHECK(page.ok && page.rows.size() == 2U, "both are kept: " + page.error);
+        std::map<std::string, pc::QueryRow> by;
+        for (const pc::QueryRow& row : page.rows) by[text_of(row, "role_kind")] = row;
+        const auto middle = [&](const std::string& kind) { return (int_of(by[kind], "estimate_low") + int_of(by[kind], "estimate_high")) / 2; };
+        for (const auto& [kind, row] : by)
+        {
+            CHECK(int_of(row, "cost_minor") == desk.audition_minor && int_of(row, "saw_kind") == 10'000, "what it cost, and that they are at home in dramas");
+            const std::int64_t acting = int_of(row, "saw_acting"), presence = int_of(row, "saw_presence");
+            CHECK(acting > presence, kind + ": they act better than they shine: " + n(acting) + " and " + n(presence));
+            const std::int64_t whole = kind == "lead_actor" ? (acting * ac::kLeadActingPct + presence * (100 - ac::kLeadActingPct)) / 100 : acting;
+            CHECK(std::llabs(whole - middle(kind)) <= 2, kind + ": the parts agree with the whole: " + n(whole) + " and " + n(middle(kind)));
+        }
+        // What they can really do: at home they act a little better. The reading may be off by its noise.
+        const std::int64_t acting = ac::craft_in_film(7'000, 10'000);
+        CHECK(std::llabs(middle("supporting_actor") - acting) <= ac::kAuditionReadNoise + 2 && std::llabs(middle("lead_actor") - (acting * ac::kLeadActingPct + 3'000 * (100 - ac::kLeadActingPct)) / 100) <= ac::kAuditionReadNoise + 2, "what counts in the finished film");
+        // The same order gives the same result, and the world goes on alike.
+        CHECK(audition(other, lead, tried).ok && audition(other, side, tried).ok, "the same in another copy");
+        const std::string seen = "SELECT group_concat(estimate_low||':'||estimate_high||':'||saw_acting||':'||saw_presence||':'||saw_kind,',' ORDER BY id) FROM audition;";
+        CHECK(text_scalar(c, seen) == text_scalar(other.writer(), seen) && fingerprint_of(svc) == fingerprint_of(other), "the same result");
+        CHECK(!c.execute("UPDATE audition SET saw_acting=10001;"), "never more than everything");
+        return true;
+    }
+
+    bool pt013_older_terms(std::string& why)
+    {
+        const fs::path root = fresh_dir("pt013");
+        std::string uuid, e, kept;
+        std::int64_t film = 0, run = 0, first_terms = 0, collected = 0, spent = 0;
+        {
+            ac::CareerService svc(root);
+            REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
+            uuid = svc.open_uuid();
+            SqliteConnection& c = svc.writer();
+            film = create_project(svc, "River of Glass", "drama", "low", why);
+            REQUIRE(film != 0);
+            const std::int64_t tried = one_of(svc, "male");
+            ac::StudioArgs a;
+            a.role_id = role_of(c, film, "supporting_actor", 1);
+            a.person_id = tried;
+            CHECK(studio(svc, ac::StudioAction::Audition, a).ok, "an audition");
+            REQUIRE(staff_small(svc, film, why));
+            REQUIRE(produce(svc, film, why));
+            REQUIRE(show(svc, film, 2U, why));
+            run = scalar(c, "SELECT id FROM release_run WHERE project_id=" + n(film) + " AND status<>'cancelled';");
+            for (int d = 0; d < 80 && scalar(c, "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=" + n(run) + ";") < 2; d += 7) REQUIRE(advance_days(svc, 7, why));
+            CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=42;") == "fixed_45_5_50/approved" && scalar(c, "SELECT count(*) FROM rule_version WHERE id=16;") == 0, "a new career has only the approved split");
+            CHECK(scalar(c, std::string(older_saves::kOtherSplits)) == 0 && scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only=1;") == 0, "and signs nothing else");
+            CHECK(scalar(c, "SELECT count(*) FROM inbox_item WHERE body LIKE '%TEST%';") == 0, "no message speaks of a test");
+            kept = text_scalar(c, "SELECT sum(before_minor)||':'||count(*) FROM person_earning WHERE before_minor>0;");
+            first_terms = scalar(c, "SELECT count(*) FROM distribution_terms;");
+            collected = scalar(c, "SELECT sum(gross_total_minor) FROM release_market WHERE run_id=" + n(run) + ";");
+            spent = scalar(c, "SELECT sum(producer_minor) FROM settlement;");
+        }
+        {
+            SqliteConnection c;
+            CHECK(c.open(plat::utf8_from_path(root / plat::path_from_utf8(uuid) / "career.sqlite3")), "open the file");
+            REQUIRE(older_saves::remove_earnings(c, &why));
+            CHECK(scalar(c, "PRAGMA user_version;") == 29 && scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only=1;") == first_terms, "a file of schema 29");
+            CHECK(c.execute("INSERT INTO inbox_item(company_id,kind,title,body,created_at,payload_version,payload_json) SELECT player_company_id,'release.completed','An old message','The run is over. Settlement terms were TEST-ONLY.',current_minute,1,'{}' FROM career;"), "a message of that time: " + c.last_error());
+            CHECK(c.execute("INSERT INTO inbox_item(company_id,kind,title,body,created_at,payload_version,payload_json) SELECT player_company_id,'release.planned','Another','The film opens soon. Settlement terms are TEST-ONLY until the real policy is approved.',current_minute,1,'{}' FROM career;"), "another");
+        }
+        ac::CareerService svc(root);
+        CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
+        SqliteConnection& c = svc.writer();
+        CHECK(scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(16,41,42);") == 3, "upgraded to schema 30, and the old rule is still known");
+        CHECK(scalar(c, "SELECT count(*) FROM inbox_item WHERE body LIKE '%TEST%';") == 0 && text_scalar(c, "SELECT body FROM inbox_item WHERE title='An old message';") == "The run is over." &&
+                  text_scalar(c, "SELECT body FROM inbox_item WHERE title='Another';") == "The film opens soon.", "messages no longer speak of a test: " + text_scalar(c, "SELECT body FROM inbox_item WHERE title='Another';"));
+        CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only=1;") == first_terms && scalar(c, std::string(older_saves::kOtherSplits)) == 0, "what was signed stays as it was signed, with the same shares");
+        CHECK(text_scalar(c, "SELECT sum(before_minor)||':'||count(*) FROM person_earning WHERE before_minor>0;") == kept, "the same earlier films");
+        REQUIRE(check_earnings(c, why));
+        CHECK(scalar(c, "SELECT count(*) FROM audition WHERE saw_acting IS NULL AND saw_presence IS NULL AND saw_kind IS NULL AND estimate_high>0;") == 1, "an audition of that time has its estimate and no more");
+        CHECK(scalar(c, "SELECT sum(gross_total_minor) FROM release_market WHERE run_id=" + n(run) + ";") == collected && scalar(c, "SELECT sum(producer_minor) FROM settlement;") == spent, "no money changed");
+        // The run goes on under the old terms, and the next film signs the approved ones.
+        REQUIRE(finish_run(svc, film, why));
+        REQUIRE(advance_days(svc, 14, why));
+        CHECK(scalar(c, "SELECT count(*) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE k.run_id=" + n(run) + " AND (abs(s.exhibitor_minor-s.net_minor*45/100)>1 OR abs(s.distributor_minor-s.net_minor*5/100)>1);") == 0, "45, 5 and the rest");
+        REQUIRE(advance_days(svc, 200, why));
+        CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE rule_version_id=42 AND test_only=0;") > 0 && scalar(c, std::string(older_saves::kOtherSplits)) == 0, "later films sign the approved split");
+        REQUIRE(check_earnings(c, why));
+        return true;
+    }
+
+    bool pt014_place(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("pt014"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t film = create_project(svc, "Seven Doors", "drama", "low", why), player = player_of(svc);
+        REQUIRE(film != 0);
+        REQUIRE(staff_small(svc, film, why));
+        REQUIRE(produce(svc, film, why));
+        const std::int64_t mine = movie_of(c, film);
+        pc::QueryPage own = pc::query_page(c, request("movie_profile", mine));
+        CHECK(own.ok && int_of(own.rows[0], "project_id") == film && int_of(own.rows[0], "greenlit_at") > 0 && int_of(own.rows[0], "finished_at") > int_of(own.rows[0], "greenlit_at") &&
+                  int_of(own.rows[0], "finished_at") <= state_of(svc).current_minute, "the days of one's own film: " + own.error);
+        pc::QueryPage place = pc::query_page(c, request("movie_standing", mine));
+        CHECK(place.ok && place.rows.size() == 1U && int_of(place.rows[0], "counted") == 0, "it has no place before anybody saw it: " + place.error);
+        REQUIRE(show(svc, film, 3U, why));
+        REQUIRE(finish_run(svc, film, why));
+        // Every film's place, counted here one by one.
+        struct Film
+        {
+            std::int64_t id = 0, total = 0, studio = 0, year = 0;
+            std::string genre;
+        };
+        std::vector<Film> films;
+        for (const std::string& id : split(text_scalar(c, "SELECT group_concat(id) FROM (SELECT DISTINCT movie_id AS id FROM run_collection UNION SELECT movie_id FROM release_run WHERE status='playing');"), ','))
+        {
+            const pc::QueryPage p = pc::query_page(c, request("movie_profile", std::stoll(id)));
+            CHECK(p.ok && p.rows.size() == 1U, "profile of " + id + ": " + p.error);
+            const std::int64_t opened = scalar(c, "SELECT COALESCE((SELECT release_at FROM release_run WHERE movie_id=" + id + " AND kind='original' AND status<>'cancelled'),(SELECT min(released_at) FROM historical_release WHERE movie_id=" + id + "));");
+            films.push_back(Film{std::stoll(id), int_of(p.rows[0], "total_minor"), int_of(p.rows[0], "studio_id"), cal::date_from_minute(opened).year, text_of(p.rows[0], "genre")});
+            const bool old = scalar(c, "SELECT count(*) FROM historical_release WHERE movie_id=" + id + ";") > 0;
+            CHECK(is_null(p.rows[0], "finished_at") == old, "when a film from before was finished is not known");
+            CHECK(is_null(p.rows[0], "project_id") == (films.back().studio != player), "only one's own films lead to their finances");
+        }
+        CHECK(films.size() > 50U, "films: " + n(static_cast<std::int64_t>(films.size())));
+        for (std::size_t i = 0; i < films.size(); i += (films[i].id == mine ? 1 : films.size() / 40 + 1))
+        {
+            const Film& f = films[i];
+            std::array<std::int64_t, 8> want{1, 0, 1, 0, 1, 0, 1, 0};
+            for (const Film& x : films)
+            {
+                const std::array<bool, 4> among{true, x.year == f.year, x.genre == f.genre, x.studio == f.studio};
+                for (std::size_t k = 0; k < among.size(); ++k)
+                {
+                    if (!among[k]) continue;
+                    ++want[k * 2 + 1];
+                    if (x.total > f.total) ++want[k * 2];
+                }
+            }
+            place = pc::query_page(c, request("movie_standing", f.id));
+            CHECK(place.ok && place.rows.size() == 1U, "place of " + n(f.id) + ": " + place.error);
+            const char* names[] = {"ever_place", "ever_films", "year_place", "year_films", "kind_place", "kind_films", "studio_place", "studio_films"};
+            for (std::size_t k = 0; k < want.size(); ++k) CHECK(int_of(place.rows[0], names[k]) == want[k], std::string(names[k]) + " of " + n(f.id) + " is " + n(int_of(place.rows[0], names[k])) + ", not " + n(want[k]));
+        }
+        place = pc::query_page(c, request("movie_standing", mine));
+        CHECK(int_of(place.rows[0], "counted") == 1 && int_of(place.rows[0], "studio_films") == 1 && int_of(place.rows[0], "studio_place") == 1, "one's first film is one's best");
+        CHECK(!pc::query_page(c, request("movie_standing")).ok, "of one film only");
+        return true;
+    }
+
     struct TestCase
     {
         const char* id;
@@ -1268,6 +1629,11 @@ namespace
         {"PT-007", "the characters of a series stay who they are", pt007_series},
         {"PT-008", "a schema 26 save upgrades to the same people", pt008_older_save},
         {"PT-009", "the same orders give the same world", pt009_repeatable},
+        {"PT-010", "what people earned: earlier films, every fee and every share", pt010_earnings},
+        {"PT-011", "people by age and by what they earned", pt011_filters},
+        {"PT-012", "an audition says how well somebody fits, and what was seen", pt012_auditions},
+        {"PT-013", "a schema 29 save: the split of tickets is approved, nothing signed changes", pt013_older_terms},
+        {"PT-014", "the place of a film among all, of its year, its kind and its studio", pt014_place},
     };
 }
 
@@ -1309,7 +1675,7 @@ int main(int argc, char** argv)
         }
         std::fflush(stdout);
     }
-    std::printf("\n%d/%d gender and speciality tests passed\n", ran - failures, ran);
+    std::printf("\n%d/%d people tests passed\n", ran - failures, ran);
     if (std::getenv("GREENLIGHT_KEEP_TEST_DIR") == nullptr) fs::remove_all(g_test_dir, ec);
     return failures;
 }

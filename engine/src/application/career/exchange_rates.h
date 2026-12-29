@@ -43,6 +43,9 @@ namespace greenlight::application::career
 
     bool load_market_money(persistence::sqlite::SqliteConnection& conn, MoneyByMarket& out, std::string* error_message);
 
+    /** Puts the rates of another day into `money`. A career without rates keeps comparing the price of a ticket. */
+    bool rates_of_day(persistence::sqlite::SqliteConnection& conn, std::int64_t at, MoneyByMarket& money, std::string* error_message);
+
     namespace rights_detail
     {
         struct MarketFacts; // film_facts.h

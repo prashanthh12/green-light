@@ -409,11 +409,11 @@ func _render_talk() -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 12)
 	_talk_box.add_child(head)
-	head.add_child(FilmPoster.make(String(t.get("title", "")), t.get("genre_name"), 64.0))
+	head.add_child(hq.film_link(FilmPoster.make(String(t.get("title", "")), t.get("genre_name"), 64.0), t))
 	var about := VBoxContainer.new()
 	about.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(about)
-	about.add_child(CareerTheme.one_line(CareerTheme.heading(String(t.get("title", "")), 24)))
+	about.add_child(hq.film_link(CareerTheme.one_line(CareerTheme.heading(String(t.get("title", "")), 24)), t))
 	about.add_child(CareerTheme.muted("%s, %s. %s." % [t.get("studio_name", ""), String(t.get("genre_name", "")).to_lower(), PHASE_LABELS.get(String(t.get("phase", "")), "")], 13))
 	if t.get("movie_id") != null:
 		_button(_buttons(about), "Film Profile", func() -> void: hq.show_movie(int(t.get("movie_id", 0))))
@@ -445,7 +445,7 @@ func _render_talk() -> void:
 		reviews(client, _talk_box, int(t.get("movie_id", 0)))
 
 
-## The reviews of a film, one line per outlet: shared with the film's profile.
+## The reviews of a film, one line per outlet.
 static func reviews(p_client, parent: Control, movie_id: int) -> void:
 	for v in p_client.query({"kind": "movie_reviews", "entity_id": movie_id, "limit": 20}).get("rows", []):
 		var card := CareerTheme.panel()
@@ -554,7 +554,7 @@ func _line_up_row(x: Dictionary, status: String) -> Control:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	card.add_child(row)
-	row.add_child(FilmPoster.make(String(x.get("title", "")), x.get("genre_name"), 34.0))
+	row.add_child(hq.film_link(FilmPoster.make(String(x.get("title", "")), x.get("genre_name"), 34.0), {"title": x.get("title", ""), "movie_id": x.get("movie_id")}))
 	var v := VBoxContainer.new()
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.size_flags_vertical = Control.SIZE_SHRINK_CENTER

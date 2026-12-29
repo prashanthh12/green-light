@@ -294,6 +294,13 @@ namespace greenlight::application::career
         return ok;
     }
 
+    bool CareerRuntime::earning_steps_for_player(std::array<std::int64_t, 3>& out, std::string& error)
+    {
+        out = {};
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return ensure_reader_locked(error) && earning_steps(reader_, out, &error);
+    }
+
     bool CareerRuntime::budgets_for_player(std::vector<std::pair<std::string, std::int64_t>>& out, std::string& error)
     {
         out.clear();
