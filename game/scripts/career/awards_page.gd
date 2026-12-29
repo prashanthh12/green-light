@@ -334,7 +334,7 @@ func _render_entries(e: Dictionary) -> void:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 8)
 		list.add_child(row)
-		row.add_child(FilmPoster.make(film_title, f.get("genre", FilmPoster.FilmArt.row_genre(client, {"title": film_title, "movie_id": movie_id})), 30.0))
+		row.add_child(hq.film_link(FilmPoster.make(film_title, f.get("genre", FilmPoster.FilmArt.row_genre(client, {"title": film_title, "movie_id": movie_id})), 30.0), f))
 		# What is said about a film stands under its title: beside it there is room for one word a line only.
 		var about := VBoxContainer.new()
 		about.add_theme_constant_override("separation", 2)

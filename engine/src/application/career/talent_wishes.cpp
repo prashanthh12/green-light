@@ -290,7 +290,7 @@ namespace greenlight::application::career
                          ",COALESCE(p.stops_at,0),p.status<>'active',(SELECT count(DISTINCT mc.movie_id) FROM movie_credit mc JOIN public_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=p.id),"
                          "(SELECT CAST(round(avg(h.audience_score)) AS INTEGER) FROM movie_credit mc JOIN public_release h ON h.movie_id=mc.movie_id WHERE mc.person_id=p.id),"
                          "(SELECT count(DISTINCT mv.id) FROM movie_credit mc JOIN movie mv ON mv.id=mc.movie_id JOIN project pr ON pr.id=mv.project_id WHERE mc.person_id=p.id AND pr.lead_company_id=?2),COALESCE(p.gender,'')," + kGenres + "," + kSpecialities +
-                         " FROM talent_wish w JOIN person p ON p.id=w.person_id JOIN market mk ON mk.id=p.home_market_id WHERE w.company_id=?2 ORDER BY w.added_at DESC,p.id;").c_str());
+                         ",COALESCE((SELECT pe.before_minor+pe.earned_minor FROM person_earning pe WHERE pe.person_id=p.id),0) FROM talent_wish w JOIN person p ON p.id=w.person_id JOIN market mk ON mk.id=p.home_market_id WHERE w.company_id=?2 ORDER BY w.added_at DESC,p.id;").c_str());
             q.i(now).i(company_id);
             while (q.next())
             {
@@ -313,6 +313,7 @@ namespace greenlight::application::career
                 parse_gender(q.col_t(14), w.gender);
                 w.genres = q.col_t(15);
                 w.specialities = q.col_t(16);
+                w.earned_minor = q.col_i(17);
                 out.push_back(std::move(w));
             }
             if (!q.ok()) return q.fail_into(e);

@@ -376,8 +376,8 @@ namespace
               "FX conversions follow the recorded rate");
         REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
-        CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
-              "every signed term is a labelled test-only policy");
+        CHECK(scalar(c, older_saves::kOtherSplits) == 0,
+              "every signed term is the approved split");
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.status IN('planned','booking','playing') AND "
                   "(SELECT count(*) FROM release_run x WHERE x.project_id=r.project_id AND x.status IN('planned','booking','playing'))>1;") == 0,
@@ -567,7 +567,7 @@ namespace
 
     bool lt001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 29, "migration 029 is the latest");
+        CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
         const fs::path root = fresh_dir("lt001");
         std::string uuid, courses;
         std::uint64_t print = 0;
@@ -692,7 +692,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 29 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
+        CHECK(scalar(c, "PRAGMA user_version;") == 30 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT count(*) FROM market_course WHERE from_minute=(SELECT max(at_minute) FROM market_snapshot);") == scalar(c, "SELECT count(*) FROM market;") && changes(c, "1") == 0, "countries take a course from today's figures; nothing is made up about the past");
         REQUIRE(advance_to(svc, date(2027, 2U, 2U), why));
         CHECK(scalar(c, "SELECT count(*) FROM market_year WHERE year=2026;") == scalar(c, "SELECT count(*) FROM market;") && scalar(c, "SELECT count(*) FROM inbox_item WHERE title='Industry outlook 2027';") == 1, "its first January");

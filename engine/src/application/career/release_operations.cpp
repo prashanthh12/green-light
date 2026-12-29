@@ -816,9 +816,9 @@ namespace greenlight::application::career
         run_id = pc::last_insert_id(conn);
 
         const std::string params =
-            "{\"basis\":\"net_receipts=gross-ticket_tax\",\"exhibitor_bp\":" + num(kTestExhibitorBp) + ",\"distributor_bp\":" +
-            num(kTestDistributorBp) + ",\"producer\":\"remainder\",\"rounding\":\"floor_shares_producer_takes_remainder\","
-            "\"settlement\":\"weekly_thursday\",\"label\":\"TEST-ONLY: not a commercial rate\"}";
+            "{\"basis\":\"net_receipts=gross-ticket_tax\",\"exhibitor_bp\":" + num(kExhibitorBp) + ",\"distributor_bp\":" +
+            num(kDistributorBp) + ",\"producer\":\"remainder\",\"rounding\":\"floor_shares_producer_takes_remainder\","
+            "\"settlement\":\"weekly_thursday\"}";
         for (const RunMarketStart& m : plan.markets)
         {
             Sql c(conn,
@@ -829,8 +829,8 @@ namespace greenlight::application::career
             const std::int64_t contract_id = pc::last_insert_id(conn);
             Sql t(conn,
                 "INSERT INTO distribution_terms(contract_id,revision,effective_from,policy_code,test_only,exhibitor_bp,distributor_bp,params_json,"
-                "signed_at,rule_version_id) VALUES(?,1,?,?,1,?,?,?,?,?);");
-            t.i(contract_id).i(plan.release_at).t(kSettlementPolicyCode).i(kTestExhibitorBp).i(kTestDistributorBp).t(params).i(now).i(kRuleSettlement);
+                "signed_at,rule_version_id) VALUES(?,1,?,?,0,?,?,?,?,?);");
+            t.i(contract_id).i(plan.release_at).t(kSettlementPolicyCode).i(kExhibitorBp).i(kDistributorBp).t(params).i(now).i(kRuleSettlement);
             if (!t.exec(e)) return false;
             Sql rm(conn,
                 "INSERT INTO release_market(run_id,market_id,contract_id,status,awareness,anticipation,star_power,genre_fit,language_bp,wom,wom_weight,interest_bp,shown_in) "
@@ -1073,9 +1073,9 @@ namespace greenlight::application::career
                 with = sold_at(d.dubbed_bp);
             }
             d.extra_tickets = std::max<std::int64_t>(0, with - without);
-            // What is left for the producer under the terms in force (TEST-ONLY), after ticket tax.
+            // What is left for the producer under the terms in force, after ticket tax.
             d.earns_minor = money.count(film->home) == 0U || money.count(id) == 0U ? 0 :
-                            tickets_paid_in(d.extra_tickets * (10000 - kTestExhibitorBp - kTestDistributorBp) / 10000 * (10000 - m.tax_bp) / 10000, money.at(id), money.at(film->home));
+                            tickets_paid_in(d.extra_tickets * (10000 - kExhibitorBp - kDistributorBp) / 10000 * (10000 - m.tax_bp) / 10000, money.at(id), money.at(film->home));
             out.push_back(d);
         }
         return true;
@@ -1207,14 +1207,14 @@ namespace greenlight::application::career
         if (!ctx.notify_player(actor, "release.planned", "Release planned: " + p.title,
                                p.title + " opens on " + cal::format_minute(release_at) + " in " + num(static_cast<std::int64_t>(assignments.size())) +
                                    " market(s). CineBook bookings open on " + cal::format_minute(booking_opens) +
-                                   ". Settlement terms are TEST-ONLY until the real policy is approved.",
+                                   ".",
                                "{\"project_id\":" + num(project_id) + ",\"run_id\":" + num(run_id) + "}", &e))
         {
             return from_error(e);
         }
         return OpResult::success(run_id, "{\"run_id\":" + num(run_id) + ",\"release_at\":" + num(release_at) + ",\"booking_opens_at\":" +
                                              num(booking_opens) + ",\"markets\":" + num(static_cast<std::int64_t>(assignments.size())) +
-                                             ",\"settlement\":\"test_only\"}");
+                                             ",\"settlement\":\"" + kSettlementPolicyCode + "\"}");
     }
 
     OpResult op_cancel_release(StudioContext& ctx, std::int64_t actor, std::int64_t project_id)
@@ -1295,7 +1295,7 @@ namespace greenlight::application::career
         }
         const std::string params = "{\"basis\":\"net_receipts=gross-ticket_tax\",\"exhibitor_bp\":" + num(exhibitor_bp) + ",\"distributor_bp\":" +
                                    num(distributor_bp) + ",\"producer\":\"remainder\",\"amendment\":true" +
-                                   (test_only ? std::string(",\"label\":\"TEST-ONLY: not a commercial rate\"") : std::string()) + "}";
+                                   (test_only ? ",\"test\":true}" : "}");
         Sql t(conn,
             "INSERT INTO distribution_terms(contract_id,revision,effective_from,policy_code,test_only,exhibitor_bp,distributor_bp,params_json,"
             "signed_at,rule_version_id) VALUES(?,?,?,?,?,?,?,?,?,?);");
@@ -2411,7 +2411,7 @@ namespace greenlight::application::career
                     if (!rerelease_report(t.conn, run_id, note, e)) return false;
                     t.notify(producer, "release.completed", title + ": the return to cinemas is over",
                              title + " has left cinemas again." + collected + " Producer receipts " + money(t.conn, receipts, prod.currency) + " against costs of " +
-                                 money(t.conn, costs, prod.currency) + " for this return. " + note + " Settlement terms were TEST-ONLY.",
+                                 money(t.conn, costs, prod.currency) + " for this return. " + note,
                              "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + "}");
                     continue;
                 }
@@ -2449,7 +2449,7 @@ namespace greenlight::application::career
                                        money(t.conn, costs, prod.currency) + ". Audience score " + num(outcome.audience_score) +
                                        ". Studio reputation " + points(outcome.reputation_before) + " -> " + points(outcome.reputation_after) + "." +
                                        (moves.empty() ? std::string() : moves + ".") + standing +
-                                       " Verdict thresholds and outcome rules are provisional; settlement terms were TEST-ONLY.",
+                                       " Verdict thresholds and outcome rules are provisional.",
                                    "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + ",\"verdict\":" + js(verdict) +
                                        ",\"audience_score\":" + num(outcome.audience_score) + ",\"reputation_before\":" + num(outcome.reputation_before) +
                                        ",\"reputation_after\":" + num(outcome.reputation_after) + "}");
@@ -3194,10 +3194,9 @@ namespace greenlight::application::career
              "{\"pool\":\"population*admissions_per_capita*demand_index*weekday/365\",\"attraction\":\"awareness*appeal^2.5*novelty*language*repeat\","
              "\"appeal_pre\":[40,35,25],\"appeal_post\":[45,30,25],\"background\":\"500e6*sqrt(market/1.47e9)\",\"tracked_competition\":3,"
              "\"foreign_language_bp\":4500,\"reach_per_admission\":\"5+max(0,wom-5000)/100\",\"no_show_bp\":200,\"cancel_bp\":150,\"advance_cumulative_bp\":[10000,5000,3500,2500,1800,1200,600]}"},
-            {kRuleSettlement, "settlement", kSettlementPolicyCode, "test_only",
-             "{\"label\":\"TEST-ONLY fixture from TDD 15; not a commercial rate\",\"basis\":\"net=gross-ticket_tax\","
-             "\"exhibitor_bp\":4500,\"distributor_bp\":500,\"producer\":\"remainder\",\"cadence\":\"weekly_thursday\","
-             "\"fx\":\"stored_rate_at_settlement\"}"},
+            {kRuleSettlement, "settlement", kSettlementPolicyCode, "approved",
+             "{\"approved\":\"by the owner on 2026-12-28\",\"basis\":\"net=gross-ticket_tax\",\"exhibitor_bp\":" + num(kExhibitorBp) + ",\"distributor_bp\":" + num(kDistributorBp) +
+                 ",\"producer\":\"remainder\",\"weeks\":\"all alike\",\"cadence\":\"weekly_thursday\",\"fx\":\"stored_rate_at_settlement\",\"replaces\":16}"},
             {kRuleRelease, "release", kReleaseVersion, "provisional",
              "{\"lead_days\":[14,365],\"booking_window_days\":7,\"max_run_weeks\":16,\"verdict_bp\":{\"blockbuster\":30000,\"hit\":15000,"
              "\"average\":10000,\"flop\":5000},\"distributor_min_share_bp\":\"max(0,(rep-3000)/40)\",\"release_push\":\"2500+rep/4\"}"},
@@ -3207,6 +3206,13 @@ namespace greenlight::application::career
                  num(reach_bp(BudgetTier::Mid)) + "," + num(reach_bp(BudgetTier::High)) + "," + num(reach_bp(BudgetTier::Tentpole)) + "," + num(reach_bp(BudgetTier::Mega)) + "]" + ",\"scale_bp\":{\"tentpole\":" +
                  num(event_scale_bp(BudgetTier::Tentpole)) + ",\"mega\":" + num(event_scale_bp(BudgetTier::Mega)) + "},\"foreign_event_bp\":" + num(kForeignEventBp) + ",\"foreign_size_bp\":" + num(kForeignSizeBp) + ",\"other_languages_bp\":" + num(kNotEnglishBp) + ",\"small_country_tickets\":" + num(kSmallCountryTickets) + ",\"distributor_min_share_times\":" + num(kRealisticMinShare) + ",\"most_people\":{\"population_pct\":" + num(kMostPeoplePct) + ",\"part_of_a_year\":" + num(kMostPeopleOfYear) + "},\"event_push\":" + num(kEventPushAwareness) + ",\"replaces\":15}"},
         };
+        {
+            // The shares were a test for a long time, and messages of that time say so (T7.16).
+            Sql told(conn, "UPDATE inbox_item SET body=replace(replace(replace(body,' Settlement terms are TEST-ONLY until the real policy is approved.',''),' Settlement terms were TEST-ONLY.',''),'; settlement terms were TEST-ONLY.','.') "
+                           "WHERE NOT EXISTS(SELECT 1 FROM rule_version WHERE id=?) AND body LIKE '%TEST-ONLY%';");
+            told.i(kRuleSettlement);
+            if (!told.exec(&e)) return abort(e);
+        }
         for (const Rule& rule : rules)
         {
             Sql ins(conn, "INSERT OR IGNORE INTO rule_version(id,module,version,status,config_hash,config_json) VALUES(?,?,?,?,?,?);");

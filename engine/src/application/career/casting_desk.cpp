@@ -30,7 +30,7 @@ namespace greenlight::application::career
             CastingOrder order;
             const char* code;
         };
-        constexpr std::array<OrderName, 4> kOrders{{{CastingOrder::BestFit, "fit"}, {CastingOrder::MostFamous, "famous"}, {CastingOrder::LowestFee, "cheap"}, {CastingOrder::KnowsTheKind, "kind"}}};
+        constexpr std::array<OrderName, 5> kOrders{{{CastingOrder::BestFit, "fit"}, {CastingOrder::MostFamous, "famous"}, {CastingOrder::LowestFee, "cheap"}, {CastingOrder::KnowsTheKind, "kind"}, {CastingOrder::TopEarner, "earned"}}};
 
         constexpr std::int64_t kAmbitionReach = 500; // what the hidden ambition can add or take
     }
@@ -136,6 +136,7 @@ namespace greenlight::application::career
         if (!follows_a_film(conn, out.project_id, series, e) || !load_company(conn, company_id, c, e) || !load_project(conn, out.project_id, p, e) || !load_production_dates(conn, p, e) ||
             !pc::available_cash(conn, company_id, c.currency, out.available_minor, e)) return false;
         out.making_minor = p.production_budget;
+        if ((out.role_kind == "lead_actor" || out.role_kind == "supporting_actor") && !cost_worth(conn, company_id, kAuditionTickets, out.audition_minor, e)) return false;
         // A film that has not begun can wait for somebody; one that is being made cannot (ADR 0039).
         FilmDates team;
         std::int64_t planned = plan_anchor(p, now);
@@ -161,11 +162,13 @@ namespace greenlight::application::career
         const std::int64_t count = clamp_i64(search.count, 1, kCastingMost);
         const std::string fame = "COALESCE((SELECT pp.rating FROM person_popularity pp WHERE pp.person_id=p.id AND pp.market_id=" + num(c.home_market_id) + " ORDER BY pp.at_minute DESC LIMIT 1),0)";
         const std::string busy = "(SELECT max(x.ends_at) FROM resource_reservation x WHERE x.person_id=p.id AND x.state='active' AND x.exclusive=1 AND x.starts_at<?1 AND x.ends_at>?2 AND x.project_id<>?3)";
-        std::string sql = "SELECT p.id,p.name,mk.code,mk.name,(?4-p.born_at)/525949," + fame + " AS fame," + (dates ? busy : std::string("NULL")) + ",COALESCE(p.stops_at<=?4,0),"
+        const std::string age = "(?4-p.born_at)/525949";
+        const std::string earned = "COALESCE((SELECT pe.before_minor+pe.earned_minor FROM person_earning pe WHERE pe.person_id=p.id),0)";
+        std::string sql = "SELECT p.id,p.name,mk.code,mk.name," + age + "," + fame + " AS fame," + (dates ? busy : std::string("NULL")) + ",COALESCE(p.stops_at<=?4,0),"
                           "EXISTS(SELECT 1 FROM talent_contract k WHERE k.person_id=p.id AND k.project_id=?3 AND k.status<>'terminated')"
                           " OR EXISTS(SELECT 1 FROM talent_offer o JOIN project_role r ON r.id=o.project_role_id WHERE o.person_id=p.id AND r.project_id=?3 AND o.status='pending'),"
                           "EXISTS(SELECT 1 FROM talent_wish w WHERE w.company_id=?9 AND w.person_id=p.id),COALESCE(p.gender,''),"
-                          "COALESCE((SELECT group_concat(s.genre_code, ',' ORDER BY s.place) FROM person_speciality s WHERE s.person_id=p.id),''),COALESCE((SELECT group_concat(g.name, ', ' ORDER BY s.place) FROM person_speciality s JOIN genre g ON g.code=s.genre_code WHERE s.person_id=p.id),'')"
+                          "COALESCE((SELECT group_concat(s.genre_code, ',' ORDER BY s.place) FROM person_speciality s WHERE s.person_id=p.id),''),COALESCE((SELECT group_concat(g.name, ', ' ORDER BY s.place) FROM person_speciality s JOIN genre g ON g.code=s.genre_code WHERE s.person_id=p.id),'')," + earned + " AS earned"
                           " FROM person p JOIN market mk ON mk.id=p.home_market_id WHERE p.status='active' AND EXISTS(SELECT 1 FROM person_profession f WHERE f.person_id=p.id AND f.profession=?5)";
         if (!search.name.empty()) sql += " AND p.name LIKE '%'||replace(replace(replace(?6,'\\','\\\\'),'%','\\%'),'_','\\_')||'%' ESCAPE '\\'";
         else sql += " AND ?6=''";
@@ -175,12 +178,17 @@ namespace greenlight::application::career
         const Gender only = search.gender != Gender::Any ? search.gender : (named ? Gender::Any : out.part);
         if (only != Gender::Any) sql += std::string(" AND p.gender='") + gender_code(only) + "'";
         if (search.only_at_home) sql += " AND EXISTS(SELECT 1 FROM person_speciality s WHERE s.person_id=p.id AND s.genre_code IN(?7,?8))";
+        if (search.from_age > 0) sql += " AND " + age + ">=" + num(search.from_age);
+        if (search.to_age > 0) sql += " AND " + age + "<=" + num(search.to_age);
+        if (search.least_earned_minor > 0) sql += " AND " + earned + ">=" + num(search.least_earned_minor);
+        if (search.most_earned_minor > 0) sql += " AND " + earned + "<" + num(search.most_earned_minor);
         if (search.only_wished) sql += " AND EXISTS(SELECT 1 FROM talent_wish w WHERE w.company_id=?9 AND w.person_id=p.id)";
         if (search.order == CastingOrder::KnowsTheKind)
         {
             sql += " ORDER BY (SELECT sum(CASE s.genre_code WHEN ?7 THEN 2 WHEN ?8 THEN 1 ELSE 0 END) FROM person_speciality s WHERE s.person_id=p.id) DESC,(SELECT count(DISTINCT mc.movie_id) FROM movie_credit mc JOIN movie mv ON mv.id=mc.movie_id JOIN public_release h ON h.movie_id=mv.id WHERE mc.person_id=p.id AND (mv.genre_code IN(?7,?8) OR mv.second_genre_code IN(?7,?8))) DESC,"
                    "fame DESC,p.id;";
         }
+        else if (search.order == CastingOrder::TopEarner) sql += " AND ?7<>?8 ORDER BY earned DESC,fame DESC,p.id;";
         else sql += std::string(" AND ?7<>?8 ORDER BY fame ") + (search.order == CastingOrder::LowestFee ? "ASC" : "DESC") + ",p.id;";
 
         std::vector<Candidate> found;
@@ -208,6 +216,7 @@ namespace greenlight::application::career
             parse_gender(q.col_t(10), who.gender);
             who.home_bp = at_home_bp(split_codes(q.col_t(11)), p.genre, p.second_genre);
             who.specialities = q.col_t(12);
+            who.earned_minor = q.col_i(13);
             if (returning) performer_seen = true;
             if (q.col_i(8) != 0) who.problem = "Already part of this film";
             else if (out.part != Gender::Any && who.gender != out.part) who.problem = part_problem(out.part, who.gender);

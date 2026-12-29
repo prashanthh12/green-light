@@ -7,25 +7,25 @@
  * T4 distribution, exhibition, CineBook and box office rules (ADR 0008).
  *
  * Every value here is PROVISIONAL: a first guess, tuned only far enough to
- * produce flops, hits and sleepers from the same rules. The theatrical
- * settlement split is a TEST-ONLY fixture (the TDD §15 accounting example),
- * not a commercial rate: it is stored as test_only=1 on every signed terms
- * revision and shown as "TEST-ONLY" wherever terms appear. No 70%/50% or
- * other illustrative percentage from the design discussions is implemented.
+ * produce flops, hits and sleepers from the same rules. The exception is the
+ * split of the ticket money: the owner approved it on 2026-12-28 (ADR 0040).
+ * After ticket tax the cinemas keep 45%, the distributor 5% and the studio
+ * 50%, in every week of a run. No 70%/50% or other illustrative percentage
+ * from the design discussions is implemented.
  */
 namespace greenlight::application::career
 {
     // ------------------------------------------------------------ rule versions
     inline constexpr std::int64_t kRuleExhibition = 14;
     inline constexpr std::int64_t kRuleDemand = 15;
-    inline constexpr std::int64_t kRuleSettlement = 16;
+    inline constexpr std::int64_t kRuleSettlement = 42; // the same shares as rule 16, which was only a test and still stands in older careers
     inline constexpr std::int64_t kRuleRelease = 17;
     inline constexpr std::int64_t kRuleEvents = 26; // replaces the way kRuleDemand shares out an audience
 
     inline constexpr const char* kExhibitionVersion = "t4-exh-1";
     inline constexpr const char* kDemandVersion = "t4-demand-1";
     inline constexpr const char* kEventsVersion = "t6-demand-2";
-    inline constexpr const char* kSettlementPolicyCode = "test_fixed_45_5_50";
+    inline constexpr const char* kSettlementPolicyCode = "fixed_45_5_50";
     inline constexpr const char* kReleaseVersion = "t4-release-1";
 
     // ------------------------------------------------------------ events
@@ -132,9 +132,9 @@ namespace greenlight::application::career
         return 10000 + (wom > 7000 ? (wom - 7000) * 2 / 3 : 0);
     }
 
-    // ------------------------------------------------------------ settlement (TEST-ONLY)
-    inline constexpr std::int64_t kTestExhibitorBp = 4500;   // of net receipts
-    inline constexpr std::int64_t kTestDistributorBp = 500;  // of net receipts; producer receives the remainder
+    // ------------------------------------------------------------ settlement (approved by the owner, ADR 0040)
+    inline constexpr std::int64_t kExhibitorBp = 4500;  // of net receipts
+    inline constexpr std::int64_t kDistributorBp = 500; // of net receipts; producer receives the remainder
 
     // ------------------------------------------------------------ verdicts (producer receipts / costs)
     inline constexpr std::int64_t kVerdictBlockbusterBp = 30'000;

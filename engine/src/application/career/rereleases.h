@@ -151,7 +151,7 @@ namespace greenlight::application::career
             bool accepts = false;
             std::int64_t admissions = 0;         // expected with this partner's advertising
             std::int64_t cost_minor = 0;         // prints and posters for as many cinemas as that takes
-            std::int64_t earns_minor = 0;        // about what the producer receives from it (under the test-only split)
+            std::int64_t earns_minor = 0;        // about what the producer receives from it (under the approved split of tickets)
             std::string reason;
         };
         struct Market

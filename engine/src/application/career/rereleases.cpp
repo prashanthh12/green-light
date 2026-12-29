@@ -320,8 +320,8 @@ namespace greenlight::application::career
             std::int64_t annual = 0; // tickets sold in a year
         };
 
-        /** What reaches the producer of a ticket under the terms in force (TEST-ONLY), after about 12% ticket tax. */
-        constexpr std::int64_t kProducerPct = (10'000 - kTestExhibitorBp - kTestDistributorBp) * 88 / 10'000;
+        /** What reaches the producer of a ticket under the terms in force, after about 12% ticket tax. */
+        constexpr std::int64_t kProducerPct = (10'000 - kExhibitorBp - kDistributorBp) * 88 / 10'000;
 
         std::int64_t prepare_tickets(std::int64_t annual, std::int64_t people, bool marathon, std::int64_t money_scale)
         {
@@ -558,7 +558,7 @@ namespace greenlight::application::career
             const std::string currency = sponsor.has_value() ? sponsor->currency : o.currency;
             if (sponsor.has_value()) cost = sponsor->amount_minor;
             if (!pc::create_commitment(conn, payer, plan.project_id, run_key(run_id), currency, cost, now, commitment, &e)) return from_error(e);
-            return OpResult::success(run_id, "{\"run_id\":" + num(run_id) + ",\"release_at\":" + num(request.release_at) + ",\"cost_minor\":" + num(cost) + ",\"settlement\":\"test_only\"}");
+            return OpResult::success(run_id, "{\"run_id\":" + num(run_id) + ",\"release_at\":" + num(request.release_at) + ",\"cost_minor\":" + num(cost) + ",\"settlement\":\"" + kSettlementPolicyCode + "\"}");
         }
 
         std::string where_text(const Study& s, const std::vector<DistributionAssignment>& assignments)
@@ -844,7 +844,7 @@ namespace greenlight::application::career
         if (!ctx.notify_player(actor, "release.planned", "Back in cinemas: " + s.outlook.title,
                                s.outlook.title + " returns to cinemas" + edition_phrase(s.outlook.edition) + " on " + date_text(release_at) + " in " + where_text(s, assignments) + ". " +
                                    money(ctx.conn(), cost, s.outlook.currency) + " is set aside for prints and posters and is spent when bookings open on " +
-                                   date_text(release_at - kBookingWindowDays * kDay) + ". Settlement terms are TEST-ONLY until the real policy is approved.",
+                                   date_text(release_at - kBookingWindowDays * kDay) + ".",
                                "{\"project_id\":" + num(s.subject->film.project_id) + ",\"run_id\":" + num(r.entity_id) + "}", &e))
         {
             return from_error(e);
@@ -917,12 +917,12 @@ namespace greenlight::application::career
         }
         if (!ctx.notify_player(actor, "release.planned", "Marathon planned: " + name,
                                joined(titles) + " are shown together from " + date_text(release_at) + " in " + where + ", for up to " + num(kMarathonWeeks) + " weeks. " +
-                                   money(conn, total, currency) + " is set aside for prints and posters. Every film sells its own tickets. Settlement terms are TEST-ONLY until the real policy is approved.",
+                                   money(conn, total, currency) + " is set aside for prints and posters. Every film sells its own tickets.",
                                "{\"project_id\":" + num(first_project) + ",\"run_id\":" + num(first_run) + ",\"marathon_id\":" + num(id) + "}", &e))
         {
             return from_error(e);
         }
-        return OpResult::success(id, "{\"marathon_id\":" + num(id) + ",\"run_id\":" + num(first_run) + ",\"cost_minor\":" + num(total) + ",\"settlement\":\"test_only\"}");
+        return OpResult::success(id, "{\"marathon_id\":" + num(id) + ",\"run_id\":" + num(first_run) + ",\"cost_minor\":" + num(total) + ",\"settlement\":\"" + kSettlementPolicyCode + "\"}");
     }
 
     OpResult op_accept_rerelease(StudioContext& ctx, std::int64_t actor, std::int64_t proposal_id)
@@ -946,7 +946,7 @@ namespace greenlight::application::career
         if (!close_proposal(conn, p->id, "accepted", r.entity_id, ctx.now(), &e)) return from_error(e);
         if (!ctx.notify_player(actor, "release.planned", "Back in cinemas: " + p->title,
                                p->title + " returns to cinemas on " + date_text(p->release_at) + " in " + where_text(s, where) + ". " + p->distributor_name + " advances " + money(conn, cost, p->currency) +
-                                   " for prints and posters and gets it back out of your receipts from this return, as far as they reach. Settlement terms are TEST-ONLY until the real policy is approved.",
+                                   " for prints and posters and gets it back out of your receipts from this return, as far as they reach.",
                                "{\"project_id\":" + num(s.subject->film.project_id) + ",\"run_id\":" + num(r.entity_id) + "}", &e))
         {
             return from_error(e);

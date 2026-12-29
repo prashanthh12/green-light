@@ -450,7 +450,7 @@ func _film_card(parent: Control, x: Dictionary, mine: bool) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	card.add_child(row)
-	row.add_child(FilmPoster.make(String(x.get("title", "")), x.get("genre"), 44.0, state in ["planned", "announced"]))
+	row.add_child(hq.film_link(FilmPoster.make(String(x.get("title", "")), x.get("genre"), 44.0, state in ["planned", "announced"]), x))
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 4)
@@ -459,7 +459,7 @@ func _film_card(parent: Control, x: Dictionary, mine: bool) -> void:
 	box.add_child(line)
 	var title := CareerTheme.one_line(CareerTheme.heading(String(x.get("title", "")), 17))
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	line.add_child(title)
+	line.add_child(hq.film_link(title, x))
 	var tag := CareerTheme.muted(String(STATE_LABELS.get(state, state)), 13)
 	tag.autowrap_mode = TextServer.AUTOWRAP_OFF
 	tag.add_theme_color_override("font_color", STATE_TONES.get(state, CareerTheme.TEXT_MUTED))

@@ -101,12 +101,7 @@ func setup(p_page, p_project: Dictionary) -> void:
 	box.add_child(_rows)
 	for m in page.hq._markets:
 		_country(m)
-	var rules: Dictionary = page._catalogue.get("release", {})
-	var terms := CareerTheme.muted("%s (cinemas %d%%, distributor %d%% of net box office; the rest is yours)." % [
-		String(rules.get("settlement_label", "TEST-ONLY settlement terms")), int(rules.get("test_exhibitor_bp", 0)) / 100,
-		int(rules.get("test_distributor_bp", 0)) / 100], 12)
-	terms.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
-	box.add_child(terms)
+	box.add_child(CareerTheme.muted(Words.split_words(page._catalogue.get("release", {})), 13))
 	resized.connect(_fit)
 	_fit()
 	_fill_days()
@@ -236,7 +231,7 @@ func _show_beside() -> void:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 10)
 		_beside.add_child(row)
-		row.add_child(FilmPoster.make(String(r.get("title", "")), _first_genre(r), 32.0))
+		row.add_child(page.hq.film_link(FilmPoster.make(String(r.get("title", "")), _first_genre(r), 32.0), {"title": r.get("title", ""), "movie_id": r.get("movie_id")}))
 		var v := VBoxContainer.new()
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		v.size_flags_vertical = Control.SIZE_SHRINK_CENTER

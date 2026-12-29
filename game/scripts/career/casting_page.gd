@@ -10,14 +10,16 @@ const CareerTheme = preload("res://themes/career_theme.gd")
 const FilmHero = preload("res://components/film_hero.gd")
 const Icons = preload("res://components/icons.gd")
 const Meter = preload("res://components/meter.gd")
+const AuditionResult = preload("res://components/audition_result.gd")
 const PersonFace = preload("res://components/person_face.gd")
+const ScoreRing = preload("res://components/score_ring.gd")
 const PortraitArt = preload("res://components/portrait_art.gd")
 const OfferTerms = preload("res://scripts/career/offer_terms.gd")
 const Words = preload("res://scripts/career/film_words.gd")
 
 const WIDE := 900.0 # more than the wide layout itself needs, so that a page that gets narrower can leave it
 const ORDERS := [["fit", "Best Fit", "Known, liked, at home in this kind of film, and not far too expensive for it."], ["famous", "Most Famous", "Whom people at home know best."],
-	["cheap", "Lowest Fee", "Whoever asks least."], ["kind", "Knows the Genre", "Whoever is at home in this kind of film, and made most of them."]]
+	["cheap", "Lowest Fee", "Whoever asks least."], ["kind", "Knows the Genre", "Whoever is at home in this kind of film, and made most of them."], ["earned", "Top Earners", "Whoever earned the most in their career."]]
 const PRESETS := [90, 100, 115, 130]
 const FEE_STEPS := [10, 20, 40] # percent of what the film costs to make
 
@@ -39,11 +41,16 @@ var fees: OptionButton
 var free_check: CheckBox
 var wish_check: CheckBox
 var who_pick: OptionButton  # only women or only men, for work that anybody can do
+var ages: OptionButton
+var earnings: OptionButton  # by what people earned in their career
+var clear_btn: Button
 var home_check: CheckBox    # only people who are at home in this kind of film
 var part_pick: OptionButton = null # whom the part is written for
 
 var _order := "fit"
-var _heard := {} # person -> what the studio thought of an audition
+var _auditions: Array = [] # for the part on screen, the best first
+var _fresh := 0 # whose audition has just been held
+var _ranking: VBoxContainer
 var _parts: VBoxContainer
 var _parts_scroll: ScrollContainer
 var _scroll: ScrollContainer
@@ -102,6 +109,9 @@ func setup(p_page, p_project: int, p_role: int = 0, p_person: int = 0) -> void:
 	_top = VBoxContainer.new()
 	_top.add_theme_constant_override("separation", 8)
 	right.add_child(_top)
+	_ranking = VBoxContainer.new()
+	_ranking.add_theme_constant_override("separation", 8)
+	right.add_child(_ranking)
 	_build_tools(right)
 	_cards = VBoxContainer.new()
 	_cards.add_theme_constant_override("separation", 6)
@@ -179,8 +189,16 @@ func _build_tools(parent: Control) -> void:
 	for g in Words.GENDER_FILTER:
 		who_pick.add_item(g[0])
 		who_pick.set_item_metadata(who_pick.item_count - 1, g[1])
+	ages = _choice(row, "Age", 128)
+	for a in Words.AGES:
+		ages.add_item(a[0])
+		ages.set_item_metadata(ages.item_count - 1, a)
+	earnings = _choice(row, "Earned in their career", 222)
+	for a in page.hq.earning_items():
+		earnings.add_item(a[0])
+		earnings.set_item_metadata(earnings.item_count - 1, a)
 	home_check = CheckBox.new()
-	home_check.text = "Specialists only"
+	home_check.text = "Specialists"
 	home_check.tooltip_text = "People who are at home in a genre of this film. They work a little better in it than others of their skill."
 	home_check.toggled.connect(func(_on: bool) -> void: _restart())
 	row.add_child(home_check)
@@ -190,10 +208,30 @@ func _build_tools(parent: Control) -> void:
 	free_check.toggled.connect(func(_on: bool) -> void: _restart())
 	row.add_child(free_check)
 	wish_check = CheckBox.new()
-	wish_check.text = "Wishlist only"
+	wish_check.text = "Wishlist"
 	wish_check.tooltip_text = "The people on your wishlist, also those who cannot come now. The star puts somebody on it."
 	wish_check.toggled.connect(func(_on: bool) -> void: _restart())
 	row.add_child(wish_check)
+	clear_btn = Button.new()
+	clear_btn.text = "Clear Filters"
+	clear_btn.visible = false
+	clear_btn.pressed.connect(clear_filters)
+	row.add_child(clear_btn)
+
+
+## Everybody again, whatever was looked for.
+func clear_filters() -> void:
+	for o in [country, fees, who_pick, ages, earnings]:
+		o.select(0)
+	for c in [home_check, free_check, wish_check]:
+		c.set_pressed_no_signal(false)
+	search.text = ""
+	_restart()
+
+
+func _filtered() -> bool:
+	return [country, fees, ages, earnings].any(func(o: OptionButton) -> bool: return o.selected > 0) or (who_pick.visible and who_pick.selected > 0) \
+		or home_check.button_pressed or free_check.button_pressed or wish_check.button_pressed or search.text.strip_edges() != ""
 
 
 func _choice(parent: Control, spoken: String, width: float) -> OptionButton:
@@ -530,6 +568,9 @@ func _render_signed(r: Dictionary) -> void:
 	v.add_child(CareerTheme.heading("%s has signed" % r.get("person_name", ""), 20))
 	var share := int(r.get("share_bp", 0)) if r.get("share_bp") != null else 0
 	v.add_child(CareerTheme.muted("A fee of %s%s." % [page.money(int(r.get("fee_minor", 0))), OfferTerms.share_short(share, String(r.get("share_from", "")) if share > 0 else "")], 13))
+	for a in page.client.query({"kind": "auditions", "entity_id": project_id, "limit": 200}).get("rows", []):
+		if int(a.get("project_role_id", 0)) == role_id and int(a.get("person_id", 0)) == int(r.get("person_id", 0)):
+			v.add_child(CareerTheme.muted("Audition: %d of 100, %s." % [Words.audition_fit(a), Words.fit_word(Words.audition_fit(a))], 13))
 	_render_next()
 
 
@@ -586,6 +627,7 @@ func _load_people() -> void:
 	audition_btn = null
 	offer_note = null
 	var r := _role()
+	_load_auditions(r)
 	desk = {}
 	_tools.visible = not r.is_empty() and _is_open(r)
 	who_pick.visible = r.get("part_gender") == null
@@ -593,7 +635,11 @@ func _load_people() -> void:
 		if not r.is_empty() and r.get("contract_id") == null and r.get("offer_id") == null:
 			_cards.add_child(CareerTheme.muted("It is too late to fill this part. Your studio's own people do the work." if page.CREW_WORK.has(String(r.get("role_kind", ""))) else "The film is made without this part.", 13))
 		return
-	desk = page.client.native.get_casting(role_id, {"order": _order, "name": search.text.strip_edges(), "market_id": int(country.get_selected_metadata()) if country.selected >= 0 else 0,
+	clear_btn.visible = _filtered()
+	var age: Array = ages.get_selected_metadata()
+	var sum: Array = earnings.get_selected_metadata()
+	desk = page.client.native.get_casting(role_id, {"from_age": age[1], "to_age": age[2], "least_earned_minor": sum[1], "most_earned_minor": sum[2],
+		"order": _order, "name": search.text.strip_edges(), "market_id": int(country.get_selected_metadata()) if country.selected >= 0 else 0,
 		"most_fee_minor": int(fees.get_selected_metadata()) if fees.selected >= 0 else 0, "only_free": free_check.button_pressed, "only_wished": wish_check.button_pressed,
 		"gender": String(who_pick.get_selected_metadata()) if who_pick.visible and who_pick.selected >= 0 else "", "only_at_home": home_check.button_pressed, "count": _count})
 	if not bool(desk.get("ok", false)):
@@ -605,7 +651,7 @@ func _load_people() -> void:
 		page.hq.home_money_short(int(desk.get("available_minor", 0)))], 12))
 	var people: Array = desk.get("people", [])
 	if people.is_empty():
-		_cards.add_child(CareerTheme.muted("No specialist fits this search. Take the tick away to see everybody." if home_check.button_pressed and search.text.strip_edges() == "" else "Nobody on your wishlist could take this part." if wish_check.button_pressed and search.text.strip_edges() == "" else "Nobody fits this search. Try another country%s." % (", a higher fee, or take the tick at Free now away" if free_check.button_pressed else " or a higher fee"), 13))
+		_cards.add_child(CareerTheme.muted("No specialist fits this search. Take the tick away to see everybody." if home_check.button_pressed and search.text.strip_edges() == "" else "Nobody on your wishlist could take this part." if wish_check.button_pressed and search.text.strip_edges() == "" else "Nobody fits this search. Try %s%s." % ["other ages or earnings" if ages.selected > 0 or earnings.selected > 0 else "another country", ", a higher fee, or take the tick at Free now away" if free_check.button_pressed else " or a higher fee"], 13))
 	for x in people:
 		_card(x)
 	if bool(desk.get("more", false)) and _count < 96:
@@ -661,7 +707,7 @@ func _card(x: Dictionary) -> void:
 	var who := CareerTheme.heading(String(x.get("name", "")), 17, CareerTheme.TEXT_PRIMARY if problem == "" else CareerTheme.TEXT_MUTED)
 	CareerTheme.one_line(who)
 	about.add_child(who)
-	about.add_child(CareerTheme.muted(facts(x), 13))
+	about.add_child(CareerTheme.muted("%s %s" % [facts(x), earned_text(x)], 13))
 	var known := HFlowContainer.new()
 	known.add_theme_constant_override("h_separation", 16)
 	about.add_child(known)
@@ -679,8 +725,10 @@ func _card(x: Dictionary) -> void:
 		var t := CareerTheme.muted(". ".join(notes) + ".", 12)
 		t.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
 		about.add_child(t)
-	if _heard.has("%d:%d" % [role_id, id]):
-		var heard := CareerTheme.muted(String(_heard["%d:%d" % [role_id, id]]), 12)
+	var seen := audition_of(id)
+	if not seen.is_empty() and not open: # an open card shows all of it below
+		var heard := CareerTheme.muted("Audition: %d of 100, %s." % [Words.audition_fit(seen), Words.fit_word(Words.audition_fit(seen))], 13)
+		heard.name = "Heard"
 		heard.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
 		about.add_child(heard)
 	if problem != "" or waits(x):
@@ -742,6 +790,96 @@ static func waiting_text(client, x: Dictionary) -> String:
 	var date := func(minute: int) -> String: return String(client.native.describe_minute(minute).get("date", "")).substr(0, 10)
 	var days := int(x.get("later_days", 0))
 	return "Works on another film until %s. With them, your film starts on %s, %d day%s later." % [date.call(int(x.get("busy_until", 0))), date.call(int(x.get("starts_at", 0))), days, "" if days == 1 else "s"]
+
+
+## "Earned $12.4M so far."
+func earned_text(x: Dictionary) -> String:
+	var sum := int(x.get("earned_minor", 0))
+	return "Earned %s so far." % page.hq.home_money_short(sum) if sum > 0 else "Has earned nothing in films yet."
+
+
+# ---------------------------------------------------------------- auditions
+
+func _load_auditions(r: Dictionary) -> void:
+	for c in _ranking.get_children():
+		_ranking.remove_child(c)
+		c.queue_free()
+	_auditions = []
+	if r.is_empty() or not String(r.get("role_kind", "")) in ["lead_actor", "supporting_actor"]:
+		return
+	_auditions = page.client.query({"kind": "auditions", "entity_id": project_id, "limit": 200}).get("rows", []).filter(func(a: Dictionary) -> bool: return int(a.get("project_role_id", 0)) == role_id)
+	_auditions.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return Words.audition_fit(a) > Words.audition_fit(b) if Words.audition_fit(a) != Words.audition_fit(b) else int(a["id"]) < int(b["id"]))
+	if _auditions.is_empty() or not _is_open(r):
+		return
+	_ranking.add_child(CareerTheme.heading("Who auditioned, best first", 16))
+	var row := HFlowContainer.new()
+	row.name = "Auditions"
+	row.add_theme_constant_override("h_separation", 8)
+	row.add_theme_constant_override("v_separation", 8)
+	_ranking.add_child(row)
+	for a in _auditions:
+		row.add_child(_audition_card(a))
+
+
+# One of the people who auditioned: their face, how well they fit, and a way to their offer.
+func _audition_card(a: Dictionary) -> Button:
+	var id := int(a.get("person_id", 0))
+	var fit := Words.audition_fit(a)
+	var b := Button.new()
+	b.name = "Audition%d" % id
+	b.custom_minimum_size = Vector2(236, 68)
+	b.accessibility_name = "%s, %d of 100, %s" % [a.get("person_name", ""), fit, Words.fit_word(fit)]
+	b.tooltip_text = "Open their offer"
+	for look in [["normal", CareerTheme.SURFACE], ["hover", CareerTheme.CONTROL], ["pressed", CareerTheme.BG_PANEL]]:
+		b.add_theme_stylebox_override(look[0], CareerTheme.make_box(look[1], CareerTheme.ICE_PASS if id == chosen else CareerTheme.CLEAR, 1 if id == chosen else 0, 6, 8, 6))
+	var row := HBoxContainer.new()
+	row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 7)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 9)
+	b.add_child(row)
+	var face := PersonFace.of(page.client, id, String(a.get("person_name", "")), 42.0)
+	face.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(face)
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_theme_constant_override("separation", 0)
+	row.add_child(v)
+	var who := CareerTheme.one_line(CareerTheme.muted(String(a.get("person_name", "")), 14))
+	who.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+	var word := CareerTheme.one_line(CareerTheme.muted(Words.fit_word(fit), 12))
+	word.add_theme_color_override("font_color", CareerTheme.ICE_PASS if fit >= Words.FITS_WELL else (CareerTheme.TEXT_MUTED if fit >= Words.FITS else CareerTheme.AMBER_WARN))
+	for l in [who, word]:
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(l)
+	var ring := ScoreRing.make("", fit, "", 48.0)
+	ring.custom_minimum_size.x = 48
+	ring.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(ring)
+	b.pressed.connect(func() -> void: open_offer_to(id, String(a.get("person_name", ""))))
+	return b
+
+
+## The audition of somebody for the part on screen; empty when there was none.
+func audition_of(person_id: int) -> Dictionary:
+	for a in _auditions:
+		if int(a.get("person_id", 0)) == person_id:
+			return a
+	return {}
+
+
+## Opens the offer to somebody, also when the filters leave them out.
+func open_offer_to(person_id: int, who: String) -> void:
+	choose_person(person_id)
+	if person(person_id).is_empty():
+		clear_filters()
+		choose_person(person_id)
+	if person(person_id).is_empty():
+		_came_for = who
+		search.text = who
+		choose_person(person_id)
 
 
 ## "Age 41, India. 19 films; 5 of this kind, audiences 74 of 100." Fame and the score of all films stand beside it.
@@ -807,6 +945,7 @@ func _render_offer(box: VBoxContainer, x: Dictionary) -> void:
 	var id := int(x.get("person_id", 0))
 	var asks := int(x.get("asks_minor", 0))
 	box.add_child(HSeparator.new())
+	_render_audition(box, x)
 	var quick := HFlowContainer.new()
 	quick.name = "Offers"
 	quick.add_theme_constant_override("h_separation", 6)
@@ -846,12 +985,6 @@ func _render_offer(box: VBoxContainer, x: Dictionary) -> void:
 	CareerTheme.style_button(offer_btn, "primary")
 	offer_btn.pressed.connect(make_offer)
 	row.add_child(offer_btn)
-	if String(_role().get("role_kind", "")) in ["lead_actor", "supporting_actor"]:
-		audition_btn = Button.new()
-		audition_btn.text = "Hold Audition"
-		audition_btn.tooltip_text = "Costs a little, and tells you what your studio thinks of them in this part."
-		audition_btn.pressed.connect(audition)
-		row.add_child(audition_btn)
 	offer_note = CareerTheme.muted("", 13)
 	box.add_child(offer_note)
 	fee_pct.value_changed.connect(func(v: float) -> void:
@@ -859,6 +992,39 @@ func _render_offer(box: VBoxContainer, x: Dictionary) -> void:
 			(b as Button).set_pressed_no_signal(int(b.get_meta("pct")) == int(v))
 		_describe_offer())
 	_describe_offer()
+
+
+# How well they fit the part, once they have auditioned for it; before that, the way to find out.
+func _render_audition(box: VBoxContainer, x: Dictionary) -> void:
+	var kind := String(_role().get("role_kind", ""))
+	if not kind in ["lead_actor", "supporting_actor"]:
+		return
+	var id := int(x.get("person_id", 0))
+	var seen := audition_of(id)
+	if not seen.is_empty():
+		var result := AuditionResult.make(seen, kind == "lead_actor", _auditions.find(seen) + 1, _auditions.size())
+		box.add_child(result)
+		box.add_child(HSeparator.new())
+		if _fresh == id:
+			_fresh = 0
+			result.ring.grow.call_deferred()
+		return
+	if String(project.get("stage", "")) != "development":
+		return
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	box.add_child(row)
+	audition_btn = Button.new()
+	audition_btn.text = "Hold Audition"
+	audition_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	audition_btn.disabled = int(desk.get("audition_minor", 0)) > int(desk.get("available_minor", 0))
+	audition_btn.pressed.connect(audition)
+	row.add_child(audition_btn)
+	var why := CareerTheme.muted("Shows how well they fit this part before you pay for them. It costs %s." % page.hq.home_money_short(int(desk.get("audition_minor", 0))), 13)
+	why.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	why.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(why)
+	box.add_child(HSeparator.new())
 
 
 func fee() -> int:
@@ -901,8 +1067,10 @@ func audition() -> void:
 	var x := person(chosen)
 	if x.is_empty():
 		return
-	var key := "%d:%d" % [role_id, chosen]
-	page._submit("audition", {"role_id": role_id, "person_id": chosen}, "Audition with %s" % x.get("name", ""), func(r: Dictionary) -> void:
-		var detail = JSON.parse_string(String(r.get("detail_json", "{}")))
-		if detail is Dictionary and detail.has("estimate_low"):
-			_heard[key] = "Audition: your studio sees %d to %d of 100 in this part." % [int(detail.get("estimate_low", 0)) / 100, int(detail.get("estimate_high", 0)) / 100])
+	var who := chosen
+	page._submit("audition", {"role_id": role_id, "person_id": chosen}, "Audition with %s" % x.get("name", ""), func(_r: Dictionary) -> void:
+		_fresh = who
+		for a in page.client.query({"kind": "auditions", "entity_id": project_id, "limit": 200}).get("rows", []):
+			if int(a.get("project_role_id", 0)) == role_id and int(a.get("person_id", 0)) == who:
+				var fit: int = Words.audition_fit(a)
+				page.app.toast("%s auditioned: %s, %d of 100." % [x.get("name", ""), Words.fit_word(fit), fit], CareerTheme.ICE_PASS if fit >= Words.FITS else CareerTheme.AMBER_WARN, 5.0))

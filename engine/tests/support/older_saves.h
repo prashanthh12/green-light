@@ -33,6 +33,9 @@
  * remove_faster_lookups. Nothing in the world is different.
  * And before T7.13 no film was dubbed before it opened: remove_dubbing. What
  * the dubs cost stays paid, and countries that were promised one still come.
+ * And before T7.16 nobody counted what people earned, an audition kept no more
+ * than its estimate, and how tickets are split was only a test:
+ * remove_earnings. The shares were the same.
  * And before T7.11 nobody was said to be a woman or a man, and nobody was at
  * home in a kind of film: remove_people_traits. What learned people made of
  * their films stays as it was.
@@ -123,10 +126,64 @@ namespace older_saves
         }
     }
 
+    /** Whether every signed split of ticket money is the approved one, or the same one of the time when it was a test. */
+    inline constexpr const char* kOtherSplits =
+        "SELECT count(*) FROM distribution_terms WHERE policy_code<>'test_fixed_40_10_50' AND NOT(exhibitor_bp=4500 AND distributor_bp=500 AND "
+        "((rule_version_id=42 AND test_only=0 AND policy_code='fixed_45_5_50') OR (rule_version_id=16 AND test_only=1 AND policy_code='test_fixed_45_5_50')));";
+
+    /** Takes career earnings and what auditions showed out of a closed career, and makes the split of ticket money a test again. It is one of schema 29 then. */
+    template <class Connection>
+    bool remove_earnings(Connection& c, std::string* why)
+    {
+        std::vector<std::string> triggers;
+        std::vector<std::string> steps = {
+            "PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE person_earning;",
+            "ALTER TABLE audition DROP COLUMN saw_acting;", "ALTER TABLE audition DROP COLUMN saw_presence;", "ALTER TABLE audition DROP COLUMN saw_kind;",
+            "INSERT OR IGNORE INTO rule_version(id,module,version,status,config_hash,config_json) VALUES(16,'settlement','test_fixed_45_5_50','test_only','0','{\"label\":\"TEST-ONLY\"}');",
+        };
+        const auto run = [&](const std::vector<std::string>& all) {
+            for (const std::string& sql : all)
+            {
+                if (c.execute(sql.c_str())) continue;
+                *why = "remove earnings: " + std::string(c.last_error()) + " in " + sql;
+                return false;
+            }
+            return true;
+        };
+        if (!run(steps)) return false;
+        if (!take_triggers(c, triggers)) { *why = "remove earnings: triggers"; return false; }
+        steps = {"UPDATE distribution_terms SET test_only=1,rule_version_id=16,policy_code=CASE WHEN policy_code='fixed_45_5_50' THEN 'test_fixed_45_5_50' ELSE policy_code END;",
+                 "DELETE FROM rule_version WHERE id IN(41,42);", "DELETE FROM migration_history WHERE version=30;", "PRAGMA user_version=29;"};
+        steps.insert(steps.end(), triggers.begin(), triggers.end());
+        steps.insert(steps.end(), {"COMMIT;", "PRAGMA foreign_keys=ON;"});
+        if (!run(steps)) return false;
+        std::int64_t lost = -1;
+        c.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", lost);
+        if (lost != 0) *why = "remove earnings: " + std::to_string(lost) + " rows still point at them";
+        return lost == 0;
+    }
+
+    /** Contracts signed under the test keep their label for good. To compare the rest of a world with a new one, this gives them today's (tests only). */
+    template <class Connection>
+    bool forget_test_terms(Connection& c)
+    {
+        std::vector<std::string> triggers;
+        if (!c.execute("BEGIN IMMEDIATE;") || !take_triggers(c, triggers)) return false;
+        std::vector<std::string> steps = {"UPDATE distribution_terms SET test_only=0,rule_version_id=42,policy_code='fixed_45_5_50' WHERE policy_code='test_fixed_45_5_50';", "DELETE FROM rule_version WHERE id=16;"};
+        steps.insert(steps.end(), triggers.begin(), triggers.end());
+        steps.push_back("COMMIT;");
+        for (const std::string& sql : steps)
+        {
+            if (!c.execute(sql.c_str())) return false;
+        }
+        return true;
+    }
+
     /** Takes the dubs of films that had not opened yet out of a closed career, which is one of schema 28 then. */
     template <class Connection>
     bool remove_dubbing(Connection& c, std::string* why)
     {
+        if (!remove_earnings(c, why)) return false;
         for (const char* sql : {"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "CREATE TEMP TABLE made AS SELECT output_version_id AS id FROM project_dub WHERE output_version_id IS NOT NULL;", "DROP TABLE project_dub;",
                                 "DELETE FROM movie_version WHERE id IN(SELECT id FROM temp.made);", "DROP TABLE temp.made;", "DELETE FROM inbox_item WHERE kind='release.dubs';", "DELETE FROM scheduled_event WHERE kind='film.dubs_due';",
                                 "UPDATE edition_job SET rule_version_id=24 WHERE rule_version_id=40;", "ALTER TABLE release_market DROP COLUMN shown_in;", "DELETE FROM rule_version WHERE id=40;", "DELETE FROM migration_history WHERE version=29;",

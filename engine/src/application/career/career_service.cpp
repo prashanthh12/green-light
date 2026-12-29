@@ -21,6 +21,7 @@
 #include "rereleases.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
+#include "talent_earnings.h"
 
 #include "../../core/calendar/civil_calendar.h"
 #include "../../core/hash/fnv1a.h"
@@ -480,6 +481,7 @@ namespace greenlight::application::career
             if (!ensure_franchise_phases(conn, &e)) return e;
             if (!ensure_people_traits(conn, &e)) return e;
             if (!ensure_dubbing(conn, &e)) return e;
+            if (!ensure_talent_earnings(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -646,6 +648,11 @@ namespace greenlight::application::career
             return fail(error_message, e);
         }
         if (!ensure_dubbing(writer_, &e)) // careers that predate T7.13
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_talent_earnings(writer_, &e)) // careers that predate T7.16
         {
             close_career();
             return fail(error_message, e);

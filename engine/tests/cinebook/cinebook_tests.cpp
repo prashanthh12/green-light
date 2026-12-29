@@ -477,8 +477,8 @@ namespace
               "FX conversions follow the recorded rate");
         REQUIRE(exchange_checks::all_at_real_rates(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM show_day WHERE settlement_id IS NOT NULL AND recognized_at IS NULL;") == 0, "only recognised days are settled");
-        CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only<>1 OR substr(policy_code,1,5)<>'test_';") == 0,
-              "every signed term is a labelled test-only policy");
+        CHECK(scalar(c, older_saves::kOtherSplits) == 0,
+              "every signed term is the approved split");
         CHECK(scalar(c,
                   "SELECT count(*) FROM release_run r WHERE r.status IN('planned','booking','playing') AND "
                   "(SELECT count(*) FROM release_run x WHERE x.project_id=r.project_id AND x.status IN('planned','booking','playing'))>1;") == 0,
@@ -692,7 +692,7 @@ namespace
         Opening o;
         REQUIRE(opening_fixture(svc, o, false, 4000, 5000, why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 29 && scalar(c, "PRAGMA user_version;") == 29, "schema 29");
+        CHECK(pc::latest_career_schema_version() == 30 && scalar(c, "PRAGMA user_version;") == 30, "schema 30");
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=29;") == "t6-cinebook-1/provisional", "the rules are recorded as provisional");
         REQUIRE(advance_to(svc, o.release + 12 * kDay, why));
         REQUIRE(check_cinebook(c, why));
@@ -738,7 +738,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& k = old.writer();
-        CHECK(scalar(k, "PRAGMA user_version;") == 29 && scalar(k, "SELECT count(*) FROM rule_version WHERE id=29;") == 1, "upgraded");
+        CHECK(scalar(k, "PRAGMA user_version;") == 30 && scalar(k, "SELECT count(*) FROM rule_version WHERE id=29;") == 1, "upgraded");
         CHECK(text_scalar(k, sums) == expected && !expected.empty(), "counters filled from the bookings: " + expected + " / " + text_scalar(k, sums));
         CHECK(state_of(old).current_minute == now && scalar(k, "SELECT count(*) FROM extra_show_request;") == 0, "nothing made up about the past");
         REQUIRE(advance_days(old, 10, why));

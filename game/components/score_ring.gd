@@ -12,19 +12,31 @@ var score := -1
 class Ring extends Control:
 	var value := 0
 	var known := true
+	var shown := 1.0 # how much of it has been filled so far
 
 	func _draw() -> void:
 		var r := minf(size.x, size.y) * 0.5 - 4.0
 		var mid := size * 0.5
 		draw_circle(mid, r + 4.0, Color(CareerTheme.BG_DEEP, 0.78), true, -1.0, true)
 		draw_arc(mid, r - 1.0, 0.0, TAU, 64, Color(CareerTheme.BORDER_SOFT, 0.35), 5.0, true)
-		if known and value > 0:
-			draw_arc(mid, r - 1.0, -PI * 0.5, -PI * 0.5 + TAU * clampf(value / 100.0, 0.0, 1.0), 64, CareerTheme.ICE_PASS, 5.0, true)
+		if known and value * shown > 0.0:
+			draw_arc(mid, r - 1.0, -PI * 0.5, -PI * 0.5 + TAU * clampf(value * shown / 100.0, 0.0, 1.0), 64, CareerTheme.ICE_PASS, 5.0, true)
 		var font := CareerTheme.display_font()
-		var text := str(value) if known else "-"
+		var text := str(roundi(value * shown)) if known else "-"
 		var points := int(r * 0.95)
 		var wide := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x
 		draw_string(font, Vector2(mid.x - wide * 0.5, mid.y + points * 0.35), text, HORIZONTAL_ALIGNMENT_LEFT, -1, points, CareerTheme.TEXT_PRIMARY)
+
+
+## Fills the ring from nothing, for a score that has just been given.
+func grow() -> void:
+	var ring: Ring = get_child(0)
+	if not CareerTheme.motion_on() or not is_inside_tree() or not ring.known:
+		return
+	ring.shown = 0.0
+	create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).tween_method(func(part: float) -> void:
+		ring.shown = part
+		ring.queue_redraw(), 0.0, 1.0, 0.9)
 
 
 static func make(p_caption: String, p_score: int, note: String, width: float = 78.0, known: bool = true) -> VBoxContainer:

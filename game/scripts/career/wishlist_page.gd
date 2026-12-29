@@ -11,13 +11,15 @@ const Words = preload("res://scripts/career/film_words.gd")
 
 const PROFESSIONS := {"actor": "Actor", "director": "Director", "writer": "Writer", "cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
 const PART_NAMES := {"director": "Director", "writer": "Writer", "lead_actor": "Lead", "supporting_actor": "Supporting", "cinematographer": "DOP", "composer": "Music Director", "editor": "Editor"}
-const ORDERS := [["Newest first", "new"], ["Most famous first", "fame"], ["Lowest fee first", "fee"], ["Most open parts first", "parts"], ["By name", "name"]]
+const ORDERS := [["Newest first", "new"], ["Most famous first", "fame"], ["Lowest fee first", "fee"], ["Most open parts first", "parts"], ["Highest earnings first", "earned"], ["By name", "name"]]
 
 var wishes: Array = []
 var chosen: int = 0         # the wish whose parts are open
 var kind: OptionButton
 var gender: OptionButton
 var genre: OptionButton
+var ages: OptionButton
+var earnings: OptionButton
 var order: OptionButton
 var free_check: CheckBox
 
@@ -52,6 +54,8 @@ func setup(p_hq) -> void:
 		kinds.append(["%ss" % PROFESSIONS[code], code])
 	kind = _pick("Profession", kinds)
 	gender = _pick("Gender", Words.GENDER_FILTER)
+	ages = _pick("Age", Words.AGES.map(func(x: Array) -> Array: return [x[0], x]))
+	earnings = _pick("Earned in their career", hq.earning_items().map(func(x: Array) -> Array: return [x[0], x]))
 	genre = _pick("Specialises in", hq.genre_items("Any speciality"))
 	order = _pick("Order", ORDERS)
 	free_check = CheckBox.new()
@@ -103,7 +107,7 @@ func choose(person_id: int) -> void:
 
 ## Takes every filter away.
 func everybody() -> void:
-	for o in [kind, gender, genre]:
+	for o in [kind, gender, genre, ages, earnings]:
 		o.select(0)
 	free_check.set_pressed_no_signal(false)
 
@@ -119,16 +123,25 @@ func shown() -> Array:
 	var job := String(_chosen(kind))
 	var who := String(_chosen(gender))
 	var at_home := String(_chosen(genre))
+	var age: Array = _chosen(ages)
+	var sum: Array = _chosen(earnings)
 	var rows: Array = wishes.filter(func(w: Dictionary) -> bool:
 		return (job == "" or job in String(w.get("professions", "")).split(",")) and (who == "" or who == String(w.get("gender", ""))) \
 			and (at_home == "" or at_home in String(w.get("genres", "")).split(",")) \
+			and _within(int(w.get("age", 0)), age[1], int(age[2]) + 1 if int(age[2]) > 0 else 0) and _within(int(w.get("earned_minor", 0)), sum[1], sum[2]) \
 			and (not free_check.button_pressed or (int(w.get("busy_until", 0)) == 0 and not bool(w.get("retired", false)))))
 	match String(_chosen(order)):
 		"fame": rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _before(int(b.get("fame", 0)), int(a.get("fame", 0)), a, b))
 		"fee": rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _before(int(a.get("asks_minor", 0)), int(b.get("asks_minor", 0)), a, b))
+		"earned": rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _before(int(b.get("earned_minor", 0)), int(a.get("earned_minor", 0)), a, b))
 		"parts": rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _before(int(b.get("parts", 0)), int(a.get("parts", 0)), a, b))
 		"name": rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return String(a.get("name", "")).naturalnocasecmp_to(String(b.get("name", ""))) < 0)
 	return rows
+
+
+# From `least` up to below `most`; 0 leaves an end open.
+static func _within(x: int, least: int, most: int) -> bool:
+	return x >= least and (most == 0 or x < most)
 
 
 static func _before(x: int, y: int, a: Dictionary, b: Dictionary) -> bool:
@@ -182,6 +195,8 @@ func facts(w: Dictionary) -> String:
 		"" if moved == 0 else " (%s %d since you noted them)" % ["up" if moved > 0 else "down", absi(moved)]]
 	var films := int(w.get("films", 0))
 	text += " No film yet." if films == 0 else " %d film%s%s." % [films, "" if films == 1 else "s", ", audiences %d of 100" % int(w.get("score", 0)) if int(w.get("score", -1)) >= 0 else ""]
+	if int(w.get("earned_minor", 0)) > 0:
+		text += " Earned %s so far." % hq.home_money_short(int(w.get("earned_minor", 0)))
 	var together := int(w.get("with_you", 0))
 	if together > 0:
 		text += " Made %s with you." % ("one film" if together == 1 else "%d films" % together)

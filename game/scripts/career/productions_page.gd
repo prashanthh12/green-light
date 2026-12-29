@@ -290,7 +290,10 @@ func _render_detail() -> void:
 
 	var hero := FilmHero.make(String(p.get("title", "")), p.get("genre"), 136.0, stage == "cancelled")
 	_detail.add_child(hero)
-	hero.add_title(String(p.get("title", "")), 27)
+	var name_lbl: Label = hero.add_title(String(p.get("title", "")), 27)
+	if p.get("movie_id") != null:
+		hq.film_link(hero.poster, {"title": p.get("title", ""), "movie_id": p.get("movie_id")})
+		hq.film_link(name_lbl, {"title": p.get("title", ""), "movie_id": p.get("movie_id")})
 	var about: VBoxContainer = hero.about
 	about.add_child(CareerTheme.muted("%s, %s, %s" % [p.get("genre_name", ""), Words.a_film(p.get("budget_tier")),
 		{"director_pitch": "pitched by a director", "franchise": "from your franchise plan"}.get(String(p.get("origin_kind", "")), "studio concept")], 13))

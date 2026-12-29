@@ -40,6 +40,7 @@ namespace greenlight::application::career
         std::int64_t fame = 0, fame_then = 0; // 0..10000 at home: today, and on the day they were added
         std::int64_t added_at = 0;
         std::int64_t asks_minor = 0;          // for the work they are known for, without a share
+        std::int64_t earned_minor = 0;        // in their whole career, in the player's money (T7.16)
         std::int64_t films = 0, score = -1;   // the public has seen, and what audiences thought of them on average
         std::int64_t with_you = 0;
         std::int64_t busy_until = 0;          // 0: free

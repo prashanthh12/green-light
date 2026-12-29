@@ -866,6 +866,10 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
     s.only_free = bool(options.get("only_free", false));
     ac::parse_gender(to_std(String(options.get("gender", ""))), s.gender);
     s.only_at_home = bool(options.get("only_at_home", false));
+    s.from_age = int64_t(options.get("from_age", int64_t(0)));
+    s.to_age = int64_t(options.get("to_age", int64_t(0)));
+    s.least_earned_minor = int64_t(options.get("least_earned_minor", int64_t(0)));
+    s.most_earned_minor = int64_t(options.get("most_earned_minor", int64_t(0)));
     s.only_wished = bool(options.get("only_wished", false));
     s.count = int64_t(options.get("count", int64_t(24)));
     ac::CastingDesk c;
@@ -882,6 +886,7 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
     d["starts_at"] = c.starts_at;
     d["available_minor"] = c.available_minor;
     d["making_minor"] = c.making_minor;
+    d["audition_minor"] = c.audition_minor;
     d["problem"] = to_godot(c.problem);
     d["more"] = c.more;
     PackedInt64Array chances; // of a yes, for offers from chances_from_pct on in steps of chances_step_pct
@@ -903,6 +908,7 @@ Dictionary GreenlightCareer::get_casting(int64_t role_id, const Dictionary &opti
         p["age"] = x.age;
         p["fame"] = x.fame;
         p["asks_minor"] = x.asks_minor;
+        p["earned_minor"] = x.earned_minor;
         p["films"] = x.films;
         p["score"] = x.score;
         p["kind_films"] = x.kind_films;
@@ -1208,6 +1214,7 @@ Dictionary GreenlightCareer::get_wishes()
         p["fame_then"] = x.fame_then;
         p["added_at"] = x.added_at;
         p["asks_minor"] = x.asks_minor;
+        p["earned_minor"] = x.earned_minor;
         p["films"] = x.films;
         p["score"] = x.score;
         p["with_you"] = x.with_you;
@@ -2202,7 +2209,16 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     }
     d["budget_tiers"] = tiers;
     d["max_campaign_weeks"] = ac::kCampaignMaxWeeks;
-    // T4 release rules (ADR 0008). Settlement terms are a TEST-ONLY fixture, never a commercial rate.
+    // T7.16: amounts that part people by what they earned in their career.
+    std::array<std::int64_t, 3> steps{};
+    std::string steps_error;
+    PackedInt64Array earning_steps;
+    if (runtime_ && runtime_->earning_steps_for_player(steps, steps_error))
+    {
+        for (const std::int64_t step : steps) earning_steps.push_back(step);
+    }
+    d["earning_steps"] = earning_steps;
+    // T4 release rules (ADR 0008), and how the ticket money is split after tax (ADR 0040).
     Dictionary release;
     release["min_lead_days"] = ac::kMinReleaseLeadDays;
     release["max_lead_days"] = ac::kMaxReleaseLeadDays;
@@ -2210,10 +2226,8 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     release["max_run_weeks"] = ac::kMaxRunWeeks;
     release["release_weekday"] = int64_t(ac::kWeekdayFriday);
     release["settlement_policy"] = String(ac::kSettlementPolicyCode);
-    release["settlement_test_only"] = true;
-    release["test_exhibitor_bp"] = ac::kTestExhibitorBp;
-    release["test_distributor_bp"] = ac::kTestDistributorBp;
-    release["settlement_label"] = String("TEST-ONLY settlement terms: placeholder split until the real policy is approved");
+    release["exhibitor_bp"] = ac::kExhibitorBp;
+    release["distributor_bp"] = ac::kDistributorBp;
     d["release"] = release;
     // T6.2 television, music and merchandise rights (ADR 0013): the terms a studio can choose from.
     Dictionary rights;
@@ -2290,7 +2304,7 @@ Dictionary GreenlightCareer::get_studio_catalogue() const
     legacy["dubbed_least_bp"] = ac::dubbed_audience_bp(ac::DubHabit::Subtitles); // by what a country is used to (T7.13)
     legacy["dubbed_most_bp"] = ac::dubbed_audience_bp(ac::DubHabit::Dubbed);
     legacy["proposal_days"] = ac::kProposalDays;
-    legacy["producer_bp"] = 10'000 - ac::kTestExhibitorBp - ac::kTestDistributorBp;
+    legacy["producer_bp"] = 10'000 - ac::kExhibitorBp - ac::kDistributorBp;
     d["legacy"] = legacy;
     // T6.6 showcases (ADR 0016).
     Dictionary media;
@@ -2440,6 +2454,10 @@ Dictionary GreenlightCareer::query_page(const Dictionary &request)
     r.language = to_std(String(request.get("language", "")));
     r.gender = to_std(String(request.get("gender", "")));
     r.genre = to_std(String(request.get("genre", "")));
+    r.from_age = int64_t(request.get("from_age", int64_t(0)));
+    r.to_age = int64_t(request.get("to_age", int64_t(0)));
+    r.least_earned_minor = int64_t(request.get("least_earned_minor", int64_t(0)));
+    r.most_earned_minor = int64_t(request.get("most_earned_minor", int64_t(0)));
 
     const pc::QueryPage page = runtime_->page(r);
     d["ok"] = page.ok;

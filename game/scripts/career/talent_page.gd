@@ -27,13 +27,14 @@ func setup(p_hq) -> void:
 	filters.add_theme_constant_override("v_separation", 6)
 	add_child(filters)
 	table = hq._table(self, {"kind": "people", "state": "working"}, [
-		{"key": "name", "title": "Name", "sort": "name", "width": 176, "whole": true},
-		{"key": "gender", "title": "Gender", "width": 74, "expand": false, "labels": Words.GENDERS},
+		{"key": "name", "title": "Name", "sort": "name", "width": 150, "whole": true},
+		{"key": "gender", "title": "Gender", "width": 62, "expand": false, "labels": Words.GENDERS},
 		{"key": "market_code", "title": "Market", "width": 70, "expand": false, "spare": 1},
-		{"key": "primary_profession", "title": "Known for", "width": 124, "labels": IndustryPage.PROFESSION_LABELS, "whole": true},
-		{"key": "specialities", "title": "Specialises in", "width": 190},
-		{"key": "age", "title": "Age", "fmt": "int", "sort": "born", "width": 60},
+		{"key": "primary_profession", "title": "Known for", "width": 108, "labels": IndustryPage.PROFESSION_LABELS, "whole": true},
+		{"key": "specialities", "title": "Genres", "width": 118},
+		{"key": "age", "title": "Age", "fmt": "int", "sort": "born", "width": 46},
 		{"key": "popularity", "title": "Popularity", "fmt": "rating", "sort": "popularity", "width": 100, "bar": true},
+		{"key": "earned_minor", "title": "Earned", "fmt": "money", "sort": "earned", "currency_key": "earned_currency", "width": 88, "bar": true},
 		{"key": "credits", "title": "Credits", "fmt": "int", "sort": "credits", "width": 80, "spare": 2},
 		{"key": "debut_at", "title": "Debut", "fmt": "date", "sort": "debut", "width": 110, "expand": false, "spare": 4},
 		{"key": "stops_at", "title": "Stops on", "fmt": "date", "width": 110, "expand": false, "blank": true, "spare": 3},
@@ -42,6 +43,8 @@ func setup(p_hq) -> void:
 		["DOPs", "cinematographer"], ["Music directors", "composer"], ["Editors", "editor"]],
 		func(v) -> void: table.set_filter("role", v)).accessibility_name = "Profession"
 	hq._option(filters, Words.GENDER_FILTER, func(v) -> void: table.set_filter("gender", v)).accessibility_name = "Gender"
+	_span(filters, "Age", Words.AGES, "from_age", "to_age")
+	_span(filters, "Earned in their career", hq.earning_items(), "least_earned_minor", "most_earned_minor")
 	hq._option(filters, hq.genre_items("Any speciality"), func(v) -> void: table.set_filter("genre", v)).accessibility_name = "Specialises in"
 	hq._option(filters, hq._market_items(), func(v) -> void: table.set_filter("market_id", v))
 	hq._option(filters, [["Working", "working"], ["Saying goodbye", "leaving"], ["Retired", "retired"], ["Everybody", ""]], func(v) -> void: table.set_filter("state", v))
@@ -49,7 +52,7 @@ func setup(p_hq) -> void:
 	var foot := HBoxContainer.new()
 	foot.add_theme_constant_override("separation", 10)
 	add_child(foot)
-	var note := CareerTheme.muted("Popularity is shown for your home market unless you pick another. Double-click a person for their profile.", 12)
+	var note := CareerTheme.muted("Popularity is shown for your home market unless you pick another. Earned is what they were paid in their whole career; for films from before your studio began it is an estimate. Double-click a person for their profile.", 12)
 	note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	foot.add_child(note)
@@ -62,6 +65,13 @@ func setup(p_hq) -> void:
 		_show_wish_button())
 	table.row_activated.connect(func(r: Dictionary) -> void: hq.show_person(int(r.get("id", 0))))
 	_show_wish_button()
+
+
+# A filter with a lower and an upper end: [text, from, to].
+func _span(parent: Control, spoken: String, items: Array, low: String, high: String) -> void:
+	hq._option(parent, items.map(func(x: Array) -> Array: return [x[0], x]), func(x: Array) -> void:
+		table.base_request[low] = x[1]
+		table.set_filter(high, x[2])).accessibility_name = spoken
 
 
 func _show_wish_button() -> void:

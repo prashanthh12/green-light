@@ -41,6 +41,44 @@ static func part_for(code) -> String:
 	return {"female": "for a woman", "male": "for a man"}.get(String(code) if code != null else "", "")
 
 
+## Who gets what of the ticket money, in words; `rules` is the release part of the studio catalogue (ADR 0040).
+static func split_words(rules: Dictionary) -> String:
+	var cinemas := int(rules.get("exhibitor_bp", 0)) / 100
+	var distributor := int(rules.get("distributor_bp", 0)) / 100
+	return "Of the ticket money after tax, cinemas keep %d%% and the distributor %d%%. Your studio gets %d%%." % [cinemas, distributor, 100 - cinemas - distributor]
+
+
+# T7.16: people by age and by what they earned. Text, then from and to; 0 leaves an end open.
+const AGES := [["Any age", 0, 0], ["Under 25", 0, 24], ["25 to 34", 25, 34], ["35 to 44", 35, 44], ["45 to 54", 45, 54], ["55 and over", 55, 0]]
+
+# How well somebody fits a part, of 100. Half of all actors reach 50, one in six 62, very few 75.
+const MADE_FOR_IT := 75
+const FITS_WELL := 62
+const FITS := 50
+const FITS_BADLY := 38
+
+
+## What the studio believes after an audition: the middle of the range it is sure of.
+static func audition_fit(a: Dictionary) -> int:
+	return int(roundf((int(a.get("estimate_low", 0)) + int(a.get("estimate_high", 0))) / 200.0))
+
+
+static func fit_word(fit: int) -> String:
+	if fit >= MADE_FOR_IT:
+		return "made for this part"
+	if fit >= FITS_WELL:
+		return "a strong fit"
+	if fit >= FITS:
+		return "a good fit"
+	return "a weak fit" if fit >= FITS_BADLY else "not right for this part"
+
+
+## "Named 18 times, won 3 times": nominations at awards and films chosen by festivals count alike.
+static func honours(named: int, won: int) -> String:
+	var times := func(n: int) -> String: return "once" if n == 1 else ("twice" if n == 2 else "%d times" % n)
+	return "named %s, %s" % [times.call(named), "won %s" % times.call(won) if won > 0 else "no win yet"]
+
+
 ## How much of a film somebody knows from home, in words; nothing when it is all new to them.
 static func home_words(bp: int) -> String:
 	if bp >= 10000:

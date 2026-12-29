@@ -59,3 +59,5 @@ func _draw() -> void:
 		var ink := Color(String(FilmArt.inks(film_title, genre)[2]))
 		_para.draw(get_canvas_item(), Vector2(size.x * 0.07, top + (room - _text_h) * 0.5), Color(ink, tint.a))
 	draw_rect(r.grow(-0.5), Color(CareerTheme.BORDER_SOFT, 0.35), false, 1.0)
+	if has_focus():
+		draw_rect(r.grow(-1.0), CareerTheme.ICE_PASS, false, 2.0)

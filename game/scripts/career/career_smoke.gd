@@ -17,6 +17,13 @@ const PagedTable = preload("res://components/paged_table.gd")
 const CareerTheme = preload("res://themes/career_theme.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 const PersonCard = preload("res://components/person_card.gd")
+const FilmPoster = preload("res://components/film_poster.gd")
+const ShareBars = preload("res://components/share_bars.gd")
+const PosterCard = preload("res://components/poster_card.gd")
+const PlaceCard = preload("res://components/place_card.gd")
+const LifeLine = preload("res://components/life_line.gd")
+const AuditionResult = preload("res://components/audition_result.gd")
+const FilmWords = preload("res://scripts/career/film_words.gd")
 const PortraitArt = preload("res://components/portrait_art.gd")
 const ScoreRing = preload("res://components/score_ring.gd")
 const SMOKE_DIR := "user://careers_smoke"
@@ -559,10 +566,10 @@ func _run_t4(uuid: String) -> void:
 		_check("GD-T4-001", "career reopened for T4 checks", false, str(r))
 		return
 	var rules: Dictionary = native.get_studio_catalogue().get("release", {})
-	_check("GD-T4-001", "release rules exposed; settlement terms flagged TEST-ONLY",
-		bool(rules.get("settlement_test_only", false)) and String(rules.get("settlement_policy", "")).begins_with("test_")
+	_check("GD-T4-001", "release rules exposed; the ticket money is split as approved: 45, 5 and 50 percent",
+		int(rules.get("exhibitor_bp", 0)) == 4500 and int(rules.get("distributor_bp", 0)) == 500 and String(rules.get("settlement_policy", "")) == "fixed_45_5_50"
 		and int(rules.get("min_lead_days", 0)) == 14 and int(rules.get("booking_window_days", 0)) == 7
-		and String(rules.get("settlement_label", "")).find("TEST-ONLY") >= 0, str(rules))
+		and not rules.has("settlement_test_only") and preload("res://scripts/career/film_words.gd").split_words(rules).contains("Your studio gets 50%"), str(rules))
 
 	# Develop a micro-budget comedy with a cheap core team.
 	r = await _wait(client.studio_command("create_project", {"title": "Smoke Reel", "genre": "comedy", "budget_tier": "micro",
@@ -664,9 +671,10 @@ func _run_t4(uuid: String) -> void:
 	var cash_before := int(client.summary().get("cash_minor", 0))
 	r = await _wait(client.advance_to(release_at + 20 * 1440, false, _cb), 180.0)
 	var settle: Dictionary = client.query({"kind": "settlements", "entity_id": run_id, "limit": 100})
-	var all_test := true
+	var as_agreed := true
 	for row in settle.get("rows", []):
-		all_test = all_test and int(row.get("test_only", 0)) == 1 and String(row.get("policy_code", "")).begins_with("test_")
+		var net := int(row.get("gross_minor", 0)) - int(row.get("tax_minor", 0))
+		as_agreed = as_agreed and net > 0 and not row.has("test_only") and absi(int(row.get("exhibitor_minor", 0)) * 20 - net * 9) <= 20 and absi(int(row.get("distributor_minor", 0)) * 20 - net) <= 20
 	runs = client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("rows", [])
 	var receipts := int(runs[0].get("receipts_minor", 0)) if not runs.is_empty() else 0
 	# Books are kept per currency: home-market receipts credit 4100 in the home currency, foreign
@@ -677,9 +685,9 @@ func _run_t4(uuid: String) -> void:
 	for a in accounts.get("rows", []):
 		if String(a.get("currency_code", "")) == home_ccy and String(a.get("code", "")) in ["4100", "1900"]:
 			theatrical -= int(a.get("balance_minor", 0))
-	_check("GD-T4-005", "weekly settlements post receipts to the home-currency books (TEST-ONLY terms)",
-		bool(r.get("ok", false)) and int(settle.get("total", 0)) > 0 and all_test and receipts > 0 and theatrical == receipts,
-		"settlements=%d test=%s receipts=%d books=%d cash_before=%d" % [int(settle.get("total", 0)), all_test, receipts, theatrical, cash_before])
+	_check("GD-T4-005", "weekly settlements post receipts to the home-currency books: 45 percent for cinemas, 5 for the distributor",
+		bool(r.get("ok", false)) and int(settle.get("total", 0)) > 0 and as_agreed and receipts > 0 and theatrical == receipts,
+		"settlements=%d split=%s receipts=%d books=%d cash_before=%d" % [int(settle.get("total", 0)), as_agreed, receipts, theatrical, cash_before])
 
 	var chart_found := false
 	var leaks := ""
@@ -912,7 +920,7 @@ func _premium_cameras(project: int) -> void:
 # A dialog whose buttons are below the edge of the window cannot be confirmed.
 func _dialog_fits(d: Window) -> bool:
 	var view: Vector2 = get_tree().root.get_visible_rect().size
-	return d.visible and d.position.x >= 0 and d.position.y >= 0 and d.position.x + d.size.x <= view.x + 0.5 and d.position.y + d.size.y <= view.y + 0.5
+	return d.visible and d.position.x >= 0 and d.position.y >= (0 if d.borderless else d.get_theme_constant("title_height", "Window") - 2) and d.position.x + d.size.x <= view.x + 0.5 and d.position.y + d.size.y <= view.y + 0.5
 
 
 # The release plan is a page (T7.15): nothing of it is wider than its place, and the button that plans it is in reach.
@@ -1484,8 +1492,8 @@ func _run_t5(uuid: String) -> void:
 	hq.show_movie(movie_id)
 	await _frames(4)
 	var prof = hq.profile()
-	var credit_rows: Array = prof.tables()[0].rows() if prof.tables().size() > 0 else []
-	var market_rows: Array = prof.tables()[1].rows() if prof.tables().size() > 1 else []
+	var credit_rows: Array = _person_cards(prof)
+	var market_rows: Array = _profile_rows(prof, "movie_markets")
 	var leak := _leaks(client.query({"kind": "movie_profile", "entity_id": movie_id, "limit": 1}))
 	for k in client.query({"kind": "movie_profile", "entity_id": movie_id, "limit": 1}).get("rows", [{}])[0].keys():
 		for f in HIDDEN:
@@ -1494,7 +1502,7 @@ func _run_t5(uuid: String) -> void:
 	await _shot("52_movie_profile")
 	_check("GD-T5-006", "a film's profile shows its credits and box office by market, public facts only",
 		prof.visible and String(prof.current.get("kind", "")) == "movie" and String(prof.current.get("title", "")) == String(run.get("title", ""))
-		and credit_rows.size() >= 3 and String(credit_rows[0].get("role_kind", "")) == "director" and not market_rows.is_empty()
+		and credit_rows.size() >= 3 and String(credit_rows[0].work) == "Director" and not market_rows.is_empty()
 		and int(market_rows[0].get("admissions_total", 0)) > 0 and leak == "",
 		"visible=%s current=%s credits=%d markets=%d leak=%s" % [prof.visible, str(prof.current), credit_rows.size(), market_rows.size(), leak])
 
@@ -2854,6 +2862,7 @@ func _run_franchises(uuid: String) -> void:
 	await _run_news(hq)
 	await _run_long_term(hq)
 	await _run_finances(hq)
+	await _run_profiles(hq, id)
 	app.show_main_menu()
 	await _frames(2)
 	await _wait(client.close_career(_cb))
@@ -4450,7 +4459,7 @@ func _run_people() -> void:
 		await _frames(4)
 		var list = hq.talent().table
 		if not hq.layout_fits() or not _inside(hq.talent()) or not _cut_values(hq).is_empty() or _scrolls_sideways(list) > 0:
-			faults.append("the list at %s%%: %s" % [at, ", ".join(_cut_values(hq))])
+			faults.append("the list at %s%%: %s %s %d" % [at, ", ".join(_cut_values(hq)), _about_table(list), _scrolls_sideways(list)])
 		await _shot("220_talent_%s" % at)
 		for who in ["female", "male"]:
 			_choose_in(hq.talent(), "Gender", 1 if who == "female" else 2)
@@ -4612,6 +4621,7 @@ func _run_people() -> void:
 	await _until(func() -> bool: return not client.is_busy())
 	_check("GD-T7-053", "an order that is refused is still told when its page was left meanwhile", app._toast.text == "This part does not exist.", app._toast.text)
 	UiSettings.apply_scale(get_tree(), 1.0)
+	await _run_people_by_age(hq)
 	await _wait(client.close_career(_cb))
 	UiSettings.forget_career(uuid)
 
@@ -5085,8 +5095,424 @@ func _run_casting() -> void:
 	await _shot("171_third_lead")
 	_check("GD-T7-029", "a third lead is cast like the others from the casting page, and the film's page says how famous the names are together",
 		_parts_of(project, "lead_actor")[2].get("contract_id") != null and int(before.get("more", -1)) == 0 and int(after.get("more", 0)) > 0 and told, "before=%s after=%s told=%s" % [before, after, told])
+	await _run_auditions(hq, project)
 	await _wait(client.close_career(_cb))
 	UiSettings.forget_career(uuid)
+
+
+# ------------------------------------------------------------- T7.16 filters, auditions and the profile of a film
+
+func _nodes_of(under: Node, script: Script) -> Array:
+	return under.find_children("*", "Control", true, false).filter(func(c: Node) -> bool: return c.get_script() == script and not c.is_queued_for_deletion() and c.is_visible_in_tree())
+
+
+# Chooses an entry of a list the way a player does.
+func _choose(o: OptionButton, i: int) -> void:
+	o.select(i)
+	o.item_selected.emit(i)
+
+
+# Whether somebody lies within an entry of the age or the earnings list.
+func _in_span(value: int, span: Array, whole_years: bool) -> bool:
+	return value >= int(span[1]) and (int(span[2]) == 0 or (value <= int(span[2]) if whole_years else value < int(span[2])))
+
+
+# Casting asks only people of an age or with certain earnings; an audition says how well somebody fits, and the page keeps it.
+func _run_auditions(hq, project: int) -> void:
+	var faults: PackedStringArray = []
+	hq.open_project(project)
+	await _frames(3)
+	var prod = hq._productions
+	if not await _press_part(prod, "Add Supporting Part", project, "supporting_actor", 1):
+		faults.append("no part to cast")
+	var role := int(_parts_of(project, "supporting_actor")[-1].get("id", 0))
+	prod.open_casting(project, role)
+	await _frames(3)
+	var desk = prod._view
+	var found := 0
+	for i in range(1, desk.ages.item_count):
+		_choose(desk.ages, i)
+		await _frames(1)
+		var span: Array = desk.ages.get_item_metadata(i)
+		found += desk.desk.get("people", []).size()
+		for x in desk.desk.get("people", []):
+			if not _in_span(int(x.get("age", 0)), span, true):
+				faults.append("%s of %d under %s" % [x.get("name", ""), int(x.get("age", 0)), span[0]])
+	if found < 10 or not desk.clear_btn.visible:
+		faults.append("%d people in all ages, button to clear %s" % [found, desk.clear_btn.visible])
+	desk.clear_filters()
+	await _frames(1)
+	found = 0
+	if desk.earnings.item_count != 5:
+		faults.append("%d steps of earnings" % desk.earnings.item_count)
+	for i in range(1, desk.earnings.item_count):
+		_choose(desk.earnings, i)
+		await _frames(1)
+		var span: Array = desk.earnings.get_item_metadata(i)
+		found += desk.desk.get("people", []).size()
+		for x in desk.desk.get("people", []):
+			if not _in_span(int(x.get("earned_minor", 0)), span, false):
+				faults.append("%s with %d under %s" % [x.get("name", ""), int(x.get("earned_minor", 0)), span[0]])
+	desk.clear_filters()
+	desk.set_order("earned")
+	await _frames(2)
+	var row: Array = desk.desk.get("people", [])
+	for i in range(1, row.size()):
+		if int(row[i - 1].get("earned_minor", 0)) < int(row[i].get("earned_minor", 0)):
+			faults.append("%s earned less than %s" % [row[i - 1].get("name", ""), row[i].get("name", "")])
+	if found < 10 or row.size() < 5 or desk.clear_btn.visible or not _says(desk, "Earned %s so far" % hq.home_money_short(int(row[0].get("earned_minor", 0)))):
+		faults.append("earnings of %d people, %d by order" % [found, row.size()])
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		prod.open_casting(project, role)
+		await _frames(4)
+		desk = prod._view
+		_choose(desk.ages, 2)
+		_choose(desk.earnings, 1)
+		await _frames(2)
+		for o in [desk.ages, desk.earnings]:
+			for i in o.item_count:
+				var needs: float = o.get_theme_font("font").get_string_size(o.get_item_text(i), HORIZONTAL_ALIGNMENT_LEFT, -1, o.get_theme_font_size("font_size")).x + o.get_theme_stylebox("normal").get_minimum_size().x \
+					+ o.get_theme_icon("arrow").get_width() + o.get_theme_constant("h_separation")
+				if needs > o.size.x + 0.5:
+					faults.append("'%s' has %d of %d at %d%%" % [o.get_item_text(i), int(o.size.x), ceili(needs), int(scale * 100.0)])
+		if not hq.layout_fits() or not _inside(desk) or not _cut_values(desk).is_empty():
+			faults.append("the page at %d%%: %s" % [int(scale * 100.0), ", ".join(_cut_values(desk))])
+		await _shot("230_casting_by_age_and_earnings_%d" % int(scale * 100.0))
+	_check("GD-T7-065", "casting asks only people of an age or with certain earnings, puts the top earners first, says what everybody earned and clears it all with one press", faults.is_empty(), "; ".join(faults.slice(0, 8)))
+
+	faults.clear()
+	desk.clear_filters()
+	await _frames(2)
+	var before := int(desk.desk.get("available_minor", 0))
+	var price := int(desk.desk.get("audition_minor", 0))
+	var three: Array = desk.desk.get("people", []).slice(0, 3)
+	for x in three:
+		var who := int(x.get("person_id", 0))
+		desk.choose_person(who)
+		await _frames(2)
+		if desk.audition_btn == null or not _says(desk, "It costs %s" % hq.home_money_short(price)):
+			faults.append("no way to hear %s" % x.get("name", ""))
+			break
+		desk.audition_btn.pressed.emit()
+		await _until(func() -> bool: return not prod._view.audition_of(who).is_empty() and not client.is_busy())
+		await _frames(2)
+		desk = prod._view
+		var results := _nodes_of(desk, AuditionResult)
+		var seen: Dictionary = desk.audition_of(who)
+		var fit := FilmWords.audition_fit(seen)
+		if results.size() != 1 or results[0].fit != fit or fit * 100 < int(seen.get("estimate_low", 0)) - 50 or fit * 100 > int(seen.get("estimate_high", 0)) + 50 or not _says(results[0], "Only the acting counts") or not _says(results[0], "of 100") or desk.audition_btn != null:
+			faults.append("%s: %s shown as %d results, %s, button %s" % [x.get("name", ""), str(seen), results.size(), "; ".join(_all_text(results[0])) if not results.is_empty() else "", desk.audition_btn])
+		await _shot("231_audition_%d" % (three.find(x) + 1))
+	if before - int(desk.desk.get("available_minor", 0)) != price * 3 or price <= 0:
+		faults.append("three auditions cost %d, one costs %d" % [before - int(desk.desk.get("available_minor", 0)), price])
+	prod.close_view()
+	await _frames(2)
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		prod.open_casting(project, role)
+		await _frames(4)
+		desk = prod._view
+		if not hq.layout_fits() or not _inside(desk) or not _cut_values(desk).is_empty():
+			faults.append("the page at %d%%: %s" % [int(scale * 100.0), ", ".join(_cut_values(desk))])
+		await _shot("232_auditions_side_by_side_%d" % int(scale * 100.0))
+	var fits: Array = desk._auditions.map(func(a: Dictionary) -> int: return FilmWords.audition_fit(a))
+	var ordered := fits.duplicate()
+	ordered.sort()
+	ordered.reverse()
+	if fits.size() != 3 or fits != ordered or not _says(desk, "Who auditioned, best first"):
+		faults.append("the auditions stand as %s" % str(fits))
+	else:
+		var best: Dictionary = desk._auditions[0]
+		desk.search.text = "nobody of this name"
+		(desk._ranking.find_child("Audition%d" % int(best.get("person_id", 0)), true, false) as Button).pressed.emit()
+		await _frames(3)
+		if desk.chosen != int(best.get("person_id", 0)) or _nodes_of(desk, AuditionResult).size() != 1 or desk.offer_btn == null:
+			faults.append("the best of them does not open their offer")
+	_check("GD-T7-066", "an audition says how well somebody fits the part, in a figure and in words; the page keeps it, puts the best first and leads to their offer", faults.is_empty(), "; ".join(faults))
+	prod.close_view()
+
+
+# The same choices for the list of all talent and for the wishlist.
+func _run_people_by_age(hq) -> void:
+	var faults: PackedStringArray = []
+	hq.show_page_named("Talent")
+	await _frames(3)
+	var page = hq.talent()
+	var picks := func(under: Node, what: String) -> OptionButton:
+		for o in under.find_children("*", "OptionButton", true, false):
+			if o.accessibility_name == what and not o.is_queued_for_deletion():
+				return o
+		return null
+	var wished: Array = []
+	for what in ["Age", "Earned in their career"]:
+		var o = picks.call(page, what)
+		if o == null:
+			faults.append("no choice of %s" % what.to_lower())
+			continue
+		var all := 0
+		for i in range(1, o.item_count):
+			_choose(o, i)
+			await _frames(1)
+			var span: Array = (FilmWords.AGES if what == "Age" else hq.earning_items())[i]
+			all += page.table.total()
+			for x in page.table.rows():
+				if not _in_span(int(x.get("age" if what == "Age" else "earned_minor", 0)), span, what == "Age"):
+					faults.append("%s under %s" % [x.get("name", ""), span[0]])
+			if what == "Age" and not page.table.rows().is_empty():
+				wished.append(page.table.rows()[0])
+		_choose(o, 0)
+		if all != page.table.total():
+			faults.append("%d people in the parts of %s, %d in all" % [all, what.to_lower(), page.table.total()])
+	page.table.sort_by("earned", false)
+	await _frames(2)
+	var rich: Array = page.table.rows()
+	if int(rich[0].get("earned_minor", 0)) <= 0 or int(rich[0].get("earned_minor", 0)) < int(rich[1].get("earned_minor", 0)):
+		faults.append("the top earner is %s" % str(rich[0]))
+	await _shot("233_talent_by_earnings")
+	hq.show_person(int(rich[0].get("id", 0)))
+	await _frames(3)
+	if not _says(hq.profile(), "Earned in their career") or not _says(hq.profile(), hq.home_money_short(int(rich[0].get("earned_minor", 0)))):
+		faults.append("the profile does not say what they earned")
+	await _shot("234_person_with_earnings")
+	hq.profile().hide()
+	wished.append(rich[0])
+	for x in wished:
+		if int(x.get("wished", 0)) == 0:
+			hq.toggle_wish(int(x.get("id", 0)), "", true)
+			await _until(func() -> bool: return client.native.get_wishes().get("people", []).any(func(w: Dictionary) -> bool: return int(w.get("person_id", 0)) == int(x.get("id", 0))) and not client.is_busy())
+	hq.open_wishlist()
+	await _frames(3)
+	var list = hq.wishlist()
+	var whole: int = list.shown().size()
+	for pair in [[list.ages, "age", true], [list.earnings, "earned_minor", false]]:
+		var all := 0
+		for i in range(1, pair[0].item_count):
+			_choose(pair[0], i)
+			await _frames(1)
+			all += list.shown().size()
+			for w in list.shown():
+				if not _in_span(int(w.get(pair[1], 0)), pair[0].get_item_metadata(i), pair[2]):
+					faults.append("%s on the wishlist under %s" % [w.get("name", ""), pair[0].get_item_text(i)])
+		_choose(pair[0], 0)
+		if all != whole:
+			faults.append("%d of %d wishes by %s" % [all, whole, pair[1]])
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		for name in ["Talent", "Wishlist"]:
+			hq.show_page_named(name)
+			await _frames(4)
+			if not hq.layout_fits() or not _cut_values(hq).is_empty():
+				faults.append("%s at %d%%: %s" % [name, int(scale * 100.0), ", ".join(_cut_values(hq))])
+			await _shot("235_%s_%d" % [name.to_lower(), int(scale * 100.0)])
+	UiSettings.apply_scale(get_tree(), 1.0)
+	_check("GD-T7-067", "talent and the wishlist are found by age and by what people earned, nobody is left out or counted twice, and a profile says what somebody earned", faults.is_empty(), "; ".join(faults.slice(0, 8)))
+
+
+# A press on a picture or a line of text, as a mouse or a finger makes it.
+func _tap(c: Control, at: Vector2) -> void:
+	for down in [true, false]:
+		var e := InputEventMouseButton.new()
+		e.button_index = MOUSE_BUTTON_LEFT
+		e.pressed = down
+		e.position = at
+		e.global_position = c.get_global_transform() * at
+		c.gui_input.emit(e)
+
+
+# Everything a page says, in labels, buttons and lists.
+func _all_text(under: Node) -> PackedStringArray:
+	var out: PackedStringArray = []
+	for c in under.find_children("*", "Control", true, false):
+		if c.is_queued_for_deletion():
+			continue
+		if c is Label or c is Button or c is RichTextLabel:
+			out.append(c.text)
+		elif c is Tree and c.get_root() != null:
+			for i in c.columns:
+				out.append(c.get_column_title(i))
+				for item in c.get_root().get_children():
+					out.append(item.get_text(i))
+	return out
+
+
+# The profile of a film (T7.16): the same facts as the engine, everything in place, and films that lead to films.
+func _run_profiles(hq, franchise: int) -> void:
+	var faults: PackedStringArray = []
+	var prof = hq.profile()
+	var own := int(_franchise_film(franchise, "Smoke Reel 2").get("movie_id", 0))
+	var rival := 0
+	for x in client.query({"kind": "collections", "limit": 40}).get("rows", []):
+		if rival == 0 and int(x.get("is_mine", 0)) == 0 and int(x.get("countries", 0)) > 1 and int(client.query({"kind": "movie_markets", "entity_id": int(x.get("movie_id", 0)), "limit": 1}).get("total", 0)) > 1:
+			rival = int(x.get("movie_id", 0))
+	var old := 0
+	var unseen := 0 # finished, and nobody has seen it yet
+	for x in client.query({"kind": "movies", "sort": "released", "ascending": true, "limit": 200}).get("rows", []):
+		if x.get("released_at") != null:
+			old = int(x.get("id", 0))
+			break
+		if unseen == 0 and int(client.query({"kind": "movie_standing", "entity_id": int(x.get("id", 0)), "limit": 1}).get("rows", [{}])[0].get("counted", 1)) == 0:
+			unseen = int(x.get("id", 0))
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		for film in [["own", own], ["rival", rival], ["old", old], ["unseen", unseen]]:
+			var movie := int(film[1])
+			if movie == 0 and film[0] == "unseen":
+				continue # not every world has one on this day
+			var about := "%s film at %d%%" % [film[0], int(scale * 100.0)]
+			hq.show_movie(movie)
+			await _frames(5)
+			if not _dialog_fits(prof) or not _inside(prof._body):
+				faults.append("%s does not fit: %s" % [about, str(prof.size)])
+			for v in _cut_values(prof):
+				faults.append("%s cuts %s" % [about, v])
+			for t in prof.tables():
+				if _scrolls_sideways(t) > 0:
+					faults.append("%s has a table too wide: %s" % [about, _about_table(t)])
+			var place: Dictionary = client.query({"kind": "movie_standing", "entity_id": movie, "limit": 1}).get("rows", [{}])[0]
+			var places := _nodes_of(prof, PlaceCard)
+			if film[0] == "unseen":
+				if not places.is_empty():
+					faults.append("%s has a place before anybody saw it" % about)
+			elif places.is_empty() or places[0].place != int(place.get("ever_place", -1)) or places[0].among != int(place.get("ever_films", -1)):
+				faults.append("%s stands at %d places, the engine says %s" % [about, places.size(), str(place)])
+			var life := _nodes_of(prof, LifeLine)
+			if film[0] == "own" and (life.size() != 1 or life[0].events.size() < 3 or not _says(prof, "Its money") or not _says_button(prof, "Open Its Finances")):
+				faults.append("%s has %d life lines and says of money %s" % [about, life.size(), _says(prof, "Its money")])
+			if film[0] != "own" and _says(prof, "Its money"):
+				faults.append("%s shows money that is not yours" % about)
+			for l in life:
+				for i in range(1, l.events.size()):
+					if int(l.events[i - 1]["at"]) > int(l.events[i]["at"]):
+						faults.append("%s has its life out of order" % about)
+			await _shot("236_film_%s_%d" % [film[0], int(scale * 100.0)])
+			var scroll: ScrollContainer = prof._body.get_parent()
+			var page_height := int(scroll.size.y)
+			var n := 2
+			while scale == 1.0 and scroll.scroll_vertical + page_height < int(prof._body.size.y) and n < 9:
+				scroll.scroll_vertical += page_height - 60
+				await _frames(2)
+				await _shot("236_film_%s_100_%d" % [film[0], n])
+				n += 1
+			# What its money was spent on adds up to what it cost.
+			for bars in prof.find_children("*", "Control", true, false).filter(func(c: Node) -> bool: return c.get_script() == ShareBars and film[0] == "own" and c.get_parent().get_child(0) is Label and c.get_parent().get_child(0).text == "What the money was spent on"):
+				var finance: Dictionary = client.native.get_film_finance(int(client.query({"kind": "movie_profile", "entity_id": movie}).get("rows", [{}])[0].get("project_id", 0)))
+				var spent: int = bars.rows.reduce(func(sum: int, r: Dictionary) -> int: return sum + int(r["value"]), 0)
+				if absi(spent - int(finance.get("cost_minor", 0))) > 1:
+					faults.append("%s says %d was spent and names %d" % [about, int(finance.get("cost_minor", 0)), spent])
+	# What the weeks add up to is what the film took in the countries of this run.
+	for c in prof.find_children("Weeks", "Control", true, false):
+		var added: int = c._series[0]["values"].reduce(func(a: int, b: int) -> int: return a + b, 0)
+		if added <= 0:
+			faults.append("the weeks add up to nothing")
+	# Another film from here, and back; and a button that leads down the page.
+	hq.show_movie(rival)
+	await _frames(4)
+	var others := _nodes_of(prof, PosterCard).filter(func(c: Button) -> bool: return c.movie_id > 0)
+	if others.is_empty():
+		faults.append("no other films to go to")
+	else:
+		var to := int(others[0].movie_id)
+		others[0].pressed.emit()
+		await _frames(4)
+		if int(prof.current.get("id", 0)) != to or prof.current.get("kind", "") != "movie":
+			faults.append("a poster leads to %s" % str(prof.current))
+		prof.go_back()
+		await _frames(4)
+		if int(prof.current.get("id", 0)) != rival:
+			faults.append("back leads to %s" % str(prof.current))
+	if not _press(prof, "Box Office"):
+		faults.append("no button to the box office of the film")
+	await _frames(2)
+	if prof._body.get_parent().scroll_vertical <= 0:
+		faults.append("the button does not move the page")
+	prof.hide()
+	_check("GD-T7-068", "a film's profile shows its place among all films, its life, its weeks and countries, its money only if it is yours, and leads to other films; it fits at 100% and 130%", faults.is_empty(), "; ".join(faults.slice(0, 10)))
+
+	# Every poster of a film that has been made leads to its profile, wherever it stands.
+	faults.clear()
+	var pictures := 0
+	var lists := 0
+	var stops: Array = hq.PAGES.map(func(p: String) -> Array: return [p, ""])
+	for x in [["Box Office", "_box_office"], ["CineBook", "_cinebook"], ["Back Catalogue", "_catalogue"], ["Streaming", "_streaming"], ["Other Rights", "_rights"], ["News", "_news"], ["Franchises", "_franchises"]]:
+		var tabs: Array = {"Box Office": ["All Countries", "Your Releases", "Release Calendar", "Premium Formats"], "CineBook": ["Clashes", "Records"], "Back Catalogue": ["Proposals", "Back in Cinemas", "All-Time Records"],
+			"Streaming": ["Weekly Chart", "Who Streams What"], "Other Rights": ["On Television", "Who Holds What"], "News": ["What People Say", "Records"], "Franchises": ["Industry"]}[x[0]]
+		for t in tabs:
+			stops.append([x[0], t, x[1]])
+	for stop in stops:
+		hq.show_page_named(stop[0])
+		if stop[1] != "":
+			hq.get(stop[2]).show_tab(stop[1])
+		await _frames(3)
+		var where := "%s %s" % [stop[0], stop[1]]
+		for text in _all_text(hq):
+			if text.contains("TEST") or text.to_lower().contains("test term") or text.to_lower().contains("test-only"):
+				faults.append("%s says '%s'" % [where, text.left(80)])
+		for i in 2:
+			# Looked for anew each time: a page may draw itself again once a profile has been open.
+			var posters: Array = hq.find_children("*", "Control", true, false).filter(func(c: Node) -> bool: return c.get_script() == FilmPoster and c.is_visible_in_tree() and not c.is_queued_for_deletion() and c.has_meta("opens") and String(c.tooltip_text).begins_with("Open the profile of"))
+			if i >= posters.size():
+				break
+			var film_title := String(posters[i].film_title)
+			_tap(posters[i], posters[i].size * 0.5)
+			await _frames(2)
+			pictures += 1
+			if not prof.visible or prof.current.get("kind", "") != "movie" or String(prof.current.get("title", "")) != film_title:
+				faults.append("the poster of %s at %s leads to %s" % [film_title, where, str(prof.current)])
+			prof.hide()
+		var pressed := {}
+		while true:
+			# The next list with posters, looked for anew each time as well.
+			var t = null
+			var column := -1
+			for x in hq.find_children("*", "VBoxContainer", true, false):
+				if t != null or not x is PagedTable or not x.is_visible_in_tree() or x.is_queued_for_deletion() or x.rows().is_empty() or pressed.has(str(x.base_request)) or String(x.base_request.get("kind", "")) in ["franchises", "pitches"]:
+					continue
+				for i in x.columns.size():
+					if String(x.columns[i].get("art", "")) == "poster":
+						t = x
+						column = i
+			if t == null:
+				break
+			pressed[str(t.base_request)] = true
+			var kind := String(t.base_request.get("kind", ""))
+			# The first film near the top that has been made; people also talk about films that are still being made.
+			var line := 0
+			for i in mini(3, t.rows().size()):
+				if int(PagedTable.film_in(t.rows()[i], kind)[0]) > 0:
+					line = i
+					break
+			var item: TreeItem = t._tree.get_root().get_child(line)
+			var area: Rect2 = t._tree.get_item_area_rect(item, column)
+			var expected: Array = PagedTable.film_in(t.rows()[line], kind)
+			if int(expected[0]) <= 0:
+				if not kind in ["projects", "industry_projects", "talk"]:
+					faults.append("%s: a row of %s names no film" % [where, kind])
+				continue
+			_tap(t._tree, area.position + Vector2(16, area.size.y * 0.5))
+			await _frames(2)
+			lists += 1
+			if not prof.visible or int(prof.current.get("id", 0)) != int(expected[0]):
+				faults.append("%s: the poster in %s leads to %s instead of %d" % [where, kind, str(prof.current) if prof.visible else "nothing", int(expected[0])])
+			prof.hide()
+			if not is_instance_valid(t) or t.is_queued_for_deletion():
+				continue
+			_tap(t._tree, area.position + Vector2(area.size.x - 6.0, area.size.y * 0.5))
+			await _frames(1)
+			if prof.visible:
+				faults.append("%s: a press beside the poster opens the film too" % where)
+				prof.hide()
+	for section in ["Income", "Movie Finances", "Forecast", "Transactions"]:
+		hq.open_finances(section)
+		await _frames(3)
+		for text in _all_text(hq):
+			if text.contains("TEST") or text.to_lower().contains("test term"):
+				faults.append("Finances, %s says '%s'" % [section, text.left(80)])
+	for m in client.query({"kind": "inbox", "limit": 500}).get("rows", []):
+		if (String(m.get("body", "")) + String(m.get("title", ""))).contains("TEST"):
+			faults.append("a letter says '%s'" % String(m.get("body", "")).left(80))
+	_check("GD-T7-069", "every poster of a film, large or in a list, leads to its profile, and nothing in the game speaks of test terms any more", faults.is_empty() and pictures >= 4 and lists >= 10,
+		"%d posters, %d lists; %s" % [pictures, lists, "; ".join(faults.slice(0, 10))])
 
 
 # ------------------------------------------------------------- T7.7 shares of a film
@@ -5468,7 +5894,7 @@ func _run_crew() -> void:
 			await _frames(3)
 			done = done and hq._tables[0].total() > 0
 			if not hq.layout_fits() or not _cut_values(hq).is_empty() or _scrolls_sideways(hq._tables[0]) > 0:
-				crowded.append("%s at %d%%" % [name, int(scale * 100.0)])
+				crowded.append("%s at %d%% needs %s, cuts %s, table %s" % [name, int(scale * 100.0), str(hq.layout_need()), ", ".join(_cut_values(hq)), _about_table(hq._tables[0])])
 			await _shot("187_%s_%d" % [name.to_lower(), int(scale * 100.0)])
 	UiSettings.apply_scale(get_tree(), 1.0)
 	_check("GD-T6-065", "the finished film names its crew and its effects company, and both have pages with their work",

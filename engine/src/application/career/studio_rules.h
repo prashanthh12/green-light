@@ -169,6 +169,8 @@ namespace greenlight::application::career
     inline constexpr std::int64_t kAuditionTickets = 300;
     inline constexpr std::int64_t kAuditionReadNoise = 800;
     inline constexpr std::int64_t kAuditionHalfWidth = 800;
+    inline constexpr std::int64_t kAuditionTilt = 700;  // how far one part of an audition can look better and the other worse (T7.16)
+    inline constexpr std::int64_t kLeadActingPct = 60;  // of what a lead gives to a film; the rest is presence. Of a supporting actor only the acting counts
     inline constexpr std::int64_t kPitchAttempts = 3;
     inline constexpr std::int64_t kNpcStaleDevelopmentDays = 240;
 

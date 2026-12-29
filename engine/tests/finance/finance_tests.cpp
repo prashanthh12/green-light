@@ -1008,7 +1008,7 @@ namespace
         CHECK(x.tickets.gross_minor == x.film.gross_minor && x.tickets.studio_minor == x.film.cinemas_minor &&
                   x.tickets.gross_minor == x.tickets.tax_minor + x.tickets.cinemas_minor + x.tickets.distributors_minor + x.tickets.studio_minor,
               "its tickets, part by part");
-        CHECK(x.tickets.cinemas_minor > x.tickets.distributors_minor && x.tickets.distributors_minor > 0, "by the test terms cinemas get more than distributors");
+        CHECK(x.tickets.cinemas_minor > x.tickets.distributors_minor && x.tickets.distributors_minor > 0, "cinemas get more than distributors");
         CHECK(std::llabs(x.film.gross_minor - scalar(c, "SELECT CAST(sum(s.gross_minor*1.0*s.fx_numerator/s.fx_denominator) AS INTEGER) FROM settlement s JOIN distribution_contract k ON k.id=s.contract_id WHERE k.producer_id=" + n(me) + ";")) < 200,
               "tickets in the studio's money, at the rate of each week");
         CHECK(!books.film(c, scalar(c, "SELECT id FROM project WHERE lead_company_id<>" + n(me) + " LIMIT 1;"), now, x, &e), "not a rival's film");

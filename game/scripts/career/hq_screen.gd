@@ -203,6 +203,7 @@ func _build_layout() -> void:
 	main.add_child(_content)
 	main.add_child(_build_time_bar())
 
+	PagedTable.open_film = _open_film_of
 	_profile = ProfileDialog.new()
 	add_child(_profile)
 	_profile.setup(self)
@@ -924,7 +925,12 @@ func _slate_card(p: Dictionary) -> Button:
 		state.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
 	v.add_child(state)
 	var pid := int(p.get("id", 0))
-	b.pressed.connect(func() -> void: open_project(pid))
+	var movie := int(p.get("movie_id")) if p.get("movie_id") != null and stage in ["released", "catalogue"] else 0
+	b.pressed.connect(func() -> void:
+		if movie > 0:
+			show_movie(movie) # a film people have seen has a profile
+		else:
+			open_project(pid))
 	return b
 
 
@@ -1336,6 +1342,17 @@ func _cheapest_budget_minor() -> int:
 func home_money_short(minor: int) -> String:
 	var sm := _summary()
 	return client.native.format_money_short(minor, int(sm.get("minor_scale", 2)), String(sm.get("currency_symbol", "")))
+
+
+## People by what they earned in their career: [text, from, up to below], in round amounts of the studio's own money.
+func earning_items() -> Array:
+	var steps: PackedInt64Array = client.native.get_studio_catalogue().get("earning_steps", PackedInt64Array())
+	var items: Array = [["Any earnings", 0, 0]]
+	for i in steps.size():
+		items.append(["Earned under %s" % home_money_short(steps[0]) if i == 0 else "%s to %s" % [home_money_short(steps[i - 1]), home_money_short(steps[i])], 0 if i == 0 else steps[i - 1], steps[i]])
+	if not steps.is_empty():
+		items.append(["%s and more" % home_money_short(steps[-1]), steps[-1], 0])
+	return items
 
 
 ## An amount in any currency, in short form.
@@ -1970,6 +1987,28 @@ func show_person(person_id: int) -> void:
 	_profile.show_person(person_id)
 
 
+## A film's poster or title leads to its profile wherever it stands (T7.16). A film of your own that is still being
+## made has none yet and leads to its place in Productions; anything else stays a picture.
+func film_link(c: Control, film: Dictionary) -> Control:
+	var movie := int(film.get("movie_id")) if film.get("movie_id") != null else 0
+	var project := int(film.get("project_id")) if film.get("project_id") != null else 0
+	var poster: bool = c.get_script() == FilmPoster
+	if movie > 0:
+		CareerTheme.pressable(c, show_movie.bind(movie), "Open the profile of %s" % film.get("title", "this film"), poster)
+	elif project > 0 and (film.get("is_mine") == null or int(film.get("is_mine")) == 1):
+		CareerTheme.pressable(c, open_project.bind(project), "Open %s in Productions" % film.get("title", "this film"), poster)
+	return c
+
+
+# The small posters in lists do the same.
+func _open_film_of(row: Dictionary, kind: String) -> void:
+	var film: Array = PagedTable.film_in(row, kind)
+	if int(film[0]) > 0:
+		show_movie(int(film[0]))
+	elif int(film[1]) > 0:
+		open_project(int(film[1]))
+
+
 func show_movie(movie_id: int) -> void:
 	_profile.show_movie(movie_id)
 
@@ -2013,6 +2052,12 @@ func _page_finances(page: VBoxContainer) -> void:
 
 func finances():
 	return _finances
+
+
+## The money of one film.
+func open_film_finances(project_id: int) -> void:
+	show_page_named("Finances")
+	_finances.show_film(project_id)
 
 
 func open_finances(section: String) -> void:

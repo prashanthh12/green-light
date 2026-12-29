@@ -234,7 +234,7 @@ func _render_results() -> void:
 		row.add_theme_constant_override("separation", 16)
 		list.add_child(row)
 		if art > 0.0:
-			row.add_child(FilmPoster.make(String(w.get("title", "")), FilmArt.row_genre(client, w), art))
+			row.add_child(hq.film_link(FilmPoster.make(String(w.get("title", "")), FilmArt.row_genre(client, w), art), w))
 		var cn := CareerTheme.muted(String(cat["name"]), 15)
 		cn.custom_minimum_size = Vector2(210, 0)
 		cn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -250,7 +250,7 @@ func _render_results() -> void:
 		wl.add_theme_font_size_override("font_size", 16)
 		if int(w.get("is_mine", 0)) == 1:
 			wl.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
-		row.add_child(wl)
+		row.add_child(hq.film_link(wl, {"movie_id": w.get("movie_id"), "title": w.get("title", "")}))
 	_again_button(func() -> void: play(award_event_id, speed))
 
 
