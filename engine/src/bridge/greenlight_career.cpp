@@ -302,6 +302,8 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_film_finance", "project_id"), &GreenlightCareer::get_film_finance);
     ClassDB::bind_method(D_METHOD("get_finance_forecast"), &GreenlightCareer::get_finance_forecast);
     ClassDB::bind_method(D_METHOD("get_finance_months"), &GreenlightCareer::get_finance_months);
+    ClassDB::bind_method(D_METHOD("get_my_studio"), &GreenlightCareer::get_my_studio);
+    ClassDB::bind_method(D_METHOD("get_film_badges", "movie_id"), &GreenlightCareer::get_film_badges);
     ClassDB::bind_method(D_METHOD("get_businesses"), &GreenlightCareer::get_businesses);
     ClassDB::bind_method(D_METHOD("get_founding_quote", "role", "market_id", "size"), &GreenlightCareer::get_founding_quote);
     ClassDB::bind_method(D_METHOD("submit_export", "destination_path"), &GreenlightCareer::submit_export);
@@ -1836,6 +1838,162 @@ Dictionary GreenlightCareer::get_finance_report(const String &period)
     d["countries"] = finance_shares(f.countries);
     d["tickets"] = ticket_money(f.tickets);
     return d;
+}
+
+namespace
+{
+    Array badge_list(const std::vector<ac::FilmBadge> &badges)
+    {
+        Array out;
+        for (const ac::FilmBadge &b : badges)
+        {
+            Dictionary d;
+            d["code"] = to_godot(b.code);
+            d["text"] = to_godot(b.text);
+            d["detail"] = to_godot(b.detail);
+            d["at"] = b.at;
+            d["weight"] = b.weight;
+            out.push_back(d);
+        }
+        return out;
+    }
+}
+
+/** T7.17 everything about the player's own studio: films with their badges, goals and rights. */
+Dictionary GreenlightCareer::get_my_studio()
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    const auto maybe = [](const std::optional<std::int64_t> &v) { return v.has_value() ? Variant(int64_t(*v)) : Variant(); };
+    ac::MyStudio s;
+    std::string error;
+    d["ok"] = runtime_->my_studio_for_player(s, error);
+    d["error"] = to_godot(error);
+    d["currency_code"] = to_godot(s.currency);
+    Array films;
+    for (const ac::StudioFilm &f : s.films)
+    {
+        Dictionary r;
+        r["movie_id"] = f.movie_id;
+        r["project_id"] = f.project_id;
+        r["run_id"] = f.run_id;
+        r["title"] = to_godot(f.title);
+        r["genre"] = to_godot(f.genre);
+        r["genre_name"] = to_godot(f.genre_name);
+        r["franchise_name"] = to_godot(f.franchise);
+        r["opened_at"] = f.opened_at;
+        r["year"] = f.year;
+        r["year_place"] = f.year_place;
+        r["year_films"] = f.year_films;
+        r["playing"] = f.playing;
+        r["total_minor"] = f.total_minor;
+        r["total_cents"] = f.total_cents;
+        r["admissions"] = f.admissions;
+        r["countries"] = f.countries;
+        r["audience_score"] = maybe(f.audience_score);
+        r["critics"] = maybe(f.critics);
+        r["verdict"] = to_godot(f.verdict);
+        r["nominations"] = f.nominations;
+        r["prizes"] = f.prizes;
+        r["returns"] = f.returns;
+        r["income_minor"] = maybe(f.income_minor);
+        r["cost_minor"] = maybe(f.cost_minor);
+        r["badges"] = badge_list(f.badges);
+        films.push_back(r);
+    }
+    d["films"] = films;
+    Array goals;
+    for (const ac::StudioGoal &g : s.goals)
+    {
+        Dictionary r;
+        r["code"] = to_godot(g.code);
+        r["group"] = to_godot(g.group);
+        r["name"] = to_godot(g.name);
+        r["unit"] = to_godot(g.unit);
+        r["value"] = g.value;
+        r["reached"] = g.reached();
+        Array levels;
+        for (const ac::GoalLevel &l : g.levels)
+        {
+            Dictionary x;
+            x["target"] = l.target;
+            x["text"] = to_godot(l.text);
+            x["reached"] = l.reached;
+            x["reached_at"] = maybe(l.reached_at);
+            x["movie_id"] = l.movie_id;
+            x["title"] = to_godot(l.title);
+            levels.push_back(x);
+        }
+        r["levels"] = levels;
+        goals.push_back(r);
+    }
+    d["goals"] = goals;
+    Array rights;
+    for (const ac::RightsFilm &f : s.rights)
+    {
+        Dictionary r;
+        r["movie_id"] = f.movie_id;
+        r["project_id"] = f.project_id;
+        r["title"] = to_godot(f.title);
+        r["genre"] = to_godot(f.genre);
+        r["finished_at"] = f.finished_at;
+        r["earned_minor"] = f.earned_minor();
+        for (std::size_t k = 0; k < ac::kRightKinds; ++k)
+        {
+            const ac::FilmRight &x = f.rights[k];
+            Dictionary y;
+            y["state"] = to_godot(x.state);
+            y["holders"] = to_godot(x.holders);
+            y["deals"] = x.deals;
+            y["countries"] = x.countries;
+            y["offers"] = x.offers;
+            y["starts_at"] = maybe(x.starts_at);
+            y["until_at"] = maybe(x.until_at);
+            y["earned_minor"] = x.earned_minor;
+            r[String(ac::kRightKindCodes[k])] = y;
+        }
+        rights.push_back(r);
+    }
+    d["rights"] = rights;
+    Dictionary sum, earned;
+    std::int64_t all = 0;
+    for (std::size_t k = 0; k < ac::kRightKinds; ++k)
+    {
+        earned[String(ac::kRightKindCodes[k])] = s.sum.earned_minor[k];
+        all += s.sum.earned_minor[k];
+    }
+    sum["earned"] = earned;
+    sum["earned_minor"] = all;
+    sum["year_minor"] = s.sum.year_minor;
+    sum["coming_minor"] = s.sum.coming_minor;
+    sum["running"] = s.sum.running;
+    sum["signed_ever"] = s.sum.signed_ever;
+    sum["offers"] = s.sum.offers;
+    sum["ending"] = s.sum.ending;
+    Array years;
+    for (const auto &y : s.sum.years)
+    {
+        Dictionary x;
+        x["year"] = y.first;
+        x["earned_minor"] = y.second;
+        years.push_back(x);
+    }
+    sum["years"] = years;
+    d["rights_sum"] = sum;
+    return d;
+}
+
+Array GreenlightCareer::get_film_badges(int64_t movie_id)
+{
+    std::vector<ac::FilmBadge> badges;
+    std::string error;
+    if (runtime_) runtime_->film_badges_for_player(movie_id, badges, error);
+    return badge_list(badges);
 }
 
 Dictionary GreenlightCareer::get_film_finance(int64_t project_id)

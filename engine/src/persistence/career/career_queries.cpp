@@ -78,6 +78,13 @@ namespace greenlight::persistence::career
                    " AND +vr.status IN('playing','completed') AND vm.status IN('playing','ended'))";
         }
 
+        /** T7.17 the day a film first came to cinemas, before the career or in it. */
+        std::string opened_of(const std::string& film)
+        {
+            return "COALESCE((SELECT oh.released_at FROM historical_release oh WHERE oh.movie_id=" + film + "),(SELECT rn.release_at FROM release_run rn WHERE rn.movie_id=" + film +
+                   " AND rn.kind='original' AND rn.status IN('playing','completed')))";
+        }
+
         struct QuerySpec
         {
             std::string select;
@@ -2596,6 +2603,114 @@ namespace greenlight::persistence::career
                 q.tiebreak = "y.year";
                 return true;
             }
+            if (r.kind == "studio_board")
+            {
+                // T7.17: every studio that is open, with its place by each measure, as it stands today. All of it is public.
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
+                std::int64_t now_minute = 0;
+                if (!conn.query_int64("SELECT current_minute FROM career WHERE id=1;", now_minute)) return fail(error_message, conn.last_error());
+                const std::string year = std::to_string(core::calendar::minute_from_date(core::calendar::CivilDate{core::calendar::date_from_minute(now_minute).year, 1U, 1U}));
+                const std::string films =
+                    "(SELECT p.lead_company_id AS studio,count(*) AS films,sum(x.admissions) AS admissions,sum(x.total) AS total,sum(x.cents) AS cents,max(x.total) AS best,x.movie_id AS best_movie_id FROM "
+                    "(SELECT movie_id,sum(admissions) AS admissions,sum(total) AS total,sum(cents) AS cents FROM " + all.runs("1", "1") + " GROUP BY movie_id) x "
+                    "JOIN movie mv ON mv.id=x.movie_id JOIN project p ON p.id=mv.project_id GROUP BY p.lead_company_id)";
+                // What was sold since the new year. A run that began this year sold all of it now; of an older one only the days count.
+                const std::string this_year =
+                    "(SELECT u.studio,sum(u.admissions) AS admissions,CAST(round(sum(u.gross)) AS INTEGER) AS total FROM ("
+                    "SELECT lr.producer_id AS studio,rm.admissions_total AS admissions,rm.gross_total_minor*" + all.tables.home_rate + " AS gross FROM release_run lr JOIN release_market rm ON rm.run_id=lr.id "
+                    "WHERE lr.release_at>=" + year + " AND +lr.status IN('playing','completed') "
+                    "UNION ALL SELECT lr.producer_id,s.admissions,s.gross_minor*" + all.home_rate_of("s.market_id") + " FROM release_run lr JOIN show_day s ON s.run_id=lr.id "
+                    "WHERE lr.release_at<" + year + " AND (lr.status='playing' OR lr.ended_at>=" + year + ") AND s.day>=" + year + " AND s.recognized_at IS NOT NULL) u GROUP BY u.studio)";
+                const std::string scores =
+                    "(SELECT p.lead_company_id AS studio,count(*) AS scored,CAST(round(avg(h.audience_score)*10) AS INTEGER) AS score FROM public_release h JOIN movie mv ON mv.id=h.movie_id JOIN project p ON p.id=mv.project_id GROUP BY p.lead_company_id)";
+                const std::string prizes = "(SELECT n.company_id AS studio,count(*) AS prizes FROM award_result ar JOIN award_nomination n ON n.id=ar.nomination_id GROUP BY n.company_id)";
+                // Whoever has nothing yet has no place either: otherwise everybody would be the first by prizes on the first day.
+                const auto place = [](const std::string& column, const std::string& name) { return ",CASE WHEN t." + column + ">0 THEN rank() OVER (ORDER BY t." + column + " DESC) END AS " + name + "_place"; };
+                const auto by = [](const std::string& name) { return "(b." + name + "_place IS NULL),b." + name + "_place"; };
+                const std::string enough = std::to_string(kScoredFilms);
+                q.select = "b.*";
+                q.from =
+                    "(SELECT t.*" + place("total_minor", "total") + place("year_minor", "year") + place("admissions", "tickets") + place("films", "films") + place("best_minor", "best") + place("prizes", "prizes") +
+                    place("reputation", "reputation") + ",CASE WHEN t.scored>=" + enough + " THEN rank() OVER (PARTITION BY t.scored>=" + enough + " ORDER BY t.score DESC) END AS score_place,"
+                    "count(*) OVER () AS studios,sum(t.scored>=" + enough + ") OVER () AS scored_studios FROM (SELECT co.id,co.name,(co.id=" + player + ") AS is_mine,co.home_market_id AS market_id,mk.code AS market_code,mk.name AS market_name,co.founded_at,"
+                    "co.reputation,COALESCE(f.films,0) AS films,COALESCE(f.admissions,0) AS admissions,COALESCE(f.total,0) AS total_minor,COALESCE(f.cents,0) AS total_cents,COALESCE(f.best,0) AS best_minor,f.best_movie_id,"
+                    "(SELECT bm.title FROM movie bm WHERE bm.id=f.best_movie_id) AS best_title,COALESCE(y.total,0) AS year_minor,COALESCE(y.admissions,0) AS year_admissions,"
+                    "(SELECT count(*) FROM release_run o WHERE o.producer_id=co.id AND o.kind='original' AND o.release_at>=" + year + " AND o.status IN('playing','completed')) AS year_films,"
+                    "COALESCE(s.scored,0) AS scored,s.score,COALESCE(w.prizes,0) AS prizes,(SELECT ly.place FROM studio_year ly WHERE ly.company_id=co.id AND ly.admissions>0 AND ly.year=(SELECT max(z.year) FROM studio_year z)) AS last_place,"
+                    + all.currency() + " AS currency_code FROM company co JOIN company_role ro ON ro.company_id=co.id AND ro.role='studio' JOIN market mk ON mk.id=co.home_market_id LEFT JOIN " + films + " f ON f.studio=co.id LEFT JOIN " +
+                    this_year + " y ON y.studio=co.id LEFT JOIN " + scores + " s ON s.studio=co.id LEFT JOIN " + prizes + " w ON w.studio=co.id WHERE co.status='active') t) b";
+                q.count_from = "(SELECT co.id,co.name,co.home_market_id AS market_id FROM company co JOIN company_role ro ON ro.company_id=co.id AND ro.role='studio' WHERE co.status='active') b";
+                if (r.market_id > 0) add_int_filter(q, "b.market_id=?", r.market_id);
+                if (r.entity_id > 0) add_int_filter(q, "b.id=?", r.entity_id);
+                add_text_filter(q, "b.name", r.text);
+                q.sorts = {{"total", by("total")}, {"year", by("year")}, {"tickets", by("tickets")}, {"films", by("films")}, {"best", by("best")}, {"score", by("score")},
+                           {"prizes", by("prizes")}, {"reputation", by("reputation")}, {"name", "b.name COLLATE NOCASE"}};
+                q.default_sort = "total";
+                q.tiebreak = "b.total_minor DESC,b.id";
+                return true;
+            }
+            if (r.kind == "studio_films")
+            {
+                // T7.17: the films of one studio that were in cinemas (entity_id; none: the player's), or one film (role "film"), with everything that can earn them a badge.
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
+                if (r.role == "film" && r.entity_id <= 0) return fail(error_message, "studio_films requires entity_id (movie).");
+                const std::string which = r.role == "film" ? "=" + std::to_string(r.entity_id)
+                                                           : " IN(SELECT m1.id FROM project p1 JOIN movie m1 ON m1.project_id=p1.id WHERE p1.lead_company_id=" + (r.entity_id > 0 ? std::to_string(r.entity_id) : player) + ")";
+                const std::string films =
+                    "(SELECT v.movie_id,sum(v.admissions) AS admissions,sum(v.total) AS total,sum(v.cents) AS cents,max(v.countries) AS countries," + opened_of("v.movie_id") + " AS opened_at FROM " +
+                    all.runs("k.movie_id" + which, "lr.movie_id" + which) + " v GROUP BY v.movie_id)";
+                q.select =
+                    "x.movie_id AS id,x.movie_id,mv.project_id,mv.title,mv.genre_code AS genre,mv.second_genre_code AS second_genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,p.lead_company_id AS studio_id,"
+                    "x.opened_at AS opened_at,x.total AS total_minor,x.cents AS total_cents," + all.currency() + " AS total_currency,x.admissions,x.countries,"
+                    "COALESCE(lr.status='playing',0) AS playing,lr.id AS run_id,lr.ended_at,lr.verdict,EXISTS(SELECT 1 FROM release_run b WHERE b.movie_id=x.movie_id AND b.kind='re_release' AND b.status='playing') AS back_now,"
+                    "(SELECT count(*) FROM release_run b WHERE b.movie_id=x.movie_id AND b.kind='re_release' AND b.status IN('playing','completed')) AS returns,"
+                    "(SELECT min(b.release_at) FROM release_run b WHERE b.movie_id=x.movie_id AND b.kind='re_release' AND b.status IN('playing','completed')) AS returned_at,"
+                    "(SELECT max(bk.tickets) FROM booking_milestone bk WHERE bk.run_id=lr.id) AS advance,(SELECT max(bk.reached_at) FROM booking_milestone bk WHERE bk.run_id=lr.id) AS advance_at,"
+                    "(SELECT h.audience_score FROM public_release h WHERE h.movie_id=x.movie_id) AS audience_score,(SELECT CAST(avg(v.score) AS INTEGER) FROM press_review v WHERE v.movie_id=x.movie_id) AS critics,"
+                    "(SELECT max(v.published_at) FROM press_review v WHERE v.movie_id=x.movie_id) AS reviewed_at,"
+                    "(SELECT count(*) FROM award_nomination n JOIN award_category c ON c.id=n.category_id WHERE n.movie_id=x.movie_id AND c.code<>'jury_prize') AS nominations,"
+                    "(SELECT count(*) FROM award_nomination n JOIN award_result ar ON ar.nomination_id=n.id WHERE n.movie_id=x.movie_id) AS prizes,"
+                    "(SELECT max(ar.finalized_at) FROM award_nomination n JOIN award_result ar ON ar.nomination_id=n.id WHERE n.movie_id=x.movie_id) AS prized_at,"
+                    "(SELECT group_concat(w.name, ', ') FROM (SELECT c.name||', '||b.name||' '||e.edition AS name FROM award_nomination n JOIN award_result ar ON ar.nomination_id=n.id JOIN award_category c ON c.id=n.category_id "
+                    "JOIN award_event e ON e.id=c.award_event_id JOIN award_body b ON b.id=e.body_id WHERE n.movie_id=x.movie_id AND c.code IN('best_film','grand_prize') ORDER BY ar.finalized_at,ar.category_id) w) AS best_prizes,"
+                    "(SELECT count(*) FROM award_nomination n JOIN award_result ar ON ar.nomination_id=n.id JOIN award_category c ON c.id=n.category_id WHERE n.movie_id=x.movie_id AND c.code IN('best_film','grand_prize')) AS best_prize_count,"
+                    "f.name AS franchise_name,ff.relation";
+                q.count_from = "(SELECT k.movie_id FROM run_collection k WHERE k.movie_id" + which + " UNION SELECT lr.movie_id FROM release_run lr JOIN release_market rm ON rm.run_id=lr.id WHERE lr.status='playing' AND lr.movie_id" + which +
+                               ") x JOIN movie mv ON mv.id=x.movie_id";
+                q.from = films + " x JOIN movie mv ON mv.id=x.movie_id JOIN project p ON p.id=mv.project_id JOIN genre g ON g.code=mv.genre_code LEFT JOIN release_run lr ON lr.movie_id=x.movie_id AND lr.kind='original' AND lr.status IN('playing','completed') "
+                         "LEFT JOIN franchise_film ff ON ff.project_id=p.id LEFT JOIN franchise f ON f.id=ff.franchise_id";
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"total", "x.total"}, {"opened", "x.opened_at"}, {"title", "mv.title COLLATE NOCASE"}, {"admissions", "x.admissions"}, {"score", "audience_score"}, {"prizes", "prizes"}};
+                q.default_sort = "total";
+                q.default_ascending = false;
+                q.tiebreak = "x.movie_id";
+                return true;
+            }
+            if (r.kind == "studio_countries")
+            {
+                // T7.17: what a studio's films sold in each country, ever (entity_id; none: the player's). One kind of money: at the rates of today.
+                Collections all;
+                if (!all.read(conn, error_message)) return false;
+                const std::string studio = r.entity_id > 0 ? std::to_string(r.entity_id) : player;
+                const std::string sold =
+                    "(SELECT u.market_id,u.movie_id,sum(u.admissions) AS admissions,sum(u.gross) AS gross FROM ("
+                    "SELECT rm.market_id,lr.movie_id,rm.admissions_total AS admissions,rm.gross_total_minor AS gross FROM release_run lr JOIN release_market rm ON rm.run_id=lr.id AND rm.status IN('playing','ended') "
+                    "WHERE lr.producer_id=" + studio + " AND +lr.status IN('playing','completed') "
+                    "UNION ALL SELECT h.market_id,h.movie_id,h.admissions,h.gross_minor FROM project p JOIN movie mv ON mv.project_id=p.id JOIN historical_release h ON h.movie_id=mv.id WHERE p.lead_company_id=" + studio + ") u GROUP BY u.market_id,u.movie_id)";
+                q.select =
+                    "x.market_id,mk.code AS market_code,mk.name AS market_name,(mk.id=hco.home_market_id) AS is_home,x.films,x.admissions,x.gross AS gross_minor,mk.currency_code,"
+                    "CAST(round(x.gross*" + all.home_rate_of("x.market_id") + ") AS INTEGER) AS worth_minor," + all.currency() + " AS worth_currency,x.best_movie_id,mv.title AS best_title";
+                q.from = "(SELECT market_id,count(*) AS films,sum(admissions) AS admissions,sum(gross) AS gross,max(gross) AS best,movie_id AS best_movie_id FROM " + sold +
+                         " GROUP BY market_id) x JOIN market mk ON mk.id=x.market_id JOIN movie mv ON mv.id=x.best_movie_id " + std::string(kHomeMoney);
+                q.where.push_back("x.admissions>0");
+                q.sorts = {{"worth", "worth_minor"}, {"admissions", "x.admissions"}, {"films", "x.films"}, {"market", "x.market_id"}};
+                q.default_sort = "worth";
+                q.default_ascending = false;
+                q.tiebreak = "x.market_id";
+                return true;
+            }
             // ---------------------------------------------------------------- T5 profiles (public facts only)
             if (r.kind == "movie_profile")
             {
@@ -2849,6 +2964,47 @@ namespace greenlight::persistence::career
             }
             return fail(error_message, "Unknown query kind: " + r.kind);
         }
+    }
+
+    bool read_film_places(SqliteConnection& reader, std::map<std::int64_t, FilmPlace>& out, std::string* error_message)
+    {
+        // Sorted here and not in the database: there every film would carry all its figures through two sorts.
+        out.clear();
+        Collections all;
+        if (!all.read(reader, error_message)) return false;
+        struct Film
+        {
+            std::int64_t movie, total;
+            std::int32_t year;
+        };
+        std::vector<Film> films;
+        const std::string sql = "SELECT v.movie_id,sum(v.total)," + opened_of("v.movie_id") + " FROM " + all.runs("1", "1") + " v GROUP BY v.movie_id;";
+        auto st = reader.prepare(sql.c_str());
+        bool has_row = false, done = false;
+        if (!st.is_valid()) return fail(error_message, reader.last_error());
+        while (st.step(has_row, done) && has_row) films.push_back(Film{st.column_int64(0), st.column_int64(1), core::calendar::date_from_minute(st.column_int64(2)).year});
+        if (!done) return fail(error_message, st.last_error());
+        std::sort(films.begin(), films.end(), [](const Film& a, const Film& b) { return a.total != b.total ? a.total > b.total : a.movie < b.movie; });
+        struct Year
+        {
+            std::int64_t films = 0, place = 0, total = -1;
+        };
+        std::map<std::int32_t, Year> years;
+        std::int64_t place = 0, total = -1, n = 0;
+        for (const Film& f : films)
+        {
+            // Films that collected the same share a place.
+            ++n;
+            if (f.total != total) place = n;
+            total = f.total;
+            Year& y = years[f.year];
+            ++y.films;
+            if (f.total != y.total) y.place = y.films;
+            y.total = f.total;
+            out[f.movie] = FilmPlace{f.year, place, static_cast<std::int64_t>(films.size()), y.place, 0};
+        }
+        for (auto& entry : out) entry.second.year_films = years[entry.second.year].films;
+        return true;
     }
 
     QueryPage query_page(SqliteConnection& reader, const PageRequest& request)

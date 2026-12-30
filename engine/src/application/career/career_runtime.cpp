@@ -3,6 +3,7 @@
 #include "../../core/platform/utf8_path.h"
 #include <chrono>
 #include <future>
+#include <map>
 #include <utility>
 
 namespace greenlight::application::career
@@ -695,6 +696,30 @@ namespace greenlight::application::career
     {
         std::lock_guard<std::mutex> lock(reader_mutex_);
         return with_books_locked([&](SqliteConnection& conn, std::int64_t now, std::string* e) { return books_.film(conn, project_id, now, out, e); }, error);
+    }
+
+    bool CareerRuntime::my_studio_for_player(MyStudio& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!read_for_player_locked([&](SqliteConnection& c, std::int64_t player, std::int64_t now, std::string* e) { return my_studio(c, player, now, out, e); }, error)) return false;
+        std::vector<FilmFinance> money;
+        if (!with_books_locked([&](SqliteConnection& conn, std::int64_t, std::string* e) { return books_.films(conn, money, e); }, error)) return false;
+        std::map<std::int64_t, const FilmFinance*> by_project;
+        for (const FilmFinance& f : money) by_project.emplace(f.project_id, &f);
+        for (StudioFilm& f : out.films)
+        {
+            const auto m = by_project.find(f.project_id);
+            if (m == by_project.end()) continue;
+            f.income_minor = m->second->income_minor;
+            f.cost_minor = m->second->cost_minor;
+        }
+        return true;
+    }
+
+    bool CareerRuntime::film_badges_for_player(std::int64_t movie_id, std::vector<FilmBadge>& out, std::string& error)
+    {
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        return read_for_player_locked([&](SqliteConnection& c, std::int64_t, std::int64_t, std::string* e) { return film_badges(c, movie_id, out, e); }, error);
     }
 
     bool CareerRuntime::finance_months_for_player(std::vector<FinanceMonth>& out, std::string& error)

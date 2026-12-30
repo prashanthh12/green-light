@@ -13,6 +13,7 @@ class Ring extends Control:
 	var value := 0
 	var known := true
 	var shown := 1.0 # how much of it has been filled so far
+	var words := "" # instead of the score
 
 	func _draw() -> void:
 		var r := minf(size.x, size.y) * 0.5 - 4.0
@@ -22,7 +23,7 @@ class Ring extends Control:
 		if known and value * shown > 0.0:
 			draw_arc(mid, r - 1.0, -PI * 0.5, -PI * 0.5 + TAU * clampf(value * shown / 100.0, 0.0, 1.0), 64, CareerTheme.ICE_PASS, 5.0, true)
 		var font := CareerTheme.display_font()
-		var text := str(roundi(value * shown)) if known else "-"
+		var text := words if words != "" else (str(roundi(value * shown)) if known else "-")
 		var points := int(r * 0.95)
 		var wide := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, points).x
 		draw_string(font, Vector2(mid.x - wide * 0.5, mid.y + points * 0.35), text, HORIZONTAL_ALIGNMENT_LEFT, -1, points, CareerTheme.TEXT_PRIMARY)
@@ -37,6 +38,15 @@ func grow() -> void:
 	create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).tween_method(func(part: float) -> void:
 		ring.shown = part
 		ring.queue_redraw(), 0.0, 1.0, 0.9)
+
+
+## So many of so many: the number is what has been done.
+static func part(p_caption: String, done: int, of: int, note: String, width: float = 78.0) -> VBoxContainer:
+	var v := make(p_caption, roundi(done * 100.0 / maxi(1, of)), note, width)
+	var ring: Ring = v.get_child(0)
+	ring.words = str(done)
+	ring.accessibility_name = "%s: %d of %d" % [p_caption, done, of]
+	return v
 
 
 static func make(p_caption: String, p_score: int, note: String, width: float = 78.0, known: bool = true) -> VBoxContainer:

@@ -232,6 +232,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Making a film is shown as one way of seven steps, from the idea to the cinemas; films have their picture on every page about them, everybody has a face, and a release is planned on a calendar and a map (T7.15) | Asked for by the owner (2026-12-28); implemented, the look awaits approval |
 | Talents can be filtered by age and by what they earned in their career; an audition gives a lasting result that says how well somebody fits the part; every film leads to its profile, which shows its whole life (T7.16) | Asked for by the owner (2026-12-28); implemented with provisional numbers (ADR 0040) |
 | Tickets are split 45% cinemas, 5% distributor, 50% studio after ticket tax (T7.16) | **Decided by the owner (2026-12-28)** (ADR 0040) |
+| One page for the player's studio: its films with badges, its rank among all studios, goals with the day they were reached, box office and rights; goals bring no advantage (T7.17) | Asked for by the owner (2026-12-29); implemented with provisional targets (ADR 0041) |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |

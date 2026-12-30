@@ -114,6 +114,13 @@ const TOPICS := [
 		"- Next steps lists what you can do now. The button beside each one opens the right place.",
 		"- An amber sign means that something is urgent.",
 		"- Reputation goes up with films that people and juries like and down with flops. With a good name people sign more easily, and the bank lends more."]},
+	{"key": "My Studio", "title": "My Studio", "group": "The pages", "page": "My Studio", "text": [
+		"Everything that belongs to your studio in one place. The picture of your studio at the top left opens it too.",
+		"- Films shows every film you have brought to cinemas, what it collected and what it can be proud of.",
+		"- Rank compares you with all studios. Press one of the figures to compare by something else, and a studio to read about it.",
+		"- Achievements are goals with several levels. They bring no money and no advantage; they tell the story of your studio. A place among the studios counts only in the better half of the table.",
+		"- Box Office shows your ticket sales by year, country, film and genre.",
+		"- Rights shows who may use which film and until when. Press a right to sell it or to answer an offer."]},
 	{"key": "Inbox", "title": "Inbox", "group": "The pages", "page": "Inbox", "text": [
 		"Everything that is written to you: answers to offers, reports, reviews, requests and warnings.",
 		"- Bold mail has not been read yet.",

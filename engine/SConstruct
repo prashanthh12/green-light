@@ -86,6 +86,7 @@ sources += [
     "src/application/career/dubbing.cpp",
     "src/application/career/film_dates.cpp",
     "src/application/career/talent_earnings.cpp",
+    "src/application/career/my_studio.cpp",
     "src/application/career/talent_wishes.cpp",
     "src/application/career/film_shares.cpp",
     "src/application/career/businesses.cpp",

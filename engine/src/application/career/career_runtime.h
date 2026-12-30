@@ -23,6 +23,7 @@
 #include "franchises.h"
 #include "rereleases.h"
 #include "media.h"
+#include "my_studio.h"
 #include "streaming_rights.h"
 #include "release_operations.h"
 
@@ -174,6 +175,10 @@ namespace greenlight::application::career
         bool finance_forecast_for_player(FinanceForecast& out, std::string& error);
         /** Income and expenses of every month since the beginning. */
         bool finance_months_for_player(std::vector<FinanceMonth>& out, std::string& error);
+        /** T7.17 the player's films, goals and rights in one report, with what the books say about each film. */
+        bool my_studio_for_player(MyStudio& out, std::string& error);
+        /** T7.17 what any film can be proud of. */
+        bool film_badges_for_player(std::int64_t movie_id, std::vector<FilmBadge>& out, std::string& error);
         /** T7.4 what a new company would cost: a kind, a country (0: at home) and a size (0: the smallest). */
         bool founding_for_player(BusinessKind kind, std::int64_t market_id, std::int64_t size, FoundingQuote& out, std::string& error);
         /** T7.4 the companies the studio owns or owned. */

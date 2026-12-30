@@ -6,6 +6,7 @@ extends RefCounted
 
 const SHAPES := {
 	"home": "<path d='M4 11 12 4l8 7v8.5H4z'/><path d='M9.5 19.5v-5h5v5'/>",
+	"my_studio": "<path d='M4.5 20V9.5l7.5-3 7.5 3V20z'/><path d='M9.5 20v-5.5h5V20M12 6.5V2.5M12 3h4.2l-1.2 1.4 1.2 1.4H12M7.3 12h.1M16.6 12h.1'/>",
 	"inbox": "<rect x='3.5' y='5.5' width='17' height='13' rx='1.5'/><path d='m4 7 8 6 8-6'/>",
 	"calendar": "<rect x='4' y='5.5' width='16' height='14' rx='1.5'/><path d='M4 10h16M8.5 3.5v4M15.5 3.5v4'/>",
 	"news": "<path d='M4 5h12.5v12.8a1.8 1.8 0 0 0 1.8 1.8H5.8A1.8 1.8 0 0 1 4 17.8z'/><path d='M16.5 9H20v8.8a1.8 1.8 0 0 1-3.5 0M7 8.5h6.5v3.3H7zM7 15h6.5'/>",

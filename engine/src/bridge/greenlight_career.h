@@ -98,6 +98,8 @@ namespace godot
         Dictionary get_film_finance(int64_t project_id);
         Dictionary get_finance_forecast();
         Dictionary get_finance_months();
+        Dictionary get_my_studio();
+        Array get_film_badges(int64_t movie_id);
         Dictionary get_businesses();
         Dictionary get_founding_quote(const String &role, int64_t market_id, int64_t size);
         int64_t submit_export(const String &destination_path);

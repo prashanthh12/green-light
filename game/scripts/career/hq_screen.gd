@@ -34,11 +34,13 @@ const FilmPoster = preload("res://components/film_poster.gd")
 const StageTrack = preload("res://components/stage_track.gd")
 
 const IndustryPage = preload("res://scripts/career/industry_page.gd")
+const MyStudioPage = preload("res://scripts/career/my_studio_page.gd")
 const BarStrip = preload("res://components/bar_strip.gd")
 
+const GOAL_LOOK_MS := 40.0 # a look at the goals that takes longer is not taken after every step
 const LOW_ROOM_BYTES := 200 * 1024 * 1024 # Home warns below this
 
-const PAGES := ["Home", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Wishlist", "Film Library", "Finances"]
+const PAGES := ["Home", "My Studio", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Wishlist", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const ADVANCES := ["hour", "day", "week", "month", "event"] # Ctrl+1 to Ctrl+5
@@ -119,6 +121,14 @@ var settings_btn: Button
 var _leave: ConfirmationDialog
 var _unread_before := 0
 var _page_idx: int = 0
+var _my_studio = null
+var _studio_report: Dictionary = {}
+var _studio_state := ""
+var _studio_cost_ms := 0.0
+var _goals_before: Dictionary = {}
+var _goals_year := ""
+var _goals_unseen := 0
+var _goal_badge: Label
 var _tables: Array = []
 var _advance_buttons: Array = []
 var _pause_mail: CheckBox
@@ -177,6 +187,8 @@ func setup(p_app) -> void:
 	app.settings_changed.connect(_on_settings)
 	_on_snapshot(client.snapshot)
 	show_page(0)
+	_goals_before = _goals_now()
+	_goals_year = String(_summary().get("current", {}).get("date", "")).substr(0, 4)
 
 
 func _summary() -> Dictionary:
@@ -241,7 +253,7 @@ func _build_rail() -> Control:
 	brand.add_theme_constant_override("separation", 10)
 	box.add_child(brand)
 	_crest = CrestArt.rect("", 44)
-	brand.add_child(_crest)
+	brand.add_child(CareerTheme.pressable(_crest, func() -> void: open_my_studio(""), "Open My Studio"))
 	var who := VBoxContainer.new()
 	who.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	who.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -292,7 +304,11 @@ func _build_rail() -> Control:
 	_mail_badge.offset_right = -8
 	_mail_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_mail_badge.visible = false
-	_nav_buttons[1].add_child(_mail_badge)
+	_nav_buttons[PAGES.find("Inbox")].add_child(_mail_badge)
+	_goal_badge = _mail_badge.duplicate()
+	_goal_badge.add_theme_stylebox_override("normal", CareerTheme.make_box(CareerTheme.ICE_PASS, CareerTheme.CLEAR, 0, 9, 7, 1))
+	_goal_badge.add_theme_color_override("font_color", CareerTheme.BG_BASE)
+	_nav_buttons[PAGES.find("My Studio")].add_child(_goal_badge)
 
 	box.add_child(HSeparator.new())
 	var foot := VBoxContainer.new()
@@ -520,11 +536,13 @@ func show_page(idx: int) -> void:
 	_wishlist = null
 	_awards = null
 	_news = null
+	_my_studio = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
 	match PAGES[_page_idx]:
 		"Home": _page_home(_scrolled(page))
+		"My Studio": _page_my_studio(page)
 		"Inbox": _page_inbox(page)
 		"Calendar": _page_calendar(page)
 		"News": _page_news(page)
@@ -584,7 +602,7 @@ func _home_market_id() -> int:
 
 
 func _refresh_page() -> void:
-	if _page_idx == 0 or _page_idx == 2:
+	if current_page_name() in ["Home", "Calendar"]:
 		show_page(_page_idx)
 		return
 	# Detail panes rebuild their tables; drop any that have been freed since.
@@ -617,6 +635,8 @@ func _refresh_page() -> void:
 		_awards.refresh()
 	if _news != null and is_instance_valid(_news):
 		_news.refresh()
+	if _my_studio != null and is_instance_valid(_my_studio):
+		_my_studio.refresh()
 	if _industry != null and is_instance_valid(_industry):
 		_industry.refresh()
 	if _year_strip != null and is_instance_valid(_year_strip):
@@ -1660,6 +1680,73 @@ func open_streaming(movie_id: int) -> void:
 	show_page_named("Streaming")
 
 
+func _page_my_studio(page: VBoxContainer) -> void:
+	_my_studio = MyStudioPage.new()
+	page.add_child(_my_studio)
+	_my_studio.setup(self)
+	_goals_unseen = 0
+	_goal_badge.visible = false
+
+
+func my_studio():
+	return _my_studio
+
+
+## Opens My Studio, at one of its tabs.
+func open_my_studio(tab: String) -> void:
+	if _my_studio == null:
+		show_page_named("My Studio")
+	if tab != "":
+		_my_studio.show_tab(tab)
+
+
+## What the engine says about the studio of the player, read once for every state of the career.
+func my_studio_report() -> Dictionary:
+	var state := "%s/%d" % [_summary().get("uuid", ""), int(_summary().get("revision", -1))]
+	if _studio_state != state:
+		var began := Time.get_ticks_usec()
+		_studio_report = client.native.get_my_studio()
+		_studio_cost_ms = (Time.get_ticks_usec() - began) / 1000.0
+		_studio_state = state
+	return _studio_report
+
+
+# How many levels of each goal have been reached.
+func _goals_now() -> Dictionary:
+	var out := {}
+	for g in my_studio_report().get("goals", []):
+		out[String(g["code"])] = int(g["reached"])
+	return out
+
+
+# Goals reached since the last look, in one sentence, and their number beside
+# "My Studio". A look takes a few milliseconds; where a studio has made hundreds
+# of films it takes longer, and one look a year has to do.
+func _new_goals() -> String:
+	var year := String(_summary().get("current", {}).get("date", "")).substr(0, 4)
+	if _studio_cost_ms > GOAL_LOOK_MS and year == _goals_year and _my_studio == null:
+		return ""
+	_goals_year = year
+	var now := _goals_now()
+	var first := ""
+	var more := 0
+	for g in my_studio_report().get("goals", []):
+		var code := String(g["code"])
+		for i in range(int(_goals_before.get(code, now[code])), now[code]):
+			if first == "":
+				first = String(g["levels"][i]["text"])
+			else:
+				more += 1
+	_goals_before = now
+	if first == "":
+		return ""
+	if _my_studio == null:
+		_goals_unseen += 1 + more
+		_goal_badge.text = str(_goals_unseen)
+		_goal_badge.visible = true
+	return " Achievement: %s%s." % [first, "" if more == 0 else ", and %d more" % more]
+
+
 func _page_franchises(page: VBoxContainer) -> void:
 	_franchises = FranchisesPage.new()
 	page.add_child(_franchises)
@@ -2188,17 +2275,20 @@ func _on_advanced(r: Dictionary) -> void:
 		app.sounds.message("decision")
 	elif int(_summary().get("unread_inbox", 0)) > _unread_before:
 		app.sounds.message("mail")
+	var news := _new_goals()
+	var long := 3.5 if news == "" else 6.0
 	match status:
 		"completed":
-			pass
+			if news != "":
+				app.toast(news.strip_edges(), CareerTheme.ICE_PASS, long)
 		"paused_decision":
 			app.toast("A decision needs your attention (%s)." % date, CareerTheme.AMBER_WARN, 5.0)
-			show_page(1)
+			show_page_named("Inbox")
 		"paused_inbox":
-			app.toast("New mail arrived on %s." % date, CareerTheme.ICE_PASS)
-			show_page(1)
+			app.toast("New mail arrived on %s.%s" % [date, news], CareerTheme.ICE_PASS, long)
+			show_page_named("Inbox")
 		"cancelled":
-			app.toast("Stopped on %s." % date, CareerTheme.TEXT_PRIMARY)
+			app.toast("Stopped on %s.%s" % [date, news], CareerTheme.TEXT_PRIMARY, long)
 		_:
 			if String(r.get("error_code", "")) == "stale_revision":
 				app.toast("The career changed meanwhile - please try again.", CareerTheme.AMBER_WARN)

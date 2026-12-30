@@ -17,7 +17,7 @@ const PlaceCard = preload("res://components/place_card.gd")
 const LifeLine = preload("res://components/life_line.gd")
 const ScoreRing = preload("res://components/score_ring.gd")
 const StageTrack = preload("res://components/stage_track.gd")
-const WorldMap = preload("res://components/world_map.gd")
+const BadgeChip = preload("res://components/badge_chip.gd")
 const MoneyChart = preload("res://components/money_chart.gd")
 const WaterfallChart = preload("res://components/waterfall_chart.gd")
 const ShareBars = preload("res://components/share_bars.gd")
@@ -27,13 +27,13 @@ const RightsPage = preload("res://scripts/career/rights_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
 const Words = preload("res://scripts/career/film_words.gd")
+const CountryTakings = preload("res://scripts/career/country_takings.gd")
 
 const RUN_STATUS := {"planned": "Release planned", "booking": "CineBook selling", "playing": "In cinemas", "completed": "Run complete"}
 const VERDICTS := {"blockbuster": "Blockbuster", "hit": "Hit", "average": "Average", "flop": "Flop", "disaster": "Disaster"}
 const MONTHS := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 const WIDE := 860.0       # room for two things beside each other
 const LARGE := 1040.0     # and for a large head
-const MOST_COUNTRIES := 8 # in the ranking beside the map
 const MOST_FILMS := 7     # in a row of posters
 const MOST_COSTS := 8     # what the money was spent on
 const SHORT_COSTS := {"editions": "New editions and dubs", "ads_prints": "Prints of the return", "rights": "Borrowed characters"} # where the full name has no room
@@ -150,6 +150,9 @@ func _head() -> void:
 	about.add_child(what)
 	if m.get("logline") != null and String(m.get("logline")) != "":
 		about.add_child(CareerTheme.muted(String(m.get("logline")), 16))
+	var badges: Array = client.native.get_film_badges(movie_id)
+	if not badges.is_empty():
+		about.add_child(BadgeChip.row(badges, 8 if _wide else 5))
 	if m.get("released_at") == null and Words.making_step(String(m.get("stage", ""))) > 0:
 		about.add_child(StageTrack.steps(Words.MAKING, Words.making_step(String(m.get("stage", "")))))
 	var versions: PackedStringArray = []
@@ -383,43 +386,7 @@ func _weeks() -> Control:
 func _places(countries: Array) -> void:
 	if countries.size() < 2:
 		return
-	var pair := _pair()
-	var by_id := {}
-	var most := 1
-	var whole := 0
-	for r in countries:
-		by_id[int(r.get("market_id", 0))] = r
-		most = maxi(most, int(r.get("worth_minor", 0)))
-		whole += int(r.get("worth_minor", 0))
-	if WorldMap.knows(hq._markets.map(func(x: Dictionary) -> String: return String(x.get("code", "")))):
-		var map := WorldMap.make(false)
-		map.custom_minimum_size = Vector2(300, 270)
-		pair.add_child(map)
-		var lights: Array = []
-		for x in hq._markets:
-			var r: Dictionary = by_id.get(int(x.get("id", 0)), {})
-			lights.append({"id": int(x.get("id", 0)), "code": String(x.get("code", "")), "name": String(x.get("name", "")), "home": int(x.get("id", 0)) == int(hq._home_market_id()),
-				"state": WorldMap.AWAY if r.is_empty() else WorldMap.OPENS, "weight": float(int(r.get("worth_minor", 0))) / most,
-				"tip": "%s: %s" % [x.get("name", ""), "not shown there" if r.is_empty() else "%s, %s tickets" % [hq.home_money_short(int(r.get("worth_minor", 0))), PagedTable._group(int(r.get("lifetime_admissions", 0)))]]})
-		map.show_lights(lights)
-	else:
-		pair.columns = 1
-	var card := CareerTheme.panel()
-	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pair.add_child(card)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 8)
-	card.add_child(v)
-	v.add_child(CareerTheme.heading("Where people paid the most", 16))
-	var rows: Array = countries.slice(0, MOST_COUNTRIES if countries.size() > MOST_COUNTRIES + 1 else countries.size()).map(func(r: Dictionary) -> Dictionary: return {"name": String(r.get("market_name", "")), "value": int(r.get("worth_minor", 0))})
-	if countries.size() > rows.size():
-		var rest := 0
-		for r in countries.slice(rows.size()):
-			rest += int(r.get("worth_minor", 0))
-		rows.append({"name": "%d other countries" % (countries.size() - rows.size()), "value": rest, "head": false})
-	var bars := ShareBars.new()
-	v.add_child(bars)
-	bars.set_rows(rows, {"format": hq.home_money_short, "total": whole, "name_width": 150})
+	CountryTakings.add(_pair(), hq, countries, "lifetime_admissions", "Where people paid the most")
 
 
 # ----------------------------------------------------------- critics, prizes
