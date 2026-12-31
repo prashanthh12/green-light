@@ -760,7 +760,7 @@ namespace
 
     bool rr001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
+        CHECK(pc::latest_career_schema_version() == 31, "migration 031 is the latest");
         const fs::path root = fresh_dir("rr001");
         std::string uuid;
         std::uint64_t print = 0;
@@ -870,7 +870,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30, "upgraded to schema 30");
+        CHECK(scalar(c, "PRAGMA user_version;") == 31, "upgraded to schema 31");
         CHECK(text_scalar(c, digest) == before && run_digest(c, s->run) == first && !first.empty(), "every run, version, snapshot and entry is as it was");
         CHECK(scalar(c, "SELECT count(*) FROM release_run WHERE kind<>'original' OR marathon_id IS NOT NULL;") == 0 && scalar(c, "SELECT count(*) FROM release_market WHERE interest_bp<>10000;") == 0, "all of them first runs");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='legacy.monthly' AND state='pending';") == 1, "old films are looked at from now on");

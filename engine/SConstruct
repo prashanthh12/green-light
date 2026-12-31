@@ -84,6 +84,7 @@ sources += [
     "src/application/career/franchise_phases.cpp",
     "src/application/career/people_traits.cpp",
     "src/application/career/dubbing.cpp",
+    "src/application/career/coproductions.cpp",
     "src/application/career/film_dates.cpp",
     "src/application/career/talent_earnings.cpp",
     "src/application/career/my_studio.cpp",

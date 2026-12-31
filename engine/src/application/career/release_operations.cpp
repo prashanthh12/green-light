@@ -3,6 +3,7 @@
 #include "businesses.h"
 #include "film_collections.h"
 #include "film_plan.h"
+#include "coproductions.h"
 #include "crew.h"
 #include "dubbing.h"
 
@@ -525,26 +526,27 @@ namespace greenlight::application::career
             std::string budget_tier;
             std::int64_t home = 0; // where its studio is
             std::string second_genre;
+            std::int64_t partner_home = 0; // T7.19: where the studio is that pays a part of it
         };
 
         bool load_film(SqliteConnection& conn, std::int64_t project_id, std::optional<FilmInputs>& out, std::string* e)
         {
             out.reset();
             Sql q(conn,
-                "SELECT mv.id,v.id,v.runtime_minutes,v.language_code,mv.genre_code,mv.title,COALESCE((SELECT pl.budget_tier FROM project_plan pl WHERE pl.project_id=mv.project_id),''),(SELECT co.home_market_id FROM project p JOIN company co ON co.id=p.lead_company_id WHERE p.id=mv.project_id),COALESCE(mv.second_genre_code,'') FROM movie mv JOIN movie_version v ON v.movie_id=mv.id "
+                "SELECT mv.id,v.id,v.runtime_minutes,v.language_code,mv.genre_code,mv.title,COALESCE((SELECT pl.budget_tier FROM project_plan pl WHERE pl.project_id=mv.project_id),''),(SELECT co.home_market_id FROM project p JOIN company co ON co.id=p.lead_company_id WHERE p.id=mv.project_id),COALESCE(mv.second_genre_code,''),COALESCE((SELECT o.home_market_id FROM coproduction x JOIN company o ON o.id=x.partner_id WHERE x.project_id=mv.project_id AND x.started_at IS NOT NULL),0) FROM movie mv JOIN movie_version v ON v.movie_id=mv.id "
                 "WHERE mv.project_id=? AND v.state='approved' AND v.format='2d' ORDER BY v.id LIMIT 1;");
             q.i(project_id);
-            if (q.next()) out = FilmInputs{q.col_i(0), q.col_i(1), q.col_i(2), q.col_t(3), q.col_t(4), q.col_t(5), q.col_t(6), q.col_i(7), q.col_t(8)};
+            if (q.next()) out = FilmInputs{q.col_i(0), q.col_i(1), q.col_i(2), q.col_t(3), q.col_t(4), q.col_t(5), q.col_t(6), q.col_i(7), q.col_t(8), q.col_i(9)};
             return q.ok() ? true : q.fail_into(e);
         }
 
-        /** How much people care for films from elsewhere, whether they are subtitled or dubbed. `home` is where the studio is. */
-        std::int64_t foreign_taste(const std::string& language, std::int64_t home, const MarketParams& m)
+        /** How much people care for films from elsewhere, whether they are subtitled or dubbed. `home` is where the studio is, `partner` where its partner is, if it has one. */
+        std::int64_t foreign_taste(const std::string& language, std::int64_t home, std::int64_t partner, const MarketParams& m)
         {
             if (!m.realistic) return 10000;
-            if (language == m.language) return home == m.id ? 10000 : m.same_language_bp;
             const std::int64_t travels = m.by_country ? language_travels_bp(language) : kNotEnglishBp;
-            return m.openness_bp * (language == kWorldLanguage ? 10000 : travels) / 10000;
+            const std::int64_t taste = language == m.language ? (home == m.id ? 10000 : m.same_language_bp) : m.openness_bp * (language == kWorldLanguage ? 10000 : travels) / 10000;
+            return partner == m.id ? partner_taste(taste) : taste;
         }
 
         /** Distributors dub an event themselves. */
@@ -559,7 +561,7 @@ namespace greenlight::application::career
 
         std::int64_t language_factor(const FilmInputs& film, const MarketParams& m, const FilmSize& size, bool dubbed)
         {
-            const std::int64_t taste = foreign_taste(film.language, film.home, m);
+            const std::int64_t taste = foreign_taste(film.language, film.home, film.partner_home, m);
             return film.language == m.language ? taste : followers_bp(m, size, dubbed) * taste / 10000;
         }
 
@@ -863,13 +865,13 @@ namespace greenlight::application::career
         if (m == markets.end() || !m->second.realistic) return true;
         MoneyByMarket money;
         if (!load_market_money(conn, money, e)) return false;
-        Sql q(conn, "SELECT mv.language_code,COALESCE(pl.budget_tier,''),co.home_market_id FROM movie mv JOIN project p ON p.id=mv.project_id JOIN company co ON co.id=p.lead_company_id "
+        Sql q(conn, "SELECT mv.language_code,COALESCE(pl.budget_tier,''),co.home_market_id,COALESCE((SELECT o.home_market_id FROM coproduction x JOIN company o ON o.id=x.partner_id WHERE x.project_id=mv.project_id AND x.started_at IS NOT NULL),0) FROM movie mv JOIN project p ON p.id=mv.project_id JOIN company co ON co.id=p.lead_company_id "
                     "LEFT JOIN project_plan pl ON pl.project_id=p.id WHERE mv.id=?;");
         q.i(movie_id);
         if (q.next())
         {
             reach_bp = size_in(q.col_t(1), q.col_i(2), market_id, money).reach_bp;
-            taste_bp = foreign_taste(q.col_t(0), q.col_i(2), m->second);
+            taste_bp = foreign_taste(q.col_t(0), q.col_i(2), q.col_i(3), m->second);
         }
         return q.ok() ? true : q.fail_into(e);
     }
@@ -993,8 +995,9 @@ namespace greenlight::application::career
             studio_detail::CompanyInfo c;
             if (!studio_detail::load_project(conn, project_id, p, e)) return false;
             if (p.id == 0) return true;
-            if (!studio_detail::load_company(conn, p.company_id, c, e)) return false;
-            film = FilmInputs{0, 0, kDubUsualMinutes, p.language, p.genre, p.title, p.budget_tier, c.home_market_id, p.second_genre};
+            std::int64_t partner = 0;
+            if (!studio_detail::load_company(conn, p.company_id, c, e) || !partner_home(conn, project_id, partner, e)) return false;
+            film = FilmInputs{0, 0, kDubUsualMinutes, p.language, p.genre, p.title, p.budget_tier, c.home_market_id, p.second_genre, partner};
         }
         std::map<std::int64_t, MarketParams> markets;
         std::map<std::int64_t, std::vector<Circuit>> circuits;
@@ -1018,7 +1021,7 @@ namespace greenlight::application::career
             d.event = is_event(size);
             d.subtitled_bp = followers_bp(m, size, false);
             d.dubbed_bp = followers_bp(m, size, true);
-            const std::int64_t taste = foreign_taste(film->language, film->home, m), pull = others_pull(m, lately[id]);
+            const std::int64_t taste = foreign_taste(film->language, film->home, film->partner_home, m), pull = others_pull(m, lately[id]);
             std::int64_t with = 0, without = 0;
             if (!runs.empty())
             {
@@ -2429,6 +2432,17 @@ namespace greenlight::application::career
                         if (!l.wished) continue;
                         t.notify(t.ectx.state().player_company_id, "wish.speciality", l.name + " is now at home in " + l.genre_name + " films",
                                  "Audiences liked several " + l.genre_name + " films with " + l.name + ", who is on your wishlist. In such a film they now work a little better than elsewhere.", "{\"person_id\":" + num(l.person_id) + "}");
+                    }
+                }
+                {
+                    PartnerVerdict partner; // T7.19: whoever paid a part of it is known for it as well
+                    if (!partner_judged(t.conn, project, run_id, outcome.reputation_delta, t.today, partner, e)) return false;
+                    if (partner.company_id != 0)
+                    {
+                        t.notify(partner.company_id, "partner.verdict", "The film you made with " + prod.name + " has left cinemas: " + title,
+                                 title + " was " + (std::string(verdict) == "average" ? std::string("an average success") : std::string("a ") + verdict) + "." + collected + " Audience score " + num(outcome.audience_score) + ". Studio reputation " + points(partner.before) + " -> " +
+                                     points(partner.after) + ", half as much as for the studio that made it.",
+                                 "{\"project_id\":" + num(project) + ",\"run_id\":" + num(run_id) + "}");
                     }
                 }
                 std::string standing; // T6.3: what the film did to its franchise

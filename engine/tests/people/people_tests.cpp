@@ -848,7 +848,7 @@ namespace
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         REQUIRE(create(again, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 30 && scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39 AND status='provisional';") == 1, "migration 027 is the latest");
+        CHECK(pc::latest_career_schema_version() == 31 && scalar(c, "PRAGMA user_version;") == 31 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39 AND status='provisional';") == 1, "migration 027 is the latest");
         REQUIRE(check_people(c, why));
         REQUIRE(check_names(c, why));
         CHECK(scalar(c, "SELECT count(*) FROM person_speciality s JOIN person_profession f ON f.person_id=s.person_id AND f.is_primary=1 AND f.profession='actor' WHERE s.genre_code='documentary' AND NOT EXISTS(SELECT 1 FROM movie_credit mc JOIN movie m "
@@ -1190,7 +1190,7 @@ namespace
             ac::CareerService svc(root);
             CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
             SqliteConnection& c = svc.writer();
-            CHECK(scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39;") == 1, "upgraded to schema 27");
+            CHECK(scalar(c, "PRAGMA user_version;") == 31 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=39;") == 1, "upgraded to schema 27");
             CHECK(g.size() > 1'000U && text_scalar(c, genders) == g && text_scalar(c, heroes) == h && text_scalar(c, homes) == s, "the same people as in a new career");
             CHECK(older_saves::forget_test_terms(c) && fingerprint_of(svc) == print, "and the same world, but for the split of tickets that was a test then");
             const std::int64_t film = create_project(svc, "Old Friends", "drama", "low", why);
@@ -1534,7 +1534,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(16,41,42);") == 3, "upgraded to schema 30, and the old rule is still known");
+        CHECK(scalar(c, "PRAGMA user_version;") == 31 && scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(16,41,42);") == 3, "upgraded to schema 30, and the old rule is still known");
         CHECK(scalar(c, "SELECT count(*) FROM inbox_item WHERE body LIKE '%TEST%';") == 0 && text_scalar(c, "SELECT body FROM inbox_item WHERE title='An old message';") == "The run is over." &&
                   text_scalar(c, "SELECT body FROM inbox_item WHERE title='Another';") == "The film opens soon.", "messages no longer speak of a test: " + text_scalar(c, "SELECT body FROM inbox_item WHERE title='Another';"));
         CHECK(scalar(c, "SELECT count(*) FROM distribution_terms WHERE test_only=1;") == first_terms && scalar(c, std::string(older_saves::kOtherSplits)) == 0, "what was signed stays as it was signed, with the same shares");

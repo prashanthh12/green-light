@@ -18,6 +18,7 @@ const RightsPage = preload("res://scripts/career/rights_page.gd")
 const FinancesPage = preload("res://scripts/career/finances_page.gd")
 const OwnedBusinessesPage = preload("res://scripts/career/owned_businesses_page.gd")
 const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
+const PartnershipsPage = preload("res://scripts/career/partnerships_page.gd")
 const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
 const Ceremony = preload("res://scripts/career/ceremony.gd")
@@ -42,7 +43,7 @@ const BarStrip = preload("res://components/bar_strip.gd")
 const GOAL_LOOK_MS := 40.0 # a look at the goals that takes longer is not taken after every step
 const LOW_ROOM_BYTES := 200 * 1024 * 1024 # Home warns below this
 
-const PAGES := ["Home", "My Studio", "Inbox", "Calendar", "Release Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Wishlist", "Film Library", "Finances"]
+const PAGES := ["Home", "My Studio", "Inbox", "Calendar", "Release Calendar", "News", "Productions", "Partnerships", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Wishlist", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const ADVANCES := ["hour", "day", "week", "month", "event"] # Ctrl+1 to Ctrl+5
@@ -80,6 +81,8 @@ const EVENT_LABELS := {
 	"ancillary.payment": "Rights payment",
 	"ancillary.airing": "A film on television",
 	"ancillary.monthly": "Sales reports and buyers' plans",
+	"partners.turn": "Talks about a partner",
+	"partners.lapse": "A partner's offer lapses",
 	"franchise.turn": "Crossover talks",
 	"franchise.lapse": "A crossover offer lapses",
 	"franchise.permit_end": "Permission for a crossover ends",
@@ -155,6 +158,7 @@ var _rights = null
 var _finances = null
 var _companies = null
 var _franchises = null
+var _partnerships = null
 var selected_rights_movie_id: int = 0
 var selected_franchise_id: int = 0
 var _catalogue = null
@@ -535,6 +539,7 @@ func show_page(idx: int) -> void:
 	_finances = null
 	_companies = null
 	_franchises = null
+	_partnerships = null
 	_catalogue = null
 	_talent = null
 	_wishlist = null
@@ -553,6 +558,7 @@ func show_page(idx: int) -> void:
 		"Release Calendar": _page_release_calendar(page)
 		"News": _page_news(page)
 		"Productions": _page_productions(page)
+		"Partnerships": _page_partnerships(page)
 		"Franchises": _page_franchises(page)
 		"CineBook": _page_cinebook(page)
 		"Box Office": _page_box_office(page)
@@ -631,6 +637,8 @@ func _refresh_page() -> void:
 		_companies.refresh()
 	if _franchises != null and is_instance_valid(_franchises):
 		_franchises.refresh()
+	if _partnerships != null and is_instance_valid(_partnerships):
+		_partnerships.refresh()
 	if _catalogue != null and is_instance_valid(_catalogue):
 		_catalogue.refresh()
 	if _talent != null and is_instance_valid(_talent):
@@ -1002,7 +1010,7 @@ func _home_step(parent: Control, st: Dictionary, ruled: bool) -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	parent.add_child(row)
-	var icon: String = {"Productions": "productions", "Box Office": "box_office", "CineBook": "cinebook", "Streaming": "streaming", "Other Rights": "other_rights", "Franchises": "franchises", "Awards": "awards", "News": "megaphone"}.get(String(st.get("page", "")), "money")
+	var icon: String = {"Productions": "productions", "Box Office": "box_office", "CineBook": "cinebook", "Streaming": "streaming", "Other Rights": "other_rights", "Franchises": "franchises", "Partnerships": "partnerships", "Awards": "awards", "News": "megaphone"}.get(String(st.get("page", "")), "money")
 	row.add_child(Icons.rect("warning" if warn else icon, 20, CareerTheme.AMBER_WARN if warn else CareerTheme.BORDER_SOFT))
 	var l := Label.new()
 	l.text = String(st.get("text", ""))
@@ -1161,6 +1169,7 @@ func next_steps(projects: Array = _newest_projects()) -> Array:
 	_rights_steps(steps, films)
 	_catalogue_steps(steps)
 	_franchise_steps(steps)
+	_partner_steps(steps)
 	var uuid := String(_summary().get("uuid", ""))
 	_showcase_steps(steps, uuid)
 	_wish_steps(steps, projects)
@@ -1240,6 +1249,13 @@ func _franchise_steps(steps: Array) -> void:
 	for m in client.query({"kind": "franchise_candidates", "sort": "score", "ascending": false, "limit": 1}).get("rows", []):
 		if m.get("audience_score") != null and int(m.get("audience_score", 0)) >= 60:
 			steps.append({"text": "Audiences liked %s: it could begin a franchise." % m.get("title", ""), "page": "Franchises", "button": "See How"})
+
+
+# Another studio has named its terms, for a film of yours or for one of its own.
+func _partner_steps(steps: Array) -> void:
+	for t in client.query({"kind": "partner_talks", "role": "waiting", "limit": 5}).get("rows", []):
+		steps.append({"text": ("%s has named its terms for a part of %s; they stand until %s." if String(t.get("my_side", "")) == "lead" else "%s offers you a part of %s; the offer stands until %s.") % [
+			t.get("other_name", ""), t.get("title", ""), t.get("expires_at_date", "")], "page": "Partnerships", "button": "See Offer"})
 
 
 # Somebody from the wishlist could have an open part in one of the studio's films.
@@ -1389,7 +1405,13 @@ func earning_items() -> Array:
 	return items
 
 
-## An amount in any currency, in short form.
+## An amount in any currency, in short form: "$28.1M".
+func short_money(minor: int, currency: String) -> String:
+	var info: Dictionary = _money_lookup.get(currency, {"symbol": currency, "scale": 2})
+	return client.native.format_money_short(minor, int(info.get("scale", 2)), String(info.get("symbol", currency)))
+
+
+## An amount in any currency.
 func money_text(minor: int, currency: String) -> String:
 	var info: Dictionary = _money_lookup.get(currency, {"symbol": currency, "scale": 2})
 	return client.native.format_money(minor, int(info.get("scale", 2)), String(info.get("symbol", currency)))
@@ -1511,6 +1533,8 @@ func _show_mail(r: Dictionary) -> void:
 		mine.text = "Open Your Companies"
 		mine.pressed.connect(func() -> void: show_page_named("Owned Businesses"))
 		_inbox_actions.add_child(mine)
+	elif kind.begins_with("partner."):
+		_partner_mail(kind, r)
 	elif kind.begins_with("franchise."):
 		var world = JSON.parse_string(String(r.get("payload_json", "{}")))
 		var world_id := int(world.get("franchise_id", 0)) if world is Dictionary else 0
@@ -1824,6 +1848,33 @@ func _new_goals() -> String:
 		_goal_badge.text = str(_goals_unseen)
 		_goal_badge.visible = true
 	return " Achievement: %s%s." % [first, "" if more == 0 else ", and %d more" % more]
+
+
+func _page_partnerships(page: VBoxContainer) -> void:
+	_partnerships = PartnershipsPage.new()
+	page.add_child(_partnerships)
+	_partnerships.setup(self)
+
+
+func partnerships():
+	return _partnerships
+
+
+# Letters about a film made with another studio: to the talks or the deal, and to the film once it has a profile.
+func _partner_mail(kind: String, r: Dictionary) -> void:
+	var about = JSON.parse_string(String(r.get("payload_json", "{}")))
+	var project := int(about.get("project_id", 0)) if about is Dictionary else 0
+	var to := Button.new()
+	to.text = "See Offer" if kind == "partner.offer" else "Open Partnerships"
+	to.pressed.connect(func() -> void: show_page_named("Partnerships"))
+	_inbox_actions.add_child(to)
+	for d in client.query({"kind": "partnerships", "role": "project", "entity_id": project, "limit": 1}).get("rows", []) if project > 0 else []:
+		if d.get("movie_id") != null:
+			var movie := int(d["movie_id"])
+			var see := Button.new()
+			see.text = "Film Profile"
+			see.pressed.connect(func() -> void: show_movie(movie))
+			_inbox_actions.add_child(see)
 
 
 func _page_franchises(page: VBoxContainer) -> void:

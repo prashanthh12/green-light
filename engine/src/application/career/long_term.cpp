@@ -1,6 +1,7 @@
 #include "long_term.h"
 
 #include "businesses.h"
+#include "coproductions.h"
 #include "film_facts.h"
 #include "franchise_phases.h"
 #include "people_traits.h"
@@ -605,10 +606,12 @@ namespace greenlight::application::career
                 Sql q(conn,
                     "SELECT c.id,c.home_market_id,s.risk_appetite,s.slate_target,c.reputation,c.name,c.operating_currency,s.trouble_since,(SELECT count(*) FROM company_role r WHERE r.company_id=c.id)=1,"
                     "EXISTS(SELECT 1 FROM project p WHERE p.lead_company_id=c.id AND p.origin='career' AND p.stage NOT IN('catalogue','cancelled')) OR "
-                    "EXISTS(SELECT 1 FROM release_run r WHERE r.producer_id=c.id AND r.status IN('planned','booking','playing')),"
+                    "EXISTS(SELECT 1 FROM release_run r WHERE r.producer_id=c.id AND r.status IN('planned','booking','playing')) OR "
+                    "EXISTS(SELECT 1 FROM coproduction x WHERE x.partner_id=c.id AND x.status IN('signed','running') AND x.ends_at IS NULL)," // a film of a partner that has not opened
                     "EXISTS(SELECT 1 FROM license_negotiation n WHERE n.producer_id=c.id AND n.status='open') OR EXISTS(SELECT 1 FROM showcase x WHERE x.company_id=c.id AND x.status='planned') OR "
                     "EXISTS(SELECT 1 FROM rerelease_proposal o WHERE o.owner_id=c.id AND o.status='open') OR EXISTS(SELECT 1 FROM ancillary_talk t WHERE t.status='open' AND (t.seller_id=c.id OR t.buyer_id=c.id)) OR "
-                    "EXISTS(SELECT 1 FROM crossover_talk t WHERE t.status='open' AND (t.owner_id=c.id OR t.asker_id=c.id)) OR EXISTS(SELECT 1 FROM edition_job j WHERE j.company_id=c.id AND j.state='active'),"
+                    "EXISTS(SELECT 1 FROM crossover_talk t WHERE t.status='open' AND (t.owner_id=c.id OR t.asker_id=c.id)) OR EXISTS(SELECT 1 FROM partner_talk t WHERE t.status='open' AND (t.lead_id=c.id OR t.partner_id=c.id)) OR "
+                    "EXISTS(SELECT 1 FROM edition_job j WHERE j.company_id=c.id AND j.state='active'),"
                     "(SELECT min(x.since) FROM (SELECT unpaid_since AS since FROM studio_finance WHERE company_id=c.id UNION ALL SELECT overdue_since FROM loan WHERE company_id=c.id AND status='open') x),"
                     "EXISTS(SELECT 1 FROM studio_finance f WHERE f.company_id=c.id AND f.closing_since IS NOT NULL) "
                     "FROM company c JOIN studio_profile s ON s.company_id=c.id WHERE c.status='active' AND c.is_player=0 ORDER BY c.id;");
@@ -644,7 +647,7 @@ namespace greenlight::application::career
         bool close_studio(StudioContext& ctx, const Studio& s, std::string* e)
         {
             SqliteConnection& conn = ctx.conn();
-            if (!settle_debts(ctx, s.id, e) || !give_up_phases(conn, s.id, ctx.now(), e)) return false;
+            if (!partners_studio_closes(ctx, s.id, e) || !settle_debts(ctx, s.id, e) || !give_up_phases(conn, s.id, ctx.now(), e)) return false;
             Sql u(conn, "UPDATE company SET status='failed',closed_at=? WHERE id=?;");
             u.i(ctx.now()).i(s.id);
             Sql p(conn, "UPDATE project_pitch SET status='declined',responded_at=? WHERE to_company_id=? AND status='pending';");
@@ -1122,7 +1125,7 @@ namespace greenlight::application::career
                 if (!u.exec(e)) return false;
             }
             std::map<std::int64_t, Country> countries;
-            if (!load_countries(ctx.conn(), now, countries, e) || !people_leave(ctx, e) || !people_arrive(ctx, countries, e) || !businesses_settle_month(ctx, e) || !studios_pay_their_month(ctx, e) || !studios_in_trouble(ctx, e) || !studios_are_founded(ctx, countries, e)) return false;
+            if (!load_countries(ctx.conn(), now, countries, e) || !people_leave(ctx, e) || !people_arrive(ctx, countries, e) || !businesses_settle_month(ctx, e) || !partners_settle_month(ctx, e) || !studios_pay_their_month(ctx, e) || !studios_in_trouble(ctx, e) || !studios_are_founded(ctx, countries, e)) return false;
             return ctx.schedule(cal::start_of_next_month(now), kPriorityGenerations, kEventGenerations, std::nullopt, "{}", e);
         }
     }

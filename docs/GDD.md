@@ -197,7 +197,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Title: The Greenlight; Blue Eclipse, no green | Confirmed |
 | Desktop and landscape mobile; interactive 2D | Confirmed |
 | New career world generation; autonomous studios/talent; evolving markets | Confirmed |
-| No fixed rival studios; co-production and collaboration | Confirmed |
+| No fixed rival studios; co-production and collaboration | Confirmed; co-productions implemented in T7.19 with provisional numbers (ADR 0042) |
 | Full movie lifecycle, international release, re-release | Core direction |
 | Cinematic universes, showcases, interactive news/social, awards, clashes | Confirmed feature direction |
 | Unpredictable sleeper hits, large global collection potential | Confirmed |
@@ -234,6 +234,7 @@ Acceptance: the player can create a career, complete a movie, see other studios 
 | Tickets are split 45% cinemas, 5% distributor, 50% studio after ticket tax (T7.16) | **Decided by the owner (2026-12-28)** (ADR 0040) |
 | One page for the player's studio: its films with badges, its rank among all studios, goals with the day they were reached, box office and rights; goals bring no advantage (T7.17) | Asked for by the owner (2026-12-29); implemented with provisional targets (ADR 0041) |
 | A release calendar and lists of coming films, by film and by Friday; the planned day of a film stands on every page about it (T7.18) | Asked for by the owner (2026-12-31); implemented, no rule changed |
+| Two studios make a film together: one leads and keeps the film, the other pays 10% to 50% of the costs for a part of the income; settled every month for ten years; rivals do it by the same rules (T7.19) | Confirmed as an idea; implemented with provisional numbers (ADR 0042) |
 | Share of disasters (about 4 in 10) and of films over $1 billion | Confirmed by the owner: it stays, because this is a game |
 | Whether the player's career can end | Open owner decision (ADR 0009, ADR 0021) |
 | Historical world depth, calendar controls | Proposed details |

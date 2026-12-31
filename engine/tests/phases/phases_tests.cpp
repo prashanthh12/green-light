@@ -755,7 +755,7 @@ namespace
         ac::CareerService svc(fresh_dir("wp002")), other(fresh_dir("wp002_twin"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major, 5U), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 30 && scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38 AND status='provisional';") == 1, "migration 026 is the latest");
+        CHECK(pc::latest_career_schema_version() == 31 && scalar(c, "PRAGMA user_version;") == 31 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38 AND status='provisional';") == 1, "migration 026 is the latest");
         const std::int64_t film = create_project(svc, "Paper Moon Hotel", "drama", "mid", why), player = player_of(svc), home = home_market(svc);
         REQUIRE(film != 0);
         REQUIRE(twin(svc, g_test_dir / "wp002_twin", other, why));
@@ -1132,7 +1132,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38;") == 1, "upgraded to schema 26");
+        CHECK(scalar(c, "PRAGMA user_version;") == 31 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=38;") == 1, "upgraded to schema 26");
         const std::int64_t runs_now = scalar(c, "SELECT count(*) FROM run_collection WHERE run_id IS NOT NULL;"), history_now = scalar(c, "SELECT count(*) FROM run_collection WHERE run_id IS NULL;"), sum_now = scalar(c, all + ";");
         CHECK(runs_now == runs && history_now == history && sum_now == sum, "every film has the total it would have had: " + n(runs_now) + " runs of " + n(runs) + ", " + n(history_now) + " older films of " + n(history) + ", " + n(sum_now) + " for " + n(sum));
         CHECK(wish(svc, free_person(c, "actor")).ok, "and there is a wishlist");

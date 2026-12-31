@@ -91,6 +91,9 @@ namespace godot
         Dictionary get_clash_outlook(int64_t market_id, int64_t week_from);
         Dictionary get_showcase_options();
         Dictionary get_crossover_quote(int64_t film_id);
+        Dictionary get_partner_terms(int64_t project_id, int64_t studio_id, int64_t cost_bp, int64_t income_bp);
+        /** T7.19: what can be agreed at all, and for how long. */
+        Dictionary get_partner_limits();
         Dictionary get_effects_options(int64_t project_id);
         Dictionary get_publicity_options(int64_t project_id);
         Dictionary get_studio_money(int64_t amount_minor);

@@ -42,7 +42,7 @@ namespace greenlight::application::career
         const char* section_name;
         FinanceKind kind;
     };
-    inline constexpr std::size_t kFinanceLines = 58;
+    inline constexpr std::size_t kFinanceLines = 62;
     extern const std::array<FinanceLine, kFinanceLines> kFinanceLineTable;
 
     // ------------------------------------------------------------ the forecast: PROVISIONAL (ADR 0028), shown only, never stored
@@ -151,7 +151,7 @@ namespace greenlight::application::career
     /** Something that will be paid, or that somebody will pay the studio. */
     struct FinanceDue
     {
-        std::string kind;                          // fee, share, budget, reserve, effects, campaign, prints, bills, loan, loan_rest, streaming, television, music, merchandise, bonus
+        std::string kind;                          // fee, share, budget, reserve, effects, campaign, prints, bills, loan, loan_rest, partner, streaming, television, music, merchandise, bonus
         bool incoming = false;
         bool certain = true;                       // a bonus and money for problems may never be paid
         bool set_aside = false;                    // already reserved from the studio's cash
@@ -176,6 +176,7 @@ namespace greenlight::application::career
     {
         std::int64_t project_id = 0, release_at = 0, expected_minor = 0; // after the shares of directors and leads
         std::int64_t shares_minor = 0;             // what those get of it (T7.7)
+        std::int64_t partner_minor = 0;            // and the studio that pays a part of the film (T7.19)
         std::string title;
         bool playing = false;
     };

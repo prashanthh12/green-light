@@ -45,6 +45,8 @@ namespace greenlight::persistence::career
                                     // T7.11: person_specialities (entity_id: person)
                                     // T7.16: movie_standing (entity_id: movie)
                                     // T7.17: studio_board, studio_films (entity_id: studio, none: the player's; role film: a film), studio_countries
+                                    // T7.19: partnerships (role: running, ended, project), partner_talks (role: open, waiting, project), partner_offers (entity_id: talks),
+                                    // partner_candidates (entity_id: project)
                                     // T7.4: businesses (application/career/businesses.h, from the runtime), business_months (entity_id: ownership)
                                     // T7.3: finance_films, finance_dues, finance_entries (application/career/finance_reports.h, from the runtime)
                                     // T6.1: formats, format_networks, box_office_formats, movie_versions, mastering_jobs

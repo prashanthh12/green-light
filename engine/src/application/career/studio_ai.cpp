@@ -1,4 +1,5 @@
 #include "cast_size.h"
+#include "coproductions.h"
 #include "crew.h"
 #include "film_dates.h"
 #include "film_plan.h"
@@ -505,9 +506,10 @@ namespace greenlight::application::career
             std::vector<Candidate> top;
             for (const Candidate& k : ranked)
             {
+                // A film without a green light may still begin later: whoever has signed for one is not booked for the time right behind it (T7.19).
                 Sql q(conn,
                     "SELECT (?1=1 AND EXISTS(SELECT 1 FROM resource_reservation r WHERE r.person_id=?2 AND r.state='active' AND r.exclusive=1 "
-                    "AND r.starts_at<?4 AND r.ends_at>?3 AND r.project_id<>?5)) "
+                    "AND r.starts_at<?4 AND r.project_id<>?5 AND (r.ends_at>?3 OR (SELECT w.stage FROM project w WHERE w.id=r.project_id)='development'))) "
                     "OR EXISTS(SELECT 1 FROM talent_contract t WHERE t.person_id=?2 AND t.project_id=?5 AND t.status<>'terminated') "
                     "OR EXISTS(SELECT 1 FROM talent_offer o WHERE o.person_id=?2 AND o.status='pending');");
                 q.i(exclusive ? 1 : 0).i(k.id).i(start).i(end).i(p.id);
@@ -611,7 +613,9 @@ namespace greenlight::application::career
                 FilmDates dates;
                 if (!dates.load(conn, p, ctx.now(), e)) return false;
                 const FilmStart start = dates.from(ctx.now());
-                if (start.at != 0 && start.at <= ctx.now() + days(kRivalWaitsDays) && apply_studio_action(ctx, c.id, StudioAction::Greenlight, args).ok &&
+                bool talking = false; // T7.19: with a studio that may pay a part of it
+                if (!npc_find_partner(ctx, c, p, talking, e)) return false;
+                if (!talking && start.at != 0 && start.at <= ctx.now() + days(kRivalWaitsDays) && apply_studio_action(ctx, c.id, StudioAction::Greenlight, args).ok &&
                     (!npc_order_capture(ctx, c.id, p.id, prof.risk, e) || !npc_ask_effects(ctx, c.id, p, e)))
                 {
                     return false;

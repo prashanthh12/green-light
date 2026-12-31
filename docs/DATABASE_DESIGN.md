@@ -562,6 +562,14 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 
 **Release calendar (T7.18):** nothing is stored. The read models `coming_films` and `coming_fridays` are worked out from planned runs and signed streaming licences. Saves stay at schema 30.
 
+**Co-productions (T7.19, migration `031_co_productions.sql`, ADR 0042):**
+
+- `partner_talk(project_id, lead_id, partner_id, opened_at, mood_bp, status, awaiting, closed_at, reason)`: talks of two studios about one film. `status` is open, signed, declined, withdrawn or expired; at most one row of a film is open. `mood_bp` is how much the rival likes the other studio and is never shown.
+- `partner_offer(talk_id, revision, from_side, is_final, cost_bp, income_bp, created_at, expires_at)`: every offer of both sides. Rows never change.
+- `coproduction(talk_id, project_id, lead_id, partner_id, signed_at, cost_bp, income_bp, most_minor, status, started_at, ends_at, ended_at, end_reason, entry_cursor, costs_minor, income_minor, stars_minor, paid_minor, paid_partner_minor, received_minor, received_partner_minor, owed_to_lead_minor, owed_to_partner_minor, payments, …)`: the deal and its sums, in the money of the lead; the columns with `partner` in the money of the partner. A trigger keeps the terms fixed. `entry_cursor` is the last journal entry that has been read, so that every entry counts once. `owed_to_lead_minor` may be below zero: then the partner has paid more than was needed.
+- Journal entries of a deal have the business group and the commitment the key `partners:<id>`. New accounts: 4870 and 5160 for the lead, 5170 and 4880 for the partner.
+- `reputation_history` has a second row for the run of a shared film, with rule version 43, for the partner.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |

@@ -15,6 +15,8 @@ const StageTrack = preload("res://components/stage_track.gd")
 const EffectsSection = preload("res://scripts/career/effects_section.gd")
 const DubsSection = preload("res://scripts/career/dubs_section.gd")
 const DubsDialog = preload("res://scripts/career/dubs_dialog.gd")
+const PartnerSection = preload("res://scripts/career/partner_section.gd")
+const PartnerDialog = preload("res://scripts/career/partner_dialog.gd")
 const OfferTerms = preload("res://scripts/career/offer_terms.gd")
 const PublicitySection = preload("res://scripts/career/publicity_section.gd")
 const NewFilmPage = preload("res://scripts/career/new_film_page.gd")
@@ -45,6 +47,7 @@ var _projects = null
 var _detail: VBoxContainer
 var _effects = null  # the effects section on screen, or null
 var _dubs = null  # the dubbed versions of the film on screen, or null
+var _partner = null  # who shares the film on screen, or null (T7.19)
 var _publicity = null  # posters, teasers, songs and trailers of the film on screen, or null
 var _selected_id: int = 0
 var _money: Dictionary = {"symbol": "", "scale": 2}
@@ -77,6 +80,7 @@ var _campaign_weeks: SpinBox
 var _campaign_budget: SpinBox
 
 var _dubs_dialog: DubsDialog # one for the film page and for the release plan (T7.13)
+var _partner_dialog: PartnerDialog
 var _tease_dialog: ConfirmationDialog
 var _tease_project: Dictionary = {}
 var _tease_film: OptionButton
@@ -352,6 +356,11 @@ func _render_detail() -> void:
 		_publicity.queue_free()
 		_publicity = null
 	_render_team(p)
+	_partner = PartnerSection.new()
+	_detail.add_child(_partner)
+	if not _partner.setup(self, p):
+		_partner.queue_free()
+		_partner = null
 	_shoot = ShootPlanSection.new()
 	_detail.add_child(_shoot)
 	if not _shoot.setup(self, p):
@@ -1126,6 +1135,9 @@ func _build_dialogs() -> void:
 	_dubs_dialog = DubsDialog.new()
 	_dubs_dialog.setup(self)
 	add_child(_dubs_dialog)
+	_partner_dialog = PartnerDialog.new()
+	_partner_dialog.setup(self)
+	add_child(_partner_dialog)
 
 	# A scene after the credits
 	_tease_dialog = ConfirmationDialog.new()
@@ -1254,6 +1266,10 @@ func release_page() -> ReleasePage:
 
 
 ## Every language the film can be dubbed in, with prices and estimates. `after` runs when the dialog is done.
+func open_partner(project_id: int, title: String) -> void:
+	_partner_dialog.open(project_id, title)
+
+
 func open_dubs(project_id: int, title: String, opens: int = 0, after: Callable = Callable()) -> void:
 	_dubs_dialog.open(project_id, title, opens, after)
 

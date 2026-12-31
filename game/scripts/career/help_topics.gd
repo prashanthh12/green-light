@@ -153,6 +153,14 @@ const TOPICS := [
 		"- When a film is finished, Plan Release opens a page with the coming Fridays and a map of the world. A dot under a day is a film that opens at home then, an amber dot one of the same genre. Press a country on the map to open there or to leave it out; its card below says what the distributor expects.",
 		"- Abroad people read subtitles unless you have the film dubbed into their language. More of them come to a dubbed film. Order dubs while the film is edited, so that they are ready for the opening.",
 		"- A film without money is suspended. It goes on when there is money again."]},
+	{"key": "Partnerships", "title": "Partnerships", "group": "The pages", "page": "Partnerships", "text": [
+		"Films that two studios pay for and earn from together.",
+		"- Find a Partner asks a studio to pay a part of the costs of your film for a part of its income. It is possible once the script is written and before the green light.",
+		"- They answer within a few days: yes, no, or with terms of their own. Each side can name terms three times.",
+		"- The film stays yours. You choose the people, the budget and the day; your partner only pays and earns. It never pays more than the limit in the deal.",
+		"- Every month the costs and the income of the film are added up and each side gets its part. Ten years after the opening the deal ends.",
+		"- In your partner's country people care a little more for the film, so a studio abroad can help there.",
+		"- Other studios may ask you as well. The money for your part is set aside when you sign, and you share the loss if the film fails."]},
 	{"key": "Franchises", "title": "Franchises", "group": "The pages", "page": "Franchises", "text": [
 		"A franchise is a family of films with the same characters or the same world.",
 		"- Start one from a film you have made. Then plan sequels, prequels, spin-offs, reboots and crossovers.",

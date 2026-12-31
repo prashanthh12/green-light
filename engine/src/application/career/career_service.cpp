@@ -4,6 +4,7 @@
 #include "businesses.h"
 #include "cinebook.h"
 #include "crew.h"
+#include "coproductions.h"
 #include "dubbing.h"
 #include "publicity.h"
 #include "cast_size.h"
@@ -169,6 +170,7 @@ namespace greenlight::application::career
         register_crew_handlers(calendar_);
         register_publicity_handlers(calendar_);
         register_dubbing_handlers(calendar_);
+        register_coproduction_handlers(calendar_);
         sq::keep_temporary_files_in(plat::utf8_from_path(root_));
         finish_interrupted_saves(root_);
     }
@@ -482,6 +484,7 @@ namespace greenlight::application::career
             if (!ensure_people_traits(conn, &e)) return e;
             if (!ensure_dubbing(conn, &e)) return e;
             if (!ensure_talent_earnings(conn, &e)) return e;
+            if (!ensure_coproductions(conn, &e)) return e;
             std::int64_t violations = 0;
             if (!conn.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", violations) || violations != 0)
             {
@@ -653,6 +656,11 @@ namespace greenlight::application::career
             return fail(error_message, e);
         }
         if (!ensure_talent_earnings(writer_, &e)) // careers that predate T7.16
+        {
+            close_career();
+            return fail(error_message, e);
+        }
+        if (!ensure_coproductions(writer_, &e)) // careers that predate T7.19
         {
             close_career();
             return fail(error_message, e);
