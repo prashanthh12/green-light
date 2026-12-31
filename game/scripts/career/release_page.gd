@@ -14,6 +14,7 @@ const FranchisesPage = preload("res://scripts/career/franchises_page.gd")
 const OpeningDays = preload("res://components/opening_days.gd")
 const PagedTable = preload("res://components/paged_table.gd")
 const StageTrack = preload("res://components/stage_track.gd")
+const Opening = preload("res://scripts/career/opening_day.gd")
 const Words = preload("res://scripts/career/film_words.gd")
 const WorldMap = preload("res://components/world_map.gd")
 
@@ -207,6 +208,15 @@ func _same_kind(r: Dictionary) -> bool:
 
 static func _first_genre(r: Dictionary) -> String:
 	return String(r.get("genre_name", "")).get_slice(",", 0)
+
+
+## Chooses this Friday, if a film can open on it.
+func choose_day(minute: int) -> void:
+	for i in date.item_count:
+		if date.get_item_metadata(i) == minute:
+			date.select(i)
+			_look()
+			return
 
 
 func opening_day() -> int:
@@ -510,8 +520,10 @@ func plan() -> void:
 		page.app.toast("Choose at least one market.", CareerTheme.AMBER_WARN)
 		return
 	plan_btn.disabled = true
-	page._submit("plan_release", {"project_id": project_id, "release_at": opening_day(), "assignments": assignments}, "Release plan",
+	var day := opening_day()
+	page._submit("plan_release", {"project_id": project_id, "release_at": day, "assignments": assignments}, "Release plan",
 		func(_r: Dictionary) -> void:
+			page.app.toast("%s opens on %s, %s." % [project.get("title", ""), Opening.long_date(page.client, day), Opening.in_countries(assignments.size())], CareerTheme.ICE_PASS, 6.0)
 			if is_inside_tree():
 				page.close_view(),
 		func() -> void: plan_btn.disabled = false)

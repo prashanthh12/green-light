@@ -22,6 +22,7 @@ const CastingPage = preload("res://scripts/career/casting_page.gd")
 const ReleasePage = preload("res://scripts/career/release_page.gd")
 const ShootPlanSection = preload("res://scripts/career/shoot_plan_section.gd")
 const Words = preload("res://scripts/career/film_words.gd")
+const Opening = preload("res://scripts/career/opening_day.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 
 const STAGE_LABELS := {"development": "Development", "preproduction": "Pre-production", "shooting": "Shooting",
@@ -34,7 +35,7 @@ const CREW_WORK := {"cinematographer": "The DOP (director of photography) decide
 	"editor": "The editor gives the film its pace."}
 const TASK_LABELS := {"preproduction": "Pre-production", "shooting": "Shooting", "postproduction": "Post-production"}
 const PART_LABELS := {"director": "Second Director", "lead_actor": "Lead", "supporting_actor": "Supporting Part"}
-const SLATE_FILTERS := [["Active slate", "active"], ["Finished films", "finished"], ["Cancelled", "cancelled"], ["Everything", ""]]
+const SLATE_FILTERS := [["Not opened yet", "unopened"], ["Finished films", "finished"], ["Cancelled", "cancelled"], ["Everything", ""]]
 
 var hq = null
 var client = null
@@ -142,9 +143,9 @@ func _build() -> void:
 	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	left.size_flags_stretch_ratio = 1.0
 	split.add_child(left)
-	_projects = hq._table(left, {"kind": "projects", "role": "active"}, [
+	_projects = hq._table(left, {"kind": "projects", "role": "unopened"}, [
 		{"key": "title", "title": "Title", "sort": "title", "width": 150, "art": "poster"},
-		{"key": "stage", "title": "Stage", "sort": "stage", "width": 116, "expand": false, "labels": STAGE_LABELS,
+		{"key": "stage", "title": "Stage", "sort": "stage", "width": 116, "expand": false, "labels": STAGE_LABELS, "say": func(r: Dictionary) -> String: return Opening.tag(client, r),
 			"tones": {"suspended": CareerTheme.AMBER_WARN, "cancelled": CareerTheme.TEXT_MUTED}},
 		{"key": "budget_minor", "title": "Making", "fmt": "money", "sort": "budget", "width": 114, "expand": false, "spare": 1},
 	], "created", false, 25)
@@ -304,6 +305,9 @@ func _render_detail() -> void:
 		logline_lbl.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
 		about.add_child(logline_lbl)
 	about.add_child(StageTrack.make(stage) if stage in ["suspended", "cancelled"] else StageTrack.steps(Words.MAKING, Words.making_step(stage)))
+	var opening := Opening.line(client, p, 16)
+	if opening != null:
+		about.add_child(opening)
 	if stage == "suspended":
 		about.add_child(CareerTheme.muted("Suspended: %s. Resuming needs %s." % [String(p.get("suspended_reason", "")).replace("_", " "),
 			money(int(p.get("pending_cost_minor", 0)))], 13))
@@ -327,6 +331,11 @@ func _render_detail() -> void:
 	var outlook: Dictionary = client.native.get_film_outlook(int(p.get("id", 0))) if stage == "development" else {}
 	if bool(outlook.get("waiting", false)):
 		_fact(grid, "Can begin", begins(outlook), "%s works elsewhere until %s" % [outlook.get("waits_for", ""), _day(int(outlook.get("waits_until", 0)))] if String(outlook.get("waits_for", "")) != "" else "Whoever has signed keeps the days free")
+	elif opening != null:
+		var o := Opening.of(p)
+		_fact(grid, "Returns" if String(o["kind"]) == "re_release" else "Opens", _day(int(o["at"])), Opening.soon(client, o))
+	elif stage == "release_ready":
+		_fact(grid, "Opens", "No day yet", "Plan its release to choose one")
 	else:
 		_fact(grid, "Current stage ends", String(p.get("stage_ends_at_date", "-")) if p.get("stage_ends_at") != null else "-",
 			"%d incident(s)" % int(p.get("incidents", 0)))
@@ -416,7 +425,22 @@ func _render_actions(parent: Control, p: Dictionary) -> void:
 		_action(row, "Resume Production", "resume_project", p)
 	if stage in ["development", "preproduction", "shooting", "postproduction", "release_ready"] and p.get("announced_at") == null:
 		_action(row, "Announce", "announce", p)
-	if stage == "release_ready":
+	if p.get("opens_run_id") != null:
+		var run := int(p["opens_run_id"])
+		var see := Button.new()
+		see.text = "Release Calendar"
+		CareerTheme.style_button(see, "primary", "release_calendar")
+		see.custom_minimum_size = Vector2(0, 38)
+		see.tooltip_text = "What else opens around that day."
+		see.pressed.connect(func() -> void: hq.open_release_calendar())
+		row.add_child(see)
+		var terms := Button.new()
+		terms.text = "Countries and Contracts"
+		terms.custom_minimum_size = Vector2(0, 38)
+		terms.tooltip_text = "Who shows the film where. Until bookings open you can withdraw it there."
+		terms.pressed.connect(func() -> void: hq.open_release(run))
+		row.add_child(terms)
+	if stage == "release_ready" and p.get("opens_run_id") == null:
 		var plan := Button.new()
 		plan.text = "Plan Release…"
 		CareerTheme.style_button(plan, "primary")
@@ -1216,10 +1240,12 @@ func _open_release(p: Dictionary) -> void:
 
 
 ## The same for a film by its number, while it waits for its release; otherwise the film itself is shown.
-func open_release_plan(project_id: int) -> void:
+func open_release_plan(project_id: int, day: int = 0) -> void:
 	var rows: Array = client.query({"kind": "projects", "entity_id": project_id, "limit": 1}).get("rows", [])
 	if not rows.is_empty() and String(rows[0].get("stage", "")) == "release_ready":
 		_open_release(rows[0])
+		if day > 0 and release_page() != null:
+			release_page().choose_day(day)
 
 
 ## The release plan on screen, or null.

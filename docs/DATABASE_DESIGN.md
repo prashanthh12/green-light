@@ -560,6 +560,8 @@ The TDD proposes MVP and larger stress-test fixtures, including up to 200,000 sc
 
 **My Studio (T7.17, ADR 0041):** nothing is stored. The read models `studio_board`, `studio_films` and `studio_countries` and the report `my_studio` are worked out from films, runs, reviews, awards, records, agreements and the closed years. Saves stay at schema 30.
 
+**Release calendar (T7.18):** nothing is stored. The read models `coming_films` and `coming_fridays` are worked out from planned runs and signed streaming licences. Saves stay at schema 30.
+
 ## 18. Verification and test scenarios
 
 | Test | Expected result |

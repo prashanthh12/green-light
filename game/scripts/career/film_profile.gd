@@ -28,6 +28,7 @@ const CataloguePage = preload("res://scripts/career/catalogue_page.gd")
 const NewsPage = preload("res://scripts/career/news_page.gd")
 const Words = preload("res://scripts/career/film_words.gd")
 const CountryTakings = preload("res://scripts/career/country_takings.gd")
+const Opening = preload("res://scripts/career/opening_day.gd")
 
 const RUN_STATUS := {"planned": "Release planned", "booking": "CineBook selling", "playing": "In cinemas", "completed": "Run complete"}
 const VERDICTS := {"blockbuster": "Blockbuster", "hit": "Hit", "average": "Average", "flop": "Flop", "disaster": "Disaster"}
@@ -150,6 +151,14 @@ func _head() -> void:
 	about.add_child(what)
 	if m.get("logline") != null and String(m.get("logline")) != "":
 		about.add_child(CareerTheme.muted(String(m.get("logline")), 16))
+	var opening := Opening.line(client, m, 21 if _large else 18)
+	if opening != null:
+		about.add_child(opening)
+	elif _mine() and String(m.get("stage", "")) == "release_ready":
+		var waiting := CareerTheme.muted("The film is finished and has no day in cinemas yet.", 16)
+		waiting.name = "NoDay"
+		waiting.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
+		about.add_child(waiting)
 	var badges: Array = client.native.get_film_badges(movie_id)
 	if not badges.is_empty():
 		about.add_child(BadgeChip.row(badges, 8 if _wide else 5))
@@ -166,6 +175,11 @@ func _head() -> void:
 	links.add_theme_constant_override("h_separation", 8)
 	links.add_theme_constant_override("v_separation", 8)
 	about.add_child(links)
+	if opening != null:
+		_link(links, "Release Calendar", func() -> void: dialog.leave(func() -> void: hq.open_release_calendar()))
+	elif _mine() and String(m.get("stage", "")) == "release_ready":
+		var finished := _num("project_id")
+		CareerTheme.style_button(_link(links, "Plan Release", func() -> void: dialog.leave(func() -> void: hq.open_release_plan(finished))), "primary")
 	if m.get("franchise_id") != null:
 		var series_id := _num("franchise_id")
 		_link(links, "%s: %s" % [m.get("franchise_name", ""), String(FranchisesPage.RELATION_LABELS.get(String(m.get("relation", "")), "")).to_lower()], func() -> void: dialog.leave(func() -> void: hq.open_franchise(series_id)))
@@ -218,10 +232,20 @@ func _figures() -> void:
 		card.call("Opened", _day(_num("released_at")), "First shown in %s" % CareerTheme.place(m.get("market_name")))
 		card.call("Tickets in %s" % CareerTheme.place(m.get("market_name")), PagedTable._group(_num("admissions")), dialog.money(m.get("gross_minor"), String(m.get("currency_code", ""))))
 	else:
+		var o := Opening.of(m)
+		if not o.is_empty():
+			card.call("Opens", _day(int(o["at"])), "%s, %s" % [Opening.weekday(client, int(o["at"])), Opening.countdown(client, int(o["at"]))])
+			if String(o["kind"]) == "streaming":
+				card.call("Where", String(o["platform"]), "On streaming, not in cinemas")
+			else:
+				card.call("Where", "One country" if int(o["countries"]) == 1 else "%d countries" % int(o["countries"]), "In cinemas")
 		var status := String(RUN_STATUS.get(m.get("run_status"), "")) # no run yet: null
 		if status == "":
 			status = String(hq.STAGE_LABELS.get(String(m.get("stage", "")), String(m.get("stage", "")).capitalize()))
-		card.call("Status", status, "%s %s" % ["Opened" if String(m.get("run_status", "")) in ["playing", "completed"] else "Opens", _day(_num("release_at"))] if m.get("release_at") != null else "Not released yet")
+		if o.is_empty():
+			card.call("Status", status, "Opened %s" % _day(_num("release_at")) if m.get("release_at") != null else "Not released yet")
+		else:
+			card.call("Status", status, "" if int(o["booking_at"]) == 0 else ("Tickets are on sale" if String(m.get("run_status", "")) == "booking" else "Tickets go on sale on %s" % _day(int(o["booking_at"]))))
 		card.call("Studio", String(m.get("studio_name", "")), "Producer")
 	var grid := GridContainer.new()
 	grid.columns = cards.size() if _wide or cards.size() < 3 else 2
@@ -324,6 +348,17 @@ func _cast() -> void:
 func _box_office() -> void:
 	if m.get("run_id") == null and _countries.is_empty():
 		return
+	if m.get("run_status") in ["planned", "booking"]: # null for a film from before the career
+		# Nobody has paid for a ticket yet: only who will show it where.
+		var returns := String(Opening.of(m).get("kind", "")) == "re_release"
+		_part("Where it returns" if returns else "Where it opens", "Where It Returns" if returns else "Where It Opens")
+		dialog.table(self, {"kind": "movie_markets", "entity_id": movie_id, "role": "coming"}, [
+			{"key": "market_name", "title": "Country", "width": 160},
+			{"key": "distributor_name", "title": "Distributor", "width": 200},
+			{"key": "release_at", "title": "Returns" if returns else "Opens", "fmt": "date", "width": 110, "expand": false},
+		], "market", true, 230)
+		if not returns:
+			return
 	_part("Box office", "Box Office")
 	var chart := _weeks()
 	if chart != null:
@@ -334,7 +369,7 @@ func _box_office() -> void:
 		CataloguePage.runs_table(func(_parent: Control, request: Dictionary, columns: Array, sort: String, ascending: bool, height: int):
 			return dialog.table(self, request, columns, sort, ascending, height), self, movie_id)
 	elif m.get("run_id") != null:
-		dialog.table(self, {"kind": "movie_markets", "entity_id": movie_id}, [
+		dialog.table(self, {"kind": "movie_markets", "entity_id": movie_id, "role": "shown"}, [
 			{"key": "market_name", "title": "Country", "width": 130},
 			{"key": "distributor_name", "title": "Distributor", "width": 180, "spare": 2},
 			{"key": "status", "title": "Status", "width": 90, "labels": {"planned": "Planned", "booking": "Booking", "playing": "Playing", "ended": "Ended"}},

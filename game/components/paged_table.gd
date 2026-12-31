@@ -13,6 +13,8 @@ extends VBoxContainer
 #        largest (ratings: of 100); the figure itself stays readable
 #   blank: true leaves the cell empty, not "-", where most rows have no value
 #   tones: value -> colour for a status column
+#   say: func(row) -> String, words for the cell instead of the column's value;
+#        an empty answer leaves the value as it is
 #   whole: true never cuts the text short, as with figures and codes
 #   spare: 1 or more leaves the column out where the table is too narrow for
 #        all of them (large text, small windows); the highest number goes first
@@ -467,6 +469,10 @@ func _format(row: Dictionary, c: Dictionary) -> String:
 	var key := String(c.get("key", ""))
 	var fmt := String(c.get("fmt", "text"))
 	var v = row.get(key)
+	if c.has("say"):
+		var said := String((c["say"] as Callable).call(row))
+		if said != "":
+			return said
 	if v == null and c.has("fallback"):
 		v = row.get(String(c.get("fallback")))
 	if v == null:

@@ -127,8 +127,15 @@ const TOPICS := [
 		"- Some mail asks for a decision. Time cannot go on until you have made it.",
 		"- Buttons under a mail take you to the film or the page it is about."]},
 	{"key": "Calendar", "title": "Calendar", "group": "The pages", "page": "Calendar", "text": [
-		"What is going to happen, soonest first: answers, scripts, stages of your films, openings, payments and award nights.",
+		"What is going to happen, soonest first: answers, scripts, stages of your films, payments and award nights. The next of your films to open stand above the list.",
 		"Next Event at the bottom goes to the first line of this list."]},
+	{"key": "Release Calendar", "title": "Release Calendar", "group": "The pages", "page": "Release Calendar", "text": [
+		"Which films open when.",
+		"- Your films come first: the day each one opens, how long it is until then and in how many countries. A finished film without a day can be planned from here.",
+		"- Below stands every day on which films open, yours in a bright frame. Choose a country to see only what opens there.",
+		"- Last come films of other studios that are finished, or nearly, and have no day yet. Studios usually name their day four weeks before.",
+		"- Films of the same kind on the same day share their audience. Look here before you choose a day.",
+		"- As Lists shows the same as tables, with every Friday of the year ahead."]},
 	{"key": "News", "title": "News", "group": "The pages", "page": "News", "text": [
 		"What the press writes and what people say.",
 		"- Headlines report things that really happened. Rumours are marked, and may be wrong.",
@@ -160,13 +167,14 @@ const TOPICS := [
 		"The ticket service. It sells tickets for every film, yours and your rivals', from a week before the opening.",
 		"- Watch the figures by the hour with 1 Hour at the bottom.",
 		"- Shows and Seats shows the halls of a day. When they are full, ask the cinemas for extra shows.",
-		"- Clashes puts the films of one week side by side, before you choose a date."]},
+		"- Clashes puts the films of one week side by side, before you choose a date.",
+		"- Upcoming Films at the top leads to the list of everything that opens later."]},
 	{"key": "Box Office", "title": "Box Office", "group": "The pages", "page": "Box Office", "text": [
 		"What the films in cinemas earn.",
 		"- Weekly Chart ranks all films of a country.",
 		"- All Countries ranks films by their total collection: every country together, in your own money.",
 		"- Your Releases shows every day of your own films, by country and by format, and where the money came from.",
-		"- Release Calendar lists what opens when. Look here before you choose a date.",
+		"- Upcoming Films is the schedule of the cinemas: every film that has a day, every Friday with what opens on it, and films that have no day yet. Sort the Fridays by Films to find a quiet one, then plan your finished film for it.",
 		"- A small drop from week to week means that people recommend the film."]},
 	{"key": "Back Catalogue", "title": "Back Catalogue", "group": "The pages", "page": "Back Catalogue", "text": [
 		"Old films are worth something too. Half a year after a film has left cinemas you can bring it back.",

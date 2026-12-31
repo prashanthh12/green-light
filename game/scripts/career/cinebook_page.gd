@@ -71,7 +71,17 @@ func setup(p_hq) -> void:
 
 
 func _build() -> void:
-	add_child(CareerTheme.heading("CineBook", 24))
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	add_child(head)
+	var title := CareerTheme.heading("CineBook", 24)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var coming := CareerTheme.style_button(Button.new(), "", "release_calendar")
+	coming.text = "Upcoming Films"
+	coming.tooltip_text = "Every film that has a day, and how full each Friday is"
+	coming.pressed.connect(func() -> void: hq.open_upcoming())
+	head.add_child(coming)
 	_tabs = TabContainer.new()
 	_tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(_tabs)
