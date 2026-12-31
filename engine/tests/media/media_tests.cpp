@@ -566,6 +566,7 @@ namespace
             {"rights_grant", "SELECT id FROM rights_grant"}, {"ancillary_grant", "SELECT id FROM ancillary_grant"}, {"franchise_film", "SELECT id FROM franchise_film"}, {"franchise_phase", "SELECT id FROM franchise_phase WHERE announced_at IS NOT NULL"}, {"publicity_item", "SELECT id FROM publicity_item WHERE status='released'"}, {"viral_moment", "SELECT id FROM viral_moment"},
             {"showcase", "SELECT id FROM showcase"}, {"showcase_item", "SELECT id FROM showcase_item"}, {"press_review", "SELECT id FROM press_review"}, {"rumour", "SELECT id FROM rumour"},
             {"social_summary", "SELECT week_start FROM social_summary"}, {"industry_change", "SELECT id FROM industry_change"}, {"market_year", "SELECT market_id*10000+year FROM market_year"},
+            {"coproduction", "SELECT id FROM coproduction"},
         };
         std::string known;
         for (const auto& [kind, ids] : kSources)
@@ -771,7 +772,7 @@ namespace
 
     bool md001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
+        CHECK(pc::latest_career_schema_version() == 31, "migration 031 is the latest");
         const fs::path root = fresh_dir("md001");
         std::string uuid, outlets;
         std::uint64_t print = 0;
@@ -901,7 +902,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30, "upgraded to schema 30");
+        CHECK(scalar(c, "PRAGMA user_version;") == 31, "upgraded to schema 31");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='media.daily' AND state='pending';") == 1 && c.execute("SAVEPOINT x;") && c.execute("DELETE FROM scheduled_event WHERE kind IN('media.daily','industry.generations','industry.screens','effects.year');"), "the press starts work");
         CHECK(text_scalar(c, digest) == before, "every snapshot, entry, plan, run, event and letter is as it was");
         CHECK(c.execute("ROLLBACK TO x;") && c.execute("RELEASE x;"), "put back");

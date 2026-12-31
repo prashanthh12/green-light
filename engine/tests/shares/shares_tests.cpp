@@ -687,7 +687,7 @@ namespace
         ac::CareerService svc(fresh_dir("fs002"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Major), why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 30 && scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36 AND status='provisional';") == 1, "migration 030 is the latest");
+        CHECK(pc::latest_career_schema_version() == 31 && scalar(c, "PRAGMA user_version;") == 31 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36 AND status='provisional';") == 1, "migration 031 is the latest");
         const std::int64_t film = create_project(svc, "Five of a Hundred", "drama", "mid", why), player = player_of(svc);
         REQUIRE(film != 0);
         for (int i = 0; i < 2; ++i) CHECK(add_part(svc, film, "lead_actor").ok, "leads");
@@ -1058,7 +1058,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36;") == 1, "upgraded to schema 30");
+        CHECK(scalar(c, "PRAGMA user_version;") == 31 && scalar(c, "SELECT count(*) FROM rule_version WHERE id=36;") == 1, "upgraded to schema 31");
         CHECK(scalar(c, "SELECT count(*) FROM talent_contract;") == contracts && scalar(c, "SELECT count(*) FROM talent_offer WHERE status='pending' AND share_bp=0 AND round=1;") == waiting && waiting > 0 && scalar(c, "SELECT count(*) FROM film_share;") == 0, "contracts and offers stay, for a fee only");
         REQUIRE(advance_days(svc, 8, why));
         CHECK(scalar(c, "SELECT count(*) FROM talent_contract WHERE project_id=" + n(film) + ";") == 1, "the offer that waited is answered");

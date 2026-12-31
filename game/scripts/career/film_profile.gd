@@ -146,7 +146,7 @@ func _head() -> void:
 	add_child(hero)
 	hero.add_title(String(m.get("title", "")), 42 if _large else 32)
 	var about: VBoxContainer = hero.about
-	var what := CareerTheme.muted("%s in %s, %d minutes. Produced by %s." % [m.get("genre_name", ""), m.get("language_name", ""), _num("runtime_minutes"), m.get("studio_name", "")], 15)
+	var what := CareerTheme.muted("%s in %s, %d minutes. Produced by %s." % [m.get("genre_name", ""), m.get("language_name", ""), _num("runtime_minutes"), m.get("studio_name", "") if m.get("co_partner") == null else "%s and %s" % [m.get("studio_name", ""), m.get("co_partner", "")]], 15)
 	what.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
 	about.add_child(what)
 	if m.get("logline") != null and String(m.get("logline")) != "":
@@ -186,6 +186,9 @@ func _head() -> void:
 	if m.get("studio_id") != null:
 		var studio := _num("studio_id")
 		_link(links, "About %s" % m.get("studio_name", ""), func() -> void: dialog.show_company(studio))
+	if m.get("co_partner") != null:
+		var partner := _num("co_partner_id")
+		_link(links, "Made with %s" % m.get("co_partner", ""), func() -> void: dialog.show_company(partner))
 	if m.get("effects_id") != null:
 		var house := _num("effects_id")
 		_link(links, "Visual effects by %s" % m.get("effects_name", ""), func() -> void: dialog.show_company(house))

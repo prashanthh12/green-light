@@ -44,6 +44,8 @@ namespace greenlight::application::career
         {"merchandise_royalty", "merchandise", "Royalties", "Merchandise", FinanceKind::Income},
         {"prizes", "prizes", "Prize money", "Awards", FinanceKind::Income},
         {"characters", "characters", "Characters lent to other studios", "Franchises", FinanceKind::Income},
+        {"partners_paid", "partners", "Their part of the costs of your films", "Partners", FinanceKind::Income},
+        {"partner_income", "partners", "Your part of the income of their films", "Partners", FinanceKind::Income},
         {"companies_profit", "companies", "Profit they sent", "Your companies", FinanceKind::Income},
         {"companies_gain", "companies", "Sold for more than they cost", "Your companies", FinanceKind::Income},
         {"income_other", "income_other", "Other income", "Other", FinanceKind::Income},
@@ -55,6 +57,8 @@ namespace greenlight::application::career
         {"people_music", "people", "Music directors", "Cast and crew", FinanceKind::Expense},
         {"people_editing", "people", "Editors", "Cast and crew", FinanceKind::Expense},
         {"film_shares", "shares", "Shares of directors and leads", "Shares of your films", FinanceKind::Expense},
+        {"partners_part", "partners_costs", "Their part of the income of your films", "Partners", FinanceKind::Expense},
+        {"partner_costs", "partners_costs", "Your part of the costs of their films", "Partners", FinanceKind::Expense},
         {"making_before", "making", "Pre-production", "Production", FinanceKind::Expense},
         {"making_shooting", "making", "Shooting", "Production", FinanceKind::Expense},
         {"making_after", "making", "Post-production", "Production", FinanceKind::Expense},
@@ -147,6 +151,10 @@ namespace greenlight::application::career
             if (k == pc::kAccountMerchandiseRights) return has(c.key, ":royalty:") ? "merchandise_royalty" : "merchandise_advance";
             if (k == pc::kAccountAwardPrizes) return "prizes";
             if (k == pc::kAccountCrossovers) return "characters";
+            if (k == pc::kAccountPartnersPaid) return "partners_paid";
+            if (k == pc::kAccountPartnerIncome) return "partner_income";
+            if (k == pc::kAccountPartnersPart) return "partners_part";
+            if (k == pc::kAccountPartnerCosts) return "partner_costs";
             if (k == "4830") return "remake_rights";
             if (k == pc::kAccountDistributionRevenue || k == pc::kAccountExhibitionRevenue) return "commission";
             if (k == pc::kAccountTalentFees)
@@ -301,7 +309,7 @@ namespace greenlight::application::career
         // The first time by company, later only the newest entries by their number.
         const std::string what =
             "SELECT je.id,je.at_minute,je.source_key,a.code,l.credit_minor-l.debit_minor,pr.role_kind,pt.kind,pi.kind,rr.kind,"
-            "COALESCE(rr.project_id,CASE WHEN je.business_group GLOB 'project:*' THEN CAST(substr(je.business_group,9) AS INTEGER) END,ff.project_id,mv.project_id,0),COALESCE(dc.market_id,0),"
+            "COALESCE(rr.project_id,CASE WHEN je.business_group GLOB 'project:*' THEN CAST(substr(je.business_group,9) AS INTEGER) END,ff.project_id,mv.project_id,cx.project_id,0),COALESCE(dc.market_id,0),"
             "s.gross_minor,s.fx_numerator,s.fx_denominator,s.tax_minor,s.distributor_minor FROM journal_entry je JOIN journal_line l ON l.entry_id=je.id JOIN account a ON a.id=l.account_id "
             "LEFT JOIN talent_contract tc ON tc.id=CASE WHEN je.source_key GLOB 'fee:*' THEN CAST(substr(je.source_key,5) AS INTEGER) END LEFT JOIN project_role pr ON pr.id=tc.project_role_id "
             "LEFT JOIN production_task pt ON pt.id=CASE WHEN je.source_key GLOB 'task:*' THEN CAST(substr(je.source_key,6) AS INTEGER) END "
@@ -309,6 +317,7 @@ namespace greenlight::application::career
             "LEFT JOIN release_run rr ON rr.id=CASE WHEN je.business_group GLOB 'release:*' THEN CAST(substr(je.business_group,9) AS INTEGER) END "
             "LEFT JOIN settlement s ON s.id=CASE WHEN je.source_key GLOB 'settle:*' THEN CAST(substr(je.source_key,8) AS INTEGER) END LEFT JOIN distribution_contract dc ON dc.id=s.contract_id "
             "LEFT JOIN crossover_permit cp ON cp.id=CASE WHEN je.source_key GLOB 'crossover:*:paid' THEN CAST(substr(je.source_key,11) AS INTEGER) END LEFT JOIN franchise_film ff ON ff.id=cp.film_id "
+            "LEFT JOIN coproduction cx ON cx.id=CASE WHEN je.business_group GLOB 'partners:*' THEN CAST(substr(je.business_group,10) AS INTEGER) END "
             "LEFT JOIN award_result ar ON ar.category_id=CASE WHEN je.source_key GLOB 'award_prize:*' THEN CAST(substr(je.source_key,13) AS INTEGER) END "
             "LEFT JOIN award_nomination an ON an.id=ar.nomination_id LEFT JOIN movie mv ON mv.id=an.movie_id ";
         const std::string sql = last_entry_ == 0 ? what + "WHERE je.company_id=?1 AND je.id>?2 AND je.currency_code=?3 AND je.state='posted' AND a.code<>'1000' ORDER BY je.id,l.line_no;"
@@ -561,7 +570,7 @@ namespace greenlight::application::career
             if (it != at.end()) out[it->second].planned[static_cast<std::size_t>(plan.col_i(1))] += std::max<std::int64_t>(0, plan.col_i(2));
         }
         if (!plan.ok()) return plan.fail_into(e);
-        std::vector<bool> spent(out.size(), false);
+        std::vector<bool> spent(out.size(), false), earned(out.size(), false);
         for (const Booking& b : bookings_)
         {
             const auto it = at.find(b.project);
@@ -574,7 +583,8 @@ namespace greenlight::application::career
             if (const std::size_t part = planned_part(line); part < kPlannedParts) f.paid[part] -= b.result;
             f.gross_minor += b.gross;
             spent[it->second] = spent[it->second] || f.cost_minor > 0;
-            if (!spent[it->second] || f.profit_minor() < 0) f.even_at.reset();
+            earned[it->second] = earned[it->second] || (line.kind == FinanceKind::Income && b.result > 0 && std::string_view(line.section) != "partners"); // what a partner pays before is not earned
+            if (!spent[it->second] || !earned[it->second] || f.profit_minor() < 0) f.even_at.reset();
             else if (!f.even_at.has_value()) f.even_at = b.at;
         }
         return true;
@@ -910,6 +920,49 @@ namespace greenlight::application::career
             }
             if (!q.ok()) return q.fail_into(e);
         }
+        {
+            // T7.19: what is set aside for the film of a partner, and what one side could not pay yet.
+            Sql q(conn, "SELECT x.project_id," "COALESCE((SELECT title FROM movie WHERE project_id=p.id),p.working_title)" ",c.name,k.remaining_minor FROM commitment k JOIN coproduction x ON x.id=CAST(substr(k.source_key,10) AS INTEGER) "
+                        "JOIN project p ON p.id=x.project_id JOIN company c ON c.id=x.lead_id WHERE k.company_id=? AND k.status='open' AND k.source_key GLOB 'partners:*' ORDER BY k.id;");
+            q.i(company_id);
+            while (q.next())
+            {
+                FinanceDue d;
+                d.kind = "partner";
+                d.set_aside = true;
+                d.certain = false;
+                d.project_id = q.col_i(0);
+                d.film = q.col_t(1);
+                d.party = q.col_t(2);
+                d.detail = "Your part of its costs; what is not needed is free again after its time in cinemas";
+                d.amount_minor = q.col_i(3);
+                add(std::move(d));
+            }
+            if (!q.ok()) return q.fail_into(e);
+            Sql w(conn, "SELECT x.project_id,COALESCE((SELECT title FROM movie WHERE project_id=p.id),p.working_title),c.name,x.owed_to_lead_minor,x.owed_to_partner_minor FROM coproduction x JOIN project p ON p.id=x.project_id "
+                        "JOIN company c ON c.id=x.partner_id WHERE x.lead_id=? AND x.status IN('running','ending') AND (x.owed_to_lead_minor<>0 OR x.owed_to_partner_minor<>0) ORDER BY x.id;");
+            w.i(company_id);
+            while (w.next())
+            {
+                FinanceDue d;
+                d.kind = "partner";
+                d.project_id = w.col_i(0);
+                d.film = w.col_t(1);
+                d.party = w.col_t(2);
+                d.due_at = cal::start_of_next_month(now);
+                const std::int64_t costs = w.col_i(3);
+                FinanceDue in = d, out_part = d;
+                in.incoming = costs > 0;
+                in.detail = costs > 0 ? "Their part of the costs, as soon as they have the money" : "Money for costs that was not needed, back to them";
+                in.amount_minor = costs > 0 ? costs : -costs;
+                in.certain = costs < 0; // nobody knows when the other studio has money again
+                add(std::move(in));
+                out_part.detail = "Their part of the income";
+                out_part.amount_minor = w.col_i(4);
+                add(std::move(out_part));
+            }
+            if (!w.ok()) return w.fail_into(e);
+        }
         std::stable_sort(out.begin(), out.end(), [](const FinanceDue& a, const FinanceDue& b) {
             if (a.due_at.has_value() != b.due_at.has_value()) return a.due_at.has_value();
             return a.due_at.value_or(0) < b.due_at.value_or(0);
@@ -1009,6 +1062,13 @@ namespace greenlight::application::career
                 if (!film_money(conn, project, s.film, e)) return false;
             }
         }
+        std::map<std::int64_t, std::int64_t> parts; // T7.19: what a partner gets of a film
+        {
+            Sql q(conn, "SELECT project_id,income_bp FROM coproduction WHERE lead_id=? AND status='running';");
+            q.i(company_);
+            while (q.next()) parts[q.col_i(0)] = q.col_i(1);
+            if (!q.ok()) return q.fail_into(e);
+        }
         const auto spread = [&](ForecastFilm& f, std::int64_t begins, std::size_t from_week, std::int64_t whole) {
             Shares& s = shares[f.project_id];
             // `whole` is what all sixteen weeks bring; only the weeks still to come are counted.
@@ -1018,8 +1078,9 @@ namespace greenlight::application::career
                 if (at < now) continue;
                 const std::int64_t before = s.due();
                 s.film.income_minor += ticket_money;
-                const std::int64_t given = s.due() - before, amount = ticket_money - given;
+                const std::int64_t given = s.due() - before, partner = share_of(ticket_money - given, parts[f.project_id], 10'000), amount = ticket_money - given - partner;
                 f.shares_minor += given;
+                f.partner_minor += partner;
                 f.expected_minor += amount;
                 if (ForecastMonth* m = month_of(at)) m->cinemas_minor += amount;
             }
@@ -1028,7 +1089,7 @@ namespace greenlight::application::career
         for (const Booking& b : bookings_)
         {
             const FinanceLine& line = kFinanceLineTable[b.line];
-            if (line.kind == FinanceKind::Expense) cost[b.project] -= b.result;
+            if (line.kind == FinanceKind::Expense && std::string_view(line.section) != "partners_costs") cost[b.project] -= b.result;
             if (std::string_view(line.section) == "cinemas") last_paid[b.project] = std::max(last_paid[b.project], b.at);
         }
         for (const Booking& b : bookings_)

@@ -567,7 +567,7 @@ namespace
 
     bool lt001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
+        CHECK(pc::latest_career_schema_version() == 31, "migration 031 is the latest");
         const fs::path root = fresh_dir("lt001");
         std::string uuid, courses;
         std::uint64_t print = 0;
@@ -692,7 +692,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(s->uuid, &e), "open older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
+        CHECK(scalar(c, "PRAGMA user_version;") == 31 && text_scalar(c, digest) == kept, "everything is as it was: " + kept + " / " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT count(*) FROM market_course WHERE from_minute=(SELECT max(at_minute) FROM market_snapshot);") == scalar(c, "SELECT count(*) FROM market;") && changes(c, "1") == 0, "countries take a course from today's figures; nothing is made up about the past");
         REQUIRE(advance_to(svc, date(2027, 2U, 2U), why));
         CHECK(scalar(c, "SELECT count(*) FROM market_year WHERE year=2026;") == scalar(c, "SELECT count(*) FROM market;") && scalar(c, "SELECT count(*) FROM inbox_item WHERE title='Industry outlook 2027';") == 1, "its first January");
@@ -1013,8 +1013,11 @@ namespace
         ac::CareerService svc(fresh_dir("lt012"));
         REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
         SqliteConnection& c = svc.writer();
-        REQUIRE(advance_to(svc, date(2028, 1U, 2U), why));
-        for (const std::int32_t year : {2026, 2027}) REQUIRE(check_books(c, year, why));
+        for (const std::int32_t year : {2026, 2027}) // each before the archive condenses its first films
+        {
+            REQUIRE(advance_to(svc, date(year + 1, 1U, 2U), why));
+            REQUIRE(check_books(c, year, why));
+        }
         CHECK(scalar(c, "SELECT sum(films) FROM studio_year WHERE year=2027;") > 20, "a full year");
         CHECK(!c.execute("UPDATE studio_year SET place=1;") && !c.execute("DELETE FROM market_year;"), "closed books stay closed");
         const pc::QueryPage ranking = page(c, "studio_ranking", 2027), latest = page(c, "studio_ranking"), years = page(c, "industry_years");

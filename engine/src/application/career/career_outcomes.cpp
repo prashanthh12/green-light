@@ -128,6 +128,7 @@ namespace greenlight::application::career
             if (!q.one(out.reputation_before, e)) return false;
         }
         const std::int64_t delta = reputation_verdict_delta(verdict) + liked * kReputationPerScorePoint;
+        out.reputation_delta = delta;
         // The floor stops declines; it never lifts a studio that already sits below it.
         out.reputation_after = clampv(out.reputation_before + delta, std::min(out.reputation_before, kReputationFloor), 10000);
         {

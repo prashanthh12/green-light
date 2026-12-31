@@ -584,7 +584,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Mvp, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
+            CHECK(pc::latest_career_schema_version() == 31, "migration 031 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17,42);") == 4, "four T4 rule versions");
             CHECK(text_scalar(c, "SELECT status FROM rule_version WHERE id=42;") == "approved", "the owner approved how the ticket money is split");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id IN(14,15,17) AND status='provisional';") == 3, "other T4 rules provisional");
@@ -629,7 +629,7 @@ namespace
         }
         ac::CareerService svc3(root3);
         CHECK(svc3.open_career(uuid3, &e), "open T3 save: " + e);
-        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 30, "upgraded to schema 30");
+        CHECK(scalar(svc3.writer(), "PRAGMA user_version;") == 31, "upgraded to schema 31");
         CHECK(scalar(svc3.writer(), "SELECT count(*) FROM cinema_circuit;") > 0, "circuits added on upgrade");
         return true;
     }
@@ -1770,7 +1770,7 @@ namespace
             REQUIRE(check_release_invariants(c, why));
             const std::int64_t completed = scalar(c, "SELECT count(*) FROM release_run WHERE status='completed' AND kind='original';");
             const std::int64_t results = scalar(c, "SELECT count(*) FROM film_result;");
-            const std::int64_t rep_rows = scalar(c, "SELECT count(*) FROM reputation_history WHERE reason='release_verdict';");
+            const std::int64_t rep_rows = scalar(c, "SELECT count(*) FROM reputation_history h JOIN release_run r ON r.id=h.run_id AND r.producer_id=h.company_id WHERE h.reason='release_verdict';"); // a partner's row is its own
             const std::int64_t runs = scalar(c, "SELECT count(*) FROM release_run;");
             CHECK(results == completed && rep_rows == completed, "seed " + n(cfg.seed) + ": every completed run judged once (" + n(completed) + "/" +
                                                                       n(results) + "/" + n(rep_rows) + ")");

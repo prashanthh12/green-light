@@ -692,7 +692,7 @@ namespace
         Opening o;
         REQUIRE(opening_fixture(svc, o, false, 4000, 5000, why));
         SqliteConnection& c = svc.writer();
-        CHECK(pc::latest_career_schema_version() == 30 && scalar(c, "PRAGMA user_version;") == 30, "schema 30");
+        CHECK(pc::latest_career_schema_version() == 31 && scalar(c, "PRAGMA user_version;") == 31, "schema 31");
         CHECK(text_scalar(c, "SELECT version||'/'||status FROM rule_version WHERE id=29;") == "t6-cinebook-1/provisional", "the rules are recorded as provisional");
         REQUIRE(advance_to(svc, o.release + 12 * kDay, why));
         REQUIRE(check_cinebook(c, why));
@@ -738,7 +738,7 @@ namespace
         ac::CareerService old(old_root);
         CHECK(old.open_career(uuid, &e), "open older save: " + e);
         SqliteConnection& k = old.writer();
-        CHECK(scalar(k, "PRAGMA user_version;") == 30 && scalar(k, "SELECT count(*) FROM rule_version WHERE id=29;") == 1, "upgraded");
+        CHECK(scalar(k, "PRAGMA user_version;") == 31 && scalar(k, "SELECT count(*) FROM rule_version WHERE id=29;") == 1, "upgraded");
         CHECK(text_scalar(k, sums) == expected && !expected.empty(), "counters filled from the bookings: " + expected + " / " + text_scalar(k, sums));
         CHECK(state_of(old).current_minute == now && scalar(k, "SELECT count(*) FROM extra_show_request;") == 0, "nothing made up about the past");
         REQUIRE(advance_days(old, 10, why));

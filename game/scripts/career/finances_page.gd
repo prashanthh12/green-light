@@ -1172,7 +1172,13 @@ func _fill_forecast() -> void:
 			return {"name": "%s (%s)" % [f["title"], "in cinemas" if bool(f["playing"]) else "from %s" % _date(int(f["release_at"]))], "value": int(f["expected_minor"]), "key": int(f["project_id"]), "hint": "Open its finances"}),
 			{"color": IN, "share": false, "name_width": 330}).picked.connect(func(id) -> void: show_film(int(id)))
 		var given: int = report["films"].reduce(func(sum: int, f: Dictionary) -> int: return sum + int(f["shares_minor"]), 0)
-		_note(box, "What cinemas may still pay for them within twelve months%s." % (", after %s for directors and leads who have a share" % _short(given) if given > 0 else ""))
+		var partners: int = report["films"].reduce(func(sum: int, f: Dictionary) -> int: return sum + int(f["partner_minor"]), 0)
+		var less: PackedStringArray = []
+		if given > 0:
+			less.append("%s for directors and leads who have a share" % _short(given))
+		if partners > 0:
+			less.append("%s for the studios that made them with you" % _short(partners))
+		_note(box, "What cinemas may still pay for them within twelve months%s." % (", after %s" % " and ".join(less) if not less.is_empty() else ""))
 	_note(box, "A new film is counted with %d%% of its costs coming back from cinemas: %s." % [int(report["return_pct"]),
 		"so it goes for an average film, because none of yours has finished its run yet" if int(report["return_films"]) == 0 else ("the result of your last film and an average one count" if int(report["return_films"]) == 1 else "the results of your last %d films count, and those of an average one" % int(report["return_films"]))])
 	_figures("Month by month", ["Month", "Agreed income", "Agreed costs", "Offices and staff", "Loans", "Cinemas, expected", "Royalties, expected", "Companies, expected", "Balance"], months.map(func(m: Dictionary) -> Array:

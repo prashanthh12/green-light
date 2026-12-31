@@ -343,7 +343,7 @@ namespace
             REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
             uuid = svc.open_uuid();
             SqliteConnection& c = svc.writer();
-            CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
+            CHECK(pc::latest_career_schema_version() == 31, "migration 031 is the latest");
             CHECK(scalar(c, "SELECT count(*) FROM rule_version WHERE id BETWEEN 7 AND 13 AND status='provisional';") == 7,
                   "seven provisional T3 rule versions");
             CHECK(scalar(c, "SELECT count(*) FROM company c JOIN company_role r ON r.company_id=c.id AND r.role='studio' WHERE c.is_player=0;") ==
@@ -385,7 +385,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T2 save with T3: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30, "upgraded to schema 30");
+        CHECK(scalar(c, "PRAGMA user_version;") == 31, "upgraded to schema 31");
         CHECK(scalar(c, "SELECT count(*) FROM studio_profile;") > 0, "profiles added");
         CHECK(scalar(c, "SELECT count(*) FROM scheduled_event WHERE kind='industry.monthly_review' AND state='pending';") == 1,
               "industry review scheduled");
@@ -1292,7 +1292,7 @@ namespace
         {
             REQUIRE(advance_days(svc, 30, why));
             const std::int64_t now = state_of(svc).current_minute, planned = scalar(c, "SELECT planned_preproduction_at FROM project_plan WHERE project_id=" + n(film) + ";");
-            CHECK(planned > now - kDay && planned <= now + 90 * kDay, "the start stays ahead");
+            CHECK(planned > now - kDay && planned <= now + 90 * kDay, "the start stays ahead: " + n((planned - now) / kDay) + " days, month " + n(month));
             CHECK(scalar(c, team + " AND x.starts_at>=" + n(planned) + ";") == people, "and their days with it");
             CHECK(scalar(c, "SELECT count(*) FROM resource_reservation x WHERE x.state='active' AND x.exclusive=1 AND x.project_id<>" + n(film) + " AND x.ends_at>" + n(now) +
                                 " AND x.person_id IN(SELECT person_id FROM talent_contract WHERE project_id=" + n(film) + " AND status='active' AND project_role_id NOT IN(SELECT id FROM project_role WHERE role_kind IN('writer','composer')));") == 0,

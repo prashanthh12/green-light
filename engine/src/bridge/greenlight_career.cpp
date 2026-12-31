@@ -2,6 +2,7 @@
 
 #include "../application/career/release_operations.h"
 
+#include "../application/career/coproductions.h"
 #include "../application/career/career_world_builder.h"
 #include "../application/career/studio_rules.h"
 #include "../application/career/world_data_pack.h"
@@ -295,6 +296,8 @@ void GreenlightCareer::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_clash_outlook", "market_id", "week_from"), &GreenlightCareer::get_clash_outlook);
     ClassDB::bind_method(D_METHOD("get_showcase_options"), &GreenlightCareer::get_showcase_options);
     ClassDB::bind_method(D_METHOD("get_crossover_quote", "film_id"), &GreenlightCareer::get_crossover_quote);
+    ClassDB::bind_method(D_METHOD("get_partner_terms", "project_id", "studio_id", "cost_bp", "income_bp"), &GreenlightCareer::get_partner_terms);
+    ClassDB::bind_method(D_METHOD("get_partner_limits"), &GreenlightCareer::get_partner_limits);
     ClassDB::bind_method(D_METHOD("get_effects_options", "project_id"), &GreenlightCareer::get_effects_options);
     ClassDB::bind_method(D_METHOD("get_publicity_options", "project_id"), &GreenlightCareer::get_publicity_options);
     ClassDB::bind_method(D_METHOD("get_studio_money", "amount_minor"), &GreenlightCareer::get_studio_money);
@@ -649,6 +652,9 @@ int64_t GreenlightCareer::submit_studio_command(const String &command_id, const 
     a.share_bp = int64_t(args.get("share_bp", int64_t(0)));
     a.share_from = to_std(String(args.get("share_from", "")));
     a.answer = to_std(String(args.get("answer", "")));
+    // T7.19: offer_partnership with project_id and studio_id (or negotiation_id for a new offer), cost_bp, and the part of the income in share_bp.
+    a.studio_id = int64_t(args.get("studio_id", int64_t(0)));
+    a.cost_bp = int64_t(args.get("cost_bp", int64_t(0)));
     // T7.9: a new film with a second genre, its parts and its characters; plan_shoot with three sizes and days; name_character with role_id and title.
     a.second_genre = to_std(String(args.get("second_genre", "")));
     a.directors = int64_t(args.get("directors", int64_t(-1)));
@@ -1645,6 +1651,52 @@ Dictionary GreenlightCareer::get_crossover_quote(int64_t film_id)
     return d;
 }
 
+Dictionary GreenlightCareer::get_partner_terms(int64_t project_id, int64_t studio_id, int64_t cost_bp, int64_t income_bp)
+{
+    Dictionary d;
+    d["ok"] = false;
+    if (!runtime_)
+    {
+        d["error"] = String("Careers directory is not set.");
+        return d;
+    }
+    ac::PartnerQuote q;
+    std::string error;
+    d["ok"] = runtime_->partner_terms_for_player(project_id, studio_id, ac::PartnerTerms{cost_bp, income_bp}, q, error);
+    d["error"] = to_godot(error);
+    d["project_id"] = q.project_id;
+    d["title"] = to_godot(q.title);
+    d["side"] = to_godot(q.side);
+    d["currency_code"] = to_godot(q.currency);
+    d["problem"] = to_godot(q.problem);
+    d["budget_minor"] = q.budget_minor;
+    d["expected_costs_minor"] = q.expected_costs_minor;
+    d["partner_pays_minor"] = q.partner_pays_minor;
+    d["most_minor"] = q.most_minor;
+    d["set_aside_minor"] = q.set_aside_minor;
+    d["available_minor"] = q.available_minor;
+    d["earns_back_minor"] = q.earns_back_minor;
+    d["feeling"] = to_godot(q.feeling);
+    return d;
+}
+
+Dictionary GreenlightCareer::get_partner_limits()
+{
+    Dictionary d;
+    d["step_bp"] = ac::kPartnerStepBp;
+    d["cost_least_bp"] = ac::kPartnerCostLoBp;
+    d["cost_most_bp"] = ac::kPartnerCostHiBp;
+    d["income_least_bp"] = ac::kPartnerIncomeLoBp;
+    d["income_most_bp"] = ac::kPartnerIncomeHiBp;
+    d["apart_bp"] = ac::kPartnerApartBp;
+    d["rounds"] = ac::kPartnerRounds;
+    d["offer_days"] = ac::kPartnerOfferDays;
+    d["retry_days"] = ac::kPartnerRetryDays;
+    d["months_to_begin"] = ac::kPartnerMonthsToBegin;
+    d["years"] = ac::kPartnerYears;
+    return d;
+}
+
 Dictionary GreenlightCareer::get_effects_options(int64_t project_id)
 {
     Dictionary d;
@@ -2129,6 +2181,7 @@ Dictionary GreenlightCareer::get_finance_forecast()
         r["release_at"] = x.release_at;
         r["expected_minor"] = x.expected_minor;
         r["shares_minor"] = x.shares_minor;
+        r["partner_minor"] = x.partner_minor;
         r["playing"] = x.playing;
         films.push_back(r);
     }

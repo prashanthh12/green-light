@@ -50,6 +50,7 @@ const SHAPES := {
 	"money": "<rect x='3.5' y='6.5' width='17' height='11' rx='1.5'/><circle cx='12' cy='12' r='2.7'/><path d='M6.5 12h.1M17.4 12h.1'/>",
 	"star": "<path d='m12 4 2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z'/>",
 	"screen": "<path d='M4.5 5c5 1.2 10 1.2 15 0v9.5c-5-1.2-10-1.2-15 0z'/><path d='M6 18.5h2.5M10.8 18.5h2.5M15.5 18.5H18'/>",
+	"partnerships": "<circle cx='8.8' cy='12' r='5.3'/><circle cx='15.2' cy='12' r='5.3'/>",
 	"handshake": "<path d='m3.5 8 3.8-1.5L12 8.3l4.7-1.8L20.5 8v7l-3 .8-4.8 3.7-6.4-4.2-2.8-.5z'/><path d='m12 8.3-3.2 3.4 2 1.4 2.7-1.8 4 4.4'/>",
 	"sound_on": "<path d='M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9.2c1.6 1.6 1.6 4 0 5.6M18 6.8c3 3 3 7.4 0 10.4'/>",
 	"sound_off": "<path d='M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9.5l5 5M20.5 9.5l-5 5'/>",
@@ -78,7 +79,7 @@ const EVENTS := {
 	"ancillary.payment": "money", "ancillary.airing": "television", "ancillary.monthly": "other_rights",
 	"legacy.edition_due": "screen", "legacy.proposal_lapse": "back_catalogue", "legacy.monthly": "back_catalogue",
 	"media.showcase": "megaphone", "media.daily": "news", "publicity.release": "megaphone",
-	"franchise.turn": "handshake", "franchise.lapse": "franchises", "franchise.permit_end": "franchises",
+	"partners.turn": "handshake", "partners.lapse": "partnerships", "franchise.turn": "handshake", "franchise.lapse": "franchises", "franchise.permit_end": "franchises",
 }
 
 # What a news story is about.
@@ -110,7 +111,7 @@ static func news_icon(topic: String) -> String:
 
 ## Inbox kinds are named after what they report ("format.approved", "award_ceremony", "release_opened"...).
 static func mail_icon(kind: String) -> String:
-	for pair in [["industry.people", "talent"], ["industry_outlook", "world"], ["media.rumour", "rumour"], ["media.showcase", "megaphone"], ["publicity", "megaphone"], ["media.milestone", "star"], ["media.record", "gauge"], ["media", "news"], ["legacy", "back_catalogue"], ["franchise", "franchises"], ["wish", "star"], ["rights.royalty", "money"], ["money.loan_repaid", "money"], ["money", "warning"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
+	for pair in [["partner.", "partnerships"], ["industry.people", "talent"], ["industry_outlook", "world"], ["media.rumour", "rumour"], ["media.showcase", "megaphone"], ["publicity", "megaphone"], ["media.milestone", "star"], ["media.record", "gauge"], ["media", "news"], ["legacy", "back_catalogue"], ["franchise", "franchises"], ["wish", "star"], ["rights.royalty", "money"], ["money.loan_repaid", "money"], ["money", "warning"], ["rights", "other_rights"], ["license", "streaming"], ["streaming", "streaming"], ["suspended", "warning"], ["incident", "warning"], ["award", "awards"], ["format", "screen"], ["pitch", "productions"], ["offer", "handshake"], ["talent", "handshake"],
 			["script", "script"], ["release.extra_shows", "cinebook"], ["release.seats_short", "cinebook"], ["release.advance_milestone", "star"], ["release", "box_office"], ["box_office", "box_office"], ["settle", "money"], ["production", "productions"],
 			["stage", "productions"], ["campaign", "megaphone"], ["market", "world"], ["world", "world"], ["year", "world"]]:
 		if kind.find(pair[0]) >= 0:

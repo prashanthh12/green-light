@@ -1108,6 +1108,43 @@ namespace greenlight::application::career
             return true;
         }
 
+        /** T7.19: two studios make a film together. Known as soon as the film is, or once they sign, if everybody knows it already. */
+        bool cover_partners(Desk& d, std::string* e)
+        {
+            struct Pair
+            {
+                std::int64_t id, project, movie, lead;
+                std::string title, studio, partner;
+            };
+            std::vector<Pair> pairs;
+            {
+                const std::string known = std::string("max(x.signed_at,") + kPublicSince + ")";
+                const std::string sql = "SELECT x.id,p.id,COALESCE(mv.id,0),x.lead_id,COALESCE(mv.title,p.working_title),l.name,o.name FROM coproduction x JOIN project p ON p.id=x.project_id JOIN project_plan pl ON pl.project_id=p.id "
+                                        "JOIN company l ON l.id=x.lead_id JOIN company o ON o.id=x.partner_id LEFT JOIN movie mv ON mv.project_id=p.id WHERE x.status<>'ended' AND " + kPublicProject + " AND " + known + " BETWEEN ?1 AND ?2 ORDER BY x.id;";
+                Sql q(d.conn, sql.c_str());
+                q.i(d.from).i(d.now);
+                while (q.next()) pairs.push_back(Pair{q.col_i(0), q.col_i(1), q.col_i(2), q.col_i(3), q.col_t(4), q.col_t(5), q.col_t(6)});
+                if (!q.ok()) return q.fail_into(e);
+            }
+            for (const Pair& x : pairs)
+            {
+                Story s;
+                s.topic = "deal";
+                s.reliability = "official";
+                s.key = "deal.partners";
+                s.source = "coproduction";
+                s.source_id = x.id;
+                s.weight = 30;
+                s.company = x.lead;
+                s.project = x.project;
+                s.movie = x.movie;
+                s.headline = x.studio + " and " + x.partner + " make " + quoted(x.title) + " together";
+                s.body = x.studio + " leads the film and " + x.partner + " pays a part of it. Neither side says how large that part is.";
+                if (!d.publish(s, e)) return false;
+            }
+            return true;
+        }
+
         bool cover_series(Desk& d, std::string* e)
         {
             struct Plan
@@ -2193,7 +2230,7 @@ namespace greenlight::application::career
             StudioContext ctx = StudioContext::for_event(ectx);
             const std::int64_t now = ctx.now();
             Desk d{ctx, ctx.conn(), now - kDay, now, ctx.state().player_company_id, {}};
-            if (!cover_projects(d, e) || !cover_casting(d, e) || !cover_dates(d, e) || !write_reviews(d, e) || !cover_cinemas(d, e) || !cover_milestones(d, e) || !cover_awards(d, e) || !cover_deals(d, e) ||
+            if (!cover_projects(d, e) || !cover_casting(d, e) || !cover_dates(d, e) || !write_reviews(d, e) || !cover_cinemas(d, e) || !cover_milestones(d, e) || !cover_awards(d, e) || !cover_deals(d, e) || !cover_partners(d, e) ||
                 !cover_series(d, e) || !cover_phases(d, e) || !cover_showcases(d, e) || !cover_industry(d, e) || !settle_rumours(d, e))
             {
                 return false;

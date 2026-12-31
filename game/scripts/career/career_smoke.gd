@@ -192,6 +192,8 @@ func _run_all() -> void:
 			await _run_people()
 		elif _part == "dubs":
 			await _run_dubs()
+		elif _part == "partners":
+			await _run_partners()
 		elif _part == "dates":
 			await _run_dates()
 		elif _part == "casting":
@@ -393,6 +395,7 @@ func _run_all() -> void:
 	await _run_people()
 	await _run_dubs()
 	await _run_dates()
+	await _run_partners()
 	await _run_casting()
 	await _run_shares()
 	await _run_crew()
@@ -5334,6 +5337,280 @@ func _says_button(under: Node, part: String) -> bool:
 
 
 # Changes the size of a cast the way a player does, through the page.
+# ------------------------------------------------------------ films of two studios (T7.19)
+
+# One look at the page or a dialog at both sizes of the interface. `open` shows it, `whole` is what has to fit.
+func _partner_look(hq, name: String, open: Callable, dialog: Window = null) -> PackedStringArray:
+	var faults: PackedStringArray = []
+	for scale in [1.3, 1.0]:
+		var at := "%d" % int(scale * 100.0)
+		if dialog != null:
+			dialog.hide()
+		UiSettings.apply_scale(get_tree(), scale)
+		await _frames(2)
+		open.call()
+		await _frames(5)
+		await _shot("%s_%s" % [name, at])
+		if dialog != null:
+			if not _dialog_fits(dialog):
+				faults.append("%s at %s%%: %s of %s" % [name, at, dialog.size, get_tree().root.get_visible_rect().size])
+			for l in dialog.find_children("*", "Label", true, false):
+				if l.is_visible_in_tree() and l.autowrap_mode != TextServer.AUTOWRAP_OFF and l.get_line_count() >= 3 and l.get_line_count() >= l.text.split(" ", false).size():
+					faults.append("%s at %s%%: '%s' stands on %d lines" % [name, at, l.text.left(50), l.get_line_count()])
+			continue
+		if not hq.layout_fits() or not _inside(hq._content) or not _cut_values(hq).is_empty():
+			faults.append("%s at %s%%: %s" % [name, at, ", ".join(_cut_values(hq))])
+	return faults
+
+
+func _partner_talk(project: int, role: String = "open") -> Dictionary:
+	for t in client.query({"kind": "partner_talks", "role": role, "limit": 50}).get("rows", []):
+		if int(t.get("project_id", 0)) == project:
+			return t
+	return {}
+
+
+func _run_partners() -> void:
+	var r := await _wait(client.create_career({"studio_name": "Twin Lantern Pictures", "founder_name": "Ira Quill", "home_market_code": "USA",
+		"start_year": 2026, "capital_tier": "major", "world_size": "mvp", "seed": 2036}, _cb), 120.0)
+	if bool(r.get("ok", false)):
+		r = await _wait(client.studio_command("create_project", {"title": "Two Flags", "genre": "adventure", "budget_tier": "mid", "language": "eng"}, _cb))
+	var project := int(r.get("entity_id", 0))
+	if project <= 0:
+		_check("GD-T7-081", "career and film for a partner", false, str(r))
+		return
+	var native = client.native
+	var asked := {}
+	app.show_hq()
+	await _frames(3)
+	var hq = app.current_screen()
+
+	# ---- Before the script nobody can be asked
+	var faults: PackedStringArray = await _partner_look(hq, "270_partners_empty", func() -> void: hq.show_page_named("Partnerships"))
+	var page = hq.partnerships()
+	if not _says(page, "Two studios can make one film together.") or not _says(page, "Its script is not written yet.") or _press(page, "Find a Partner…"):
+		faults.append("the empty page")
+	hq.open_project(project)
+	await _frames(3)
+	var section = hq._productions._partner
+	if section == null or section.button == null or not section.button.disabled or not _says(section, "It wants to read the script first."):
+		faults.append("the film's page offers a partner before there is a script")
+	for _i in 40:
+		await _offer_team(project, asked)
+		await _advance_days(5)
+		var p := _project_row(project)
+		if int(p.get("drafts", 0)) > 0 and int(p.get("draft_due", 0)) == 0 and int(p.get("required_open", 1)) == 0:
+			break
+	_check("GD-T7-081", "Partnerships explains what a partner is; a film can look for one as soon as its script is written", faults.is_empty() and _project_row(project).get("script_low") != null, "; ".join(faults))
+
+	# ---- The offer: studios, terms and what they come to
+	faults.clear()
+	hq.open_project(project)
+	await _frames(3)
+	var d = hq._productions._partner_dialog
+	await _to_section(hq._productions, hq._productions._partner)
+	await _shot("271_partner_section")
+	faults.append_array(await _partner_look(hq, "272_partner_dialog", func() -> void:
+		hq._productions._partner.button.pressed.emit(), d))
+	if d.table.total() < 5 or not d.get_ok_button().disabled:
+		faults.append("%d studios, sending without one: %s" % [d.table.total(), not d.get_ok_button().disabled])
+	var studios: Array = client.query({"kind": "partner_candidates", "entity_id": project, "sort": "reputation", "ascending": false, "limit": 60}).get("rows", [])
+	var abroad: Array = studios.filter(func(s: Dictionary) -> bool: return int(s.get("same_country", 0)) == 0)
+	d.choose(int(abroad[0]["id"]), String(abroad[0]["name"]))
+	d.set_terms(50, 20)
+	var kept: Array = d.terms()
+	var poor := String(d.quote.get("feeling", ""))
+	d.set_terms(25, 35)
+	var rich := String(d.quote.get("feeling", ""))
+	var want: Dictionary = native.get_partner_terms(project, int(abroad[0]["id"]), 2500, 3500)
+	if kept != [50, 40] or d.terms() != [25, 35] or poor == "likely" or rich != "likely" or d.get_ok_button().disabled or not _says(d, "They will probably like these terms.") or not _says(d, hq.short_money(int(want.get("partner_pays_minor", 0)), String(want.get("currency_code", "")))):
+		faults.append("terms %s then %s, they feel %s then %s" % [kept, d.terms(), poor, rich])
+	await _shot("273_partner_terms")
+	if int(want.get("most_minor", 0)) <= int(want.get("partner_pays_minor", 0)) or int(want.get("partner_pays_minor", 0)) * 4 - int(want.get("expected_costs_minor", 0)) > 4:
+		faults.append("a quarter of the costs: %s" % want)
+	_check("GD-T7-082", "any studio can be asked for a part of the costs; the window shows what both sides pay and get, how the other may feel, and keeps both parts close to each other", faults.is_empty(), "; ".join(faults))
+
+	# ---- They answer; the green light waits for it
+	faults.clear()
+	d.confirmed.emit()
+	d.hide()
+	if not await _until(func() -> bool: return not _partner_talk(project).is_empty()):
+		faults.append("no talks after the offer")
+	hq.open_project(project)
+	await _frames(3)
+	if not _says(hq._productions._partner, "is thinking about your offer") or bool((await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))).get("ok", false)):
+		faults.append("the film does not wait for the answer")
+	faults.append_array(await _partner_look(hq, "274_partner_asked", func() -> void: hq.show_page_named("Partnerships")))
+	page = hq.partnerships()
+	if not _says(page, "Waiting for their answer") or not _says(page, "You have asked %s about Two Flags" % abroad[0]["name"]) or not _press(page, "Withdraw"):
+		faults.append("the offer on the page")
+	await _until(func() -> bool: return _partner_talk(project).is_empty())
+	var again: Dictionary = native.get_partner_terms(project, int(abroad[0]["id"]), 2500, 3500)
+	if String(again.get("problem", "")) == "":
+		faults.append("the same studio can be asked again on the next day")
+	# Modest terms first, so that somebody names others; then good ones until somebody signs.
+	var bargained := false
+	var signed := false
+	for i in range(1, mini(studios.size(), 14)):
+		var who: Dictionary = abroad[i] if i < abroad.size() else studios[i]
+		var cost := 3000
+		var income := 3000 if not bargained else 4000
+		if not bool((await _wait(client.studio_command("offer_partnership", {"project_id": project, "studio_id": int(who["id"]), "cost_bp": cost, "share_bp": income}, _cb))).get("ok", false)):
+			continue
+		for _day in 5:
+			await _advance_days(1)
+			var t := _partner_talk(project)
+			if t.is_empty() or String(t.get("state", "")) == "mine":
+				break
+		var talk := _partner_talk(project)
+		if not talk.is_empty() and String(talk.get("state", "")) == "mine":
+			if not bargained:
+				bargained = true
+				faults.append_array(await _partner_bargain(hq, talk))
+			else:
+				await _wait(client.studio_command("accept_partnership", {"negotiation_id": int(talk["id"])}, _cb))
+		if not client.query({"kind": "partnerships", "role": "project", "entity_id": project, "limit": 1}).get("rows", []).is_empty():
+			signed = true
+			break
+		if not _partner_talk(project).is_empty():
+			await _wait(client.studio_command("decline_partnership", {"negotiation_id": int(_partner_talk(project)["id"])}, _cb))
+	_check("GD-T7-083", "a studio answers within days: it signs, says no or names its own terms, which can be accepted or answered; the green light waits for it",
+		faults.is_empty() and signed and bargained, "signed=%s bargained=%s %s" % [signed, bargained, "; ".join(faults)])
+	if not signed:
+		await _wait(client.close_career(_cb))
+		return
+
+	# ---- Together: every month both sides get their part
+	faults.clear()
+	var deal := func() -> Dictionary: return client.query({"kind": "partnerships", "role": "project", "entity_id": project, "limit": 1}).get("rows", [{}])[0]
+	var other := String(deal.call().get("other_name", ""))
+	hq.show_page_named("Partnerships")
+	await _frames(3)
+	if not _says(hq.partnerships(), "Two Flags, with %s" % other) or not _says(hq.partnerships(), "Signed. The film needs its green light by"):
+		faults.append("the signed deal on the page")
+	await _offer_team(project, asked)
+	await _borrow_for(int(_project_row(project).get("budget_minor", 0)))
+	r = await _wait(client.studio_command("greenlight", {"project_id": project}, _cb))
+	if not bool(r.get("ok", false)):
+		faults.append("green light: %s" % r.get("error", ""))
+	for _i in 60:
+		var now_stage := String(_project_row(project).get("stage", ""))
+		if now_stage in ["release_ready", "cancelled"]:
+			break
+		await _advance_days(10)
+	var x: Dictionary = deal.call()
+	if int(x.get("paid_minor", 0)) <= 0 or x.get("movie_id") == null:
+		faults.append("after the shoot they have paid %s" % x.get("paid_minor", 0))
+	faults.append_array(await _partner_look(hq, "276_partner_deal", func() -> void: hq.show_page_named("Partnerships")))
+	page = hq.partnerships()
+	if not _says(page, "They have paid") or not _says(page, hq.short_money(int(x.get("paid_minor", 0)), String(x.get("currency_code", "")))):
+		faults.append("what they paid on the page")
+	hq.open_project(project)
+	await _frames(3)
+	if not _says(hq._productions, "Made with %s" % other):
+		faults.append("the partner on the film's page")
+	await _to_section(hq._productions, hq._productions._partner)
+	await _shot("277_partner_of_film")
+	if x.get("movie_id") != null:
+		hq.show_movie(int(x["movie_id"]))
+		await _frames(4)
+		if not _says(hq._profile, "and %s." % other):
+			faults.append("the partner in the film's profile")
+		await _shot("278_partner_in_profile")
+		hq._profile.hide()
+	hq.open_finances("Income")
+	await _frames(4)
+	var part: Array = hq._finances.report.get("lines", []).filter(func(l: Dictionary) -> bool: return String(l.get("section", "")) == "partners")
+	if part.is_empty() or not _says(hq._finances, "Partners"):
+		faults.append("the partner's money in Finances: %d lines" % part.size())
+	await _shot("279_partner_income")
+	_check("GD-T7-084", "a film with a partner: every month they pay their part, which stands on the page, on the film's page and in the accounts; its profile names both studios", faults.is_empty(), "; ".join(faults))
+
+	# ---- A rival asks the studio
+	faults.clear()
+	var offer := {}
+	for _i in 120:
+		for t in client.query({"kind": "partner_talks", "role": "waiting", "limit": 5}).get("rows", []):
+			if String(t.get("my_side", "")) == "partner":
+				offer = t
+		if not offer.is_empty():
+			break
+		await _advance_days(7)
+	if offer.is_empty():
+		_check("GD-T7-085", "a rival offers a part of its film", false, "nobody asked in %d weeks" % 120)
+		await _wait(client.close_career(_cb))
+		return
+	var letters: Array = client.query({"kind": "inbox", "limit": 200}).get("rows", []).filter(func(m: Dictionary) -> bool: return String(m.get("kind", "")) == "partner.offer" and String(m.get("title", "")).find(String(offer.get("title", ""))) >= 0)
+	if letters.is_empty():
+		faults.append("no letter")
+	else:
+		hq.show_page_named("Inbox")
+		await _frames(3)
+		if not await _mail_offers(hq, letters[0], "See Offer") or not _press(hq._inbox_actions, "See Offer") or hq.current_page_name() != "Partnerships":
+			faults.append("the letter does not lead to the offer")
+	hq.show_page_named("Home")
+	await _frames(3)
+	if not _says(hq, "%s offers you a part of %s" % [offer.get("other_name", ""), offer.get("title", "")]):
+		faults.append("Home does not name it")
+	faults.append_array(await _partner_look(hq, "280_partner_offer", func() -> void: hq.show_page_named("Partnerships")))
+	page = hq.partnerships()
+	if not _says(page, "%s offers you a part of %s" % [offer.get("other_name", ""), offer.get("title", "")]) or not _says(page, "You would pay about") or not _says(page, "worth %d to %d of 100" % [roundi(int(offer.get("script_low", 0)) / 100.0), roundi(int(offer.get("script_high", 0)) / 100.0)]):
+		faults.append("the offer on the page")
+	var q: Dictionary = page.quote_of(offer)
+	if int(q.get("set_aside_minor", 0)) > int(q.get("available_minor", 0)):
+		await _borrow_for(int(q.get("set_aside_minor", 0)))
+		hq.show_page_named("Partnerships")
+		await _frames(3)
+		page = hq.partnerships()
+	var free := int(native.get_studio_money(0).get("available_minor", 0))
+	var took: bool = _press(page, "Accept") and page._confirm.visible and _says(page._confirm, "is set aside now")
+	await _shot("281_partner_sign")
+	page._confirm.confirmed.emit()
+	page._confirm.hide()
+	var theirs := int(offer.get("project_id", 0))
+	took = took and await _until(func() -> bool: return not client.query({"kind": "partnerships", "role": "project", "entity_id": theirs, "limit": 1}).get("rows", []).is_empty())
+	if not took or free - int(native.get_studio_money(0).get("available_minor", 0)) != int(q.get("set_aside_minor", -1)):
+		faults.append("signed=%s, free money %d less instead of %s" % [took, free - int(native.get_studio_money(0).get("available_minor", 0)), q.get("set_aside_minor", 0)])
+	faults.append_array(await _partner_look(hq, "282_partner_of_theirs", func() -> void: hq.show_page_named("Partnerships")))
+	if not _says(hq.partnerships(), "Still set aside"):
+		faults.append("what is set aside")
+	hq.open_finances("Cash Flow")
+	await _frames(4)
+	var due: Array = client.query({"kind": "finance_dues", "role": "out", "limit": 200}).get("rows", []).filter(func(u: Dictionary) -> bool: return String(u.get("kind", "")) == "partner")
+	if due.is_empty():
+		faults.append("not among the payments to come")
+	_check("GD-T7-085", "a rival offers a part of its film: a letter, Home and the page show it with everything needed to decide; signing sets the money aside", faults.is_empty(), "; ".join(faults))
+	await _wait(client.close_career(_cb))
+
+
+# Terms of theirs: read, answered in the window, then taken.
+func _partner_bargain(hq, talk: Dictionary) -> PackedStringArray:
+	var faults: PackedStringArray = []
+	hq.show_page_named("Partnerships")
+	await _frames(3)
+	var page = hq.partnerships()
+	if not _says(page, "Waiting for your answer") or not _says(page, "%s wants to join Two Flags" % talk.get("other_name", "")):
+		faults.append("their terms on the page")
+	if int(talk.get("is_final", 0)) == 0:
+		faults.append_array(await _partner_look(hq, "275_partner_answer", func() -> void:
+			hq.show_page_named("Partnerships")
+			_press(hq.partnerships(), "Name Other Terms…"), null))
+		page = hq.partnerships()
+		if not page.dialog.visible or not _dialog_fits(page.dialog) or page.dialog.table.is_visible_in_tree() or not page.dialog.get_ok_button().disabled:
+			faults.append("the window for other terms: %s" % page.dialog.size)
+		page.dialog.hide()
+	hq.show_page_named("Partnerships")
+	await _frames(2)
+	page = hq.partnerships()
+	if not _press(page, "Accept") or not page._confirm.visible or not _says(page._confirm, "of its income until"):
+		faults.append("no question before signing")
+	page._confirm.confirmed.emit()
+	page._confirm.hide()
+	if not await _until(func() -> bool: return _partner_talk(int(talk["project_id"])).is_empty()):
+		faults.append("their terms could not be accepted")
+	return faults
+
+
 func _run_casting() -> void:
 	var r := await _wait(client.create_career({"studio_name": "Copper Lamp Films", "founder_name": "Ira Quill", "home_market_code": "IND",
 		"start_year": 2026, "capital_tier": "major", "world_size": "tiny", "seed": 2036}, _cb), 120.0)

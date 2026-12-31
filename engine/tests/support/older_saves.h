@@ -33,6 +33,8 @@
  * remove_faster_lookups. Nothing in the world is different.
  * And before T7.13 no film was dubbed before it opened: remove_dubbing. What
  * the dubs cost stays paid, and countries that were promised one still come.
+ * And before T7.19 every studio made its films alone: remove_partners. What
+ * partners paid each other stays paid, against the owners' equity.
  * And before T7.16 nobody counted what people earned, an audition kept no more
  * than its estimate, and how tickets are split was only a test:
  * remove_earnings. The shares were the same.
@@ -131,10 +133,47 @@ namespace older_saves
         "SELECT count(*) FROM distribution_terms WHERE policy_code<>'test_fixed_40_10_50' AND NOT(exhibitor_bp=4500 AND distributor_bp=500 AND "
         "((rule_version_id=42 AND test_only=0 AND policy_code='fixed_45_5_50') OR (rule_version_id=16 AND test_only=1 AND policy_code='test_fixed_45_5_50')));";
 
+    /** Takes co-productions out of a closed career, which is one of schema 30 then. */
+    template <class Connection>
+    bool remove_partners(Connection& c, std::string* why)
+    {
+        std::vector<std::string> triggers;
+        const auto run = [&](const std::vector<std::string>& all) {
+            for (const std::string& sql : all)
+            {
+                if (c.execute(sql.c_str())) continue;
+                *why = "remove partners: " + std::string(c.last_error()) + " in " + sql;
+                return false;
+            }
+            return true;
+        };
+        if (!run({"PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE coproduction;", "DROP TABLE partner_offer;", "DROP TABLE partner_talk;"})) return false;
+        if (!take_triggers(c, triggers)) { *why = "remove partners: triggers"; return false; }
+        const std::string theirs = "('4870','4880','5160','5170')";
+        std::vector<std::string> steps = {
+            "UPDATE account_total SET balance_minor=balance_minor+COALESCE((SELECT sum(t.balance_minor) FROM account q JOIN account a ON a.company_id=q.company_id AND a.currency_code=q.currency_code "
+            "AND a.code IN" + theirs + " JOIN account_total t ON t.account_id=a.id WHERE q.id=account_total.account_id AND q.code='3000'),0);",
+            "DELETE FROM account_total WHERE account_id IN(SELECT id FROM account WHERE code IN" + theirs + ");",
+            "UPDATE journal_line SET account_id=(SELECT q.id FROM account q JOIN account a ON a.id=journal_line.account_id WHERE q.company_id=a.company_id AND q.currency_code=a.currency_code AND q.code='3000') "
+            "WHERE account_id IN(SELECT id FROM account WHERE code IN" + theirs + ");",
+            "DELETE FROM account WHERE code IN" + theirs + ";", "UPDATE journal_entry SET source_key='gone:'||source_key WHERE source_key GLOB 'partners:*';", "DELETE FROM commitment WHERE source_key GLOB 'partners:*';",
+            "DELETE FROM scheduled_event WHERE kind GLOB 'partners.*';", "DELETE FROM inbox_item WHERE kind GLOB 'partner.*';", "DELETE FROM news_item WHERE template_key='deal.partners';",
+            "UPDATE reputation_history SET rule_version_id=(SELECT o.rule_version_id FROM reputation_history o WHERE o.run_id=reputation_history.run_id AND o.rule_version_id<>43 LIMIT 1) WHERE rule_version_id=43;",
+            "DELETE FROM rule_version WHERE id=43;", "DELETE FROM migration_history WHERE version=31;", "PRAGMA user_version=30;"};
+        steps.insert(steps.end(), triggers.begin(), triggers.end());
+        steps.insert(steps.end(), {"COMMIT;", "PRAGMA foreign_keys=ON;"});
+        if (!run(steps)) return false;
+        std::int64_t lost = -1;
+        c.query_int64("SELECT count(*) FROM pragma_foreign_key_check;", lost);
+        if (lost != 0) *why = "remove partners: " + std::to_string(lost) + " rows still point at them";
+        return lost == 0;
+    }
+
     /** Takes career earnings and what auditions showed out of a closed career, and makes the split of ticket money a test again. It is one of schema 29 then. */
     template <class Connection>
     bool remove_earnings(Connection& c, std::string* why)
     {
+        if (!remove_partners(c, why)) return false;
         std::vector<std::string> triggers;
         std::vector<std::string> steps = {
             "PRAGMA foreign_keys=OFF;", "BEGIN IMMEDIATE;", "DROP TABLE person_earning;",

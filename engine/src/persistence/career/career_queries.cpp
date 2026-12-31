@@ -647,6 +647,10 @@ namespace greenlight::persistence::career
                     "(SELECT COALESCE(bp.working_title,b.title) FROM franchise_film x JOIN franchise_film b ON b.id=x.follows_id LEFT JOIN project bp ON bp.id=b.project_id WHERE x.project_id=pr.id) AS follows_title,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.partner_id WHERE x.project_id=pr.id) AS partner_name,"
                     "(SELECT COALESCE(tp.working_title,t.title) FROM franchise_teaser z JOIN franchise_film t ON t.id=z.film_id LEFT JOIN project tp ON tp.id=t.project_id WHERE z.project_id=pr.id) AS teases_title,"
+                    "(SELECT c.name FROM coproduction x JOIN company c ON c.id=x.partner_id WHERE x.project_id=pr.id) AS co_partner,(SELECT x.partner_id FROM coproduction x WHERE x.project_id=pr.id) AS co_partner_id,"
+                    "(SELECT x.cost_bp FROM coproduction x WHERE x.project_id=pr.id) AS co_cost_bp,(SELECT x.income_bp FROM coproduction x WHERE x.project_id=pr.id) AS co_income_bp,(SELECT x.status FROM coproduction x WHERE x.project_id=pr.id) AS co_status,"
+                    "(SELECT x.id FROM coproduction x WHERE x.project_id=pr.id) AS co_id,(SELECT c.name FROM partner_talk t JOIN company c ON c.id=t.partner_id WHERE t.project_id=pr.id AND t.status='open') AS co_talk_with,"
+                    "(SELECT t.awaiting='lead' FROM partner_talk t WHERE t.project_id=pr.id AND t.status='open') AS co_talk_mine,"
                     "pl.logline,pl.revisions_requested,pl.draft_due,pl.incidents,pl.announced_at,pl.trailer_at,pl.effects_level,"
                     "(SELECT k.status FROM effects_contract k WHERE k.project_id=pr.id AND k.status<>'cancelled') AS effects_status,"
                     "EXISTS(SELECT 1 FROM effects_request x WHERE x.project_id=pr.id AND x.status='asked') AS effects_asked,"
@@ -704,6 +708,7 @@ namespace greenlight::persistence::career
                     "pr.id,pr.working_title AS title," GREENLIGHT_GENRE_NAMES("pr", ", ") " AS genre_name,pr.genre_code AS genre,co.id AS studio_id,co.name AS studio_name,pr.stage,pl.budget_tier,"
                     "pl.greenlit_at,pl.announced_at,pl.completed_at,(SELECT mv.id FROM movie mv WHERE mv.project_id=pr.id) AS movie_id," + opening("release_at") + " AS opens_at," +
                     platform_premiere("g.starts_at") + " AS streams_at,"
+                    "(SELECT c.name FROM coproduction x JOIN company c ON c.id=x.partner_id WHERE x.project_id=pr.id) AS co_partner,(SELECT x.partner_id FROM coproduction x WHERE x.project_id=pr.id) AS co_partner_id,"
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
                     "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation," + director_of("pr.id") + " AS director," + lead_of("pr.id") + " AS lead_actor";
@@ -2535,6 +2540,88 @@ namespace greenlight::persistence::career
                 q.tiebreak = "mv.id DESC";
                 return true;
             }
+            // ---------------------------------------------------------------- T7.19 films of two studios
+            if (r.kind == "partnerships")
+            {
+                // Only the player's own: the terms are nobody else's business. Money in the player's currency, but the limit, which stands in the lead's.
+                const std::string lead = "(x.lead_id=" + player + ")";
+                q.select =
+                    "x.id,x.talk_id,x.project_id,mv.id AS movie_id,COALESCE(mv.title,p.working_title) AS title," GREENLIGHT_GENRE_NAMES("p", ", ") " AS genre_name,p.genre_code AS genre,p.stage,pl.budget_tier,CASE WHEN " + lead +
+                    " THEN 'lead' ELSE 'partner' END AS my_side,CASE WHEN " + lead + " THEN x.partner_id ELSE x.lead_id END AS other_id,CASE WHEN " + lead + " THEN o.name ELSE l.name END AS other_name,"
+                    "x.cost_bp,x.income_bp,x.most_minor,x.lead_currency AS most_currency,x.signed_at,x.started_at,x.ends_at,x.ended_at,x.end_reason,x.status,CASE WHEN " + lead + " THEN x.lead_currency ELSE x.partner_currency END AS currency_code,"
+                    "CASE WHEN " + lead + " THEN x.paid_minor ELSE x.paid_partner_minor END AS paid_minor,CASE WHEN " + lead + " THEN x.received_minor ELSE x.received_partner_minor END AS received_minor,"
+                    "CASE WHEN " + lead + " THEN x.owed_to_lead_minor END AS owed_to_me_minor,CASE WHEN " + lead + " THEN x.owed_to_partner_minor END AS owed_by_me_minor,"
+                    "(SELECT k.remaining_minor FROM commitment k WHERE k.source_key='partners:'||x.id AND k.company_id=" + player + " AND k.status='open') AS set_aside_minor,"
+                    "r.release_at,r.status AS run_status,r.verdict,(SELECT f.audience_score FROM film_result f WHERE f.run_id=r.id) AS audience_score";
+                q.from = "coproduction x JOIN project p ON p.id=x.project_id JOIN project_plan pl ON pl.project_id=p.id JOIN genre g ON g.code=p.genre_code JOIN company l ON l.id=x.lead_id JOIN company o ON o.id=x.partner_id "
+                         "LEFT JOIN movie mv ON mv.project_id=p.id LEFT JOIN release_run r ON r.project_id=p.id AND r.kind='original' AND r.status<>'cancelled'";
+                q.where.push_back(player + " IN(x.lead_id,x.partner_id)");
+                if (r.role == "running") q.where.push_back("x.status<>'ended'");
+                else if (r.role == "ended") q.where.push_back("x.status='ended'");
+                else if (r.role == "project") add_int_filter(q, "x.project_id=?", r.entity_id);
+                if (r.entity_id > 0 && r.role != "project") add_int_filter(q, "x.id=?", r.entity_id);
+                q.sorts = {{"signed", "x.signed_at"}, {"title", "title COLLATE NOCASE"}, {"paid", "paid_minor"}, {"received", "received_minor"}};
+                q.default_sort = "signed";
+                q.default_ascending = false;
+                q.tiebreak = "x.id DESC";
+                return true;
+            }
+            if (r.kind == "partner_talks")
+            {
+                const std::string lead = "(k.lead_id=" + player + ")";
+                q.select =
+                    "k.id,k.project_id,p.working_title AS title," GREENLIGHT_GENRE_NAMES("p", ", ") " AS genre_name,p.genre_code AS genre,pl.budget_tier,pl.logline,CASE WHEN " + lead + " THEN 'lead' ELSE 'partner' END AS my_side,CASE WHEN " + lead +
+                    " THEN k.partner_id ELSE k.lead_id END AS other_id,CASE WHEN " + lead + " THEN o.name ELSE l.name END AS other_name,k.opened_at,k.status,k.closed_at,k.reason,z.revision,z.is_final,z.cost_bp,z.income_bp,"
+                    "z.created_at AS offered_at,z.expires_at,CASE WHEN z.from_side='lead' THEN " + lead + " ELSE NOT " + lead + " END AS last_is_mine,"
+                    "CASE WHEN k.status<>'open' THEN k.status WHEN (k.awaiting='lead')=" + lead + " THEN 'mine' ELSE 'theirs' END AS state,"
+                    "(SELECT count(*) FROM partner_offer y WHERE y.talk_id=k.id AND (y.from_side='lead')=" + lead + ") AS my_rounds," + director_of("p.id") + " AS director," + lead_of("p.id") + " AS lead_actor,"
+                    "(SELECT s.estimate_low FROM script_revision s WHERE s.project_id=p.id ORDER BY s.revision_no DESC LIMIT 1) AS script_low,"
+                    "(SELECT s.estimate_high FROM script_revision s WHERE s.project_id=p.id ORDER BY s.revision_no DESC LIMIT 1) AS script_high";
+                q.from = "partner_talk k JOIN partner_offer z ON z.talk_id=k.id AND z.revision=(SELECT max(y.revision) FROM partner_offer y WHERE y.talk_id=k.id) JOIN project p ON p.id=k.project_id "
+                         "JOIN project_plan pl ON pl.project_id=p.id JOIN genre g ON g.code=p.genre_code JOIN company l ON l.id=k.lead_id JOIN company o ON o.id=k.partner_id";
+                q.where.push_back(player + " IN(k.lead_id,k.partner_id)");
+                if (r.role == "open") q.where.push_back("k.status='open'");
+                else if (r.role == "waiting") q.where.push_back("k.status='open' AND (k.awaiting='lead')=" + lead);
+                else if (r.role == "project") add_int_filter(q, "k.project_id=?", r.entity_id);
+                if (r.entity_id > 0 && r.role != "project") add_int_filter(q, "k.id=?", r.entity_id);
+                q.sorts = {{"recent", "z.created_at"}, {"title", "p.working_title COLLATE NOCASE"}};
+                q.default_sort = "recent";
+                q.default_ascending = false;
+                q.tiebreak = "k.id DESC";
+                return true;
+            }
+            if (r.kind == "partner_offers")
+            {
+                if (r.entity_id <= 0) return fail(error_message, "partner_offers requires entity_id (talks).");
+                q.select = "z.id,z.revision,z.is_final,z.cost_bp,z.income_bp,z.created_at AS offered_at,z.expires_at,(CASE WHEN z.from_side='lead' THEN k.lead_id ELSE k.partner_id END=" + player + ") AS is_mine";
+                q.from = "partner_offer z JOIN partner_talk k ON k.id=z.talk_id";
+                q.where.push_back(player + " IN(k.lead_id,k.partner_id)");
+                add_int_filter(q, "z.talk_id=?", r.entity_id);
+                q.sorts = {{"revision", "z.revision"}};
+                q.default_sort = "revision";
+                q.tiebreak = "z.id";
+                return true;
+            }
+            if (r.kind == "partner_candidates")
+            {
+                // Whom the player can ask about a film: public facts, and what they said about it before.
+                if (r.entity_id <= 0) return fail(error_message, "partner_candidates requires entity_id (project).");
+                const std::string film = std::to_string(r.entity_id);
+                const std::string last = "(SELECT t.closed_at FROM partner_talk t WHERE t.project_id=" + film + " AND t.partner_id=co.id AND t.status<>'open' ORDER BY t.id DESC LIMIT 1)";
+                q.select =
+                    "co.id,co.name,mk.id AS market_id,mk.code AS market_code,mk.name AS market_name,co.reputation,co.founded_at,(co.home_market_id=(SELECT h.home_market_id FROM company h WHERE h.id=" + player + ")) AS same_country,"
+                    "(SELECT count(*) FROM project pr WHERE pr.lead_company_id=co.id AND pr.stage IN('released','catalogue')) AS films,"
+                    "(SELECT count(*) FROM coproduction x WHERE " + player + " IN(x.lead_id,x.partner_id) AND co.id IN(x.lead_id,x.partner_id)) AS together," + last + " AS last_answer_at";
+                q.from = "company co JOIN market mk ON mk.id=co.home_market_id";
+                q.where.push_back("co.status='active' AND co.id<>" + player + " AND EXISTS(SELECT 1 FROM company_role cr WHERE cr.company_id=co.id AND cr.role='studio')");
+                if (r.market_id > 0) add_int_filter(q, "co.home_market_id=?", r.market_id);
+                add_text_filter(q, "co.name", r.text);
+                q.sorts = {{"reputation", "co.reputation"}, {"name", "co.name COLLATE NOCASE"}, {"films", "films"}, {"country", "mk.name COLLATE NOCASE"}};
+                q.default_sort = "reputation";
+                q.default_ascending = false;
+                q.tiebreak = "co.id";
+                return true;
+            }
             if (r.kind == "crossover_talks")
             {
                 const std::string own = "(k.owner_id=" + player + ")";
@@ -2805,6 +2892,7 @@ namespace greenlight::persistence::career
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
                     "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
+                    "(SELECT c.name FROM coproduction x JOIN company c ON c.id=x.partner_id WHERE x.project_id=pr.id) AS co_partner,(SELECT x.partner_id FROM coproduction x WHERE x.project_id=pr.id) AS co_partner_id,"
                     "co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,pr.stage,CASE WHEN co.id=" + player + " THEN pr.id END AS project_id,CASE WHEN hi.movie_id IS NULL THEN mv.created_at END AS finished_at,"
                     "(SELECT pl.logline FROM project_plan pl WHERE pl.project_id=pr.id) AS logline,(SELECT pl.greenlit_at FROM project_plan pl WHERE pl.project_id=pr.id) AS greenlit_at,(SELECT pl.announced_at FROM project_plan pl WHERE pl.project_id=pr.id) AS announced_at,"
                     "CASE WHEN fr.movie_id IS NOT NULL THEN 'release' WHEN hi.movie_id IS NOT NULL THEN 'history' END AS origin,mk.code AS market_code,mk.name AS market_name," GREENLIGHT_RESULT_COLUMN("released_at") "," GREENLIGHT_RESULT_COLUMN("gross_minor") "," GREENLIGHT_RESULT_COLUMN("currency_code") ","

@@ -174,7 +174,11 @@ namespace greenlight::application::career
         // T7.11 whom a part is written for (ADR 0036)
         SetPartGender = 68,
         // T7.13 dubbed versions before a film opens (project_id, the languages in languages; dubbing.h)
-        OrderDubs = 69
+        OrderDubs = 69,
+        // T7.19 films of two studios (project_id and studio_id, or negotiation_id; cost_bp, and the part of the income in share_bp; coproductions.h)
+        OfferPartnership = 70,
+        AcceptPartnership = 71,
+        DeclinePartnership = 72
     };
 
     const char* studio_action_name(StudioAction action) noexcept;
@@ -267,6 +271,9 @@ namespace greenlight::application::career
         std::int64_t sets_level = 0;
         std::int64_t places_level = 0;
         std::int64_t days = 0;
+        // T7.19 the studio that is asked to be a partner, and its part of the costs
+        std::int64_t studio_id = 0;
+        std::int64_t cost_bp = 0;
         // T7.10 a phase to announce: phase_id, and (planned film, first day of the quarter it is promised for) in assignments. A film to change:
         // film_id, title, genre, second_genre and phase_id. Somebody for the wishlist: person_id.
     };

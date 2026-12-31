@@ -197,6 +197,7 @@ namespace
         o.excluded_columns.insert("payment_obligation.journal_entry_id"); // the closing entry stands in for the old one
         o.excluded_columns.insert("audition.journal_entry_id");
         o.excluded_columns.insert("ownership.settled_entry"); // up to which entry a statement went: fewer entries, other numbers
+        o.excluded_columns.insert("coproduction.entry_cursor"); // the same for the months of two partners
         pc::FingerprintReport r;
         std::string e;
         return pc::compute_career_fingerprint(svc.writer(), o, r, &e) ? r.fingerprint : 0ULL;
@@ -260,7 +261,7 @@ namespace
 
     bool lc001_rule(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
+        CHECK(pc::latest_career_schema_version() == 31, "migration 031 is the latest");
         ac::CareerService svc(fresh_dir("lc001"));
         REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Established), why));
         SqliteConnection& c = svc.writer();
@@ -559,7 +560,7 @@ namespace
         ac::CareerService svc(root);
         CHECK(svc.open_career(uuid, &e), "open the older save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30 && scalar(c, "SELECT keep_years*1000+detail_from FROM archive_rule;") == 1000 * ac::kKeepYears, "upgraded, nothing condensed yet");
+        CHECK(scalar(c, "PRAGMA user_version;") == 31 && scalar(c, "SELECT keep_years*1000+detail_from FROM archive_rule;") == 1000 * ac::kKeepYears, "upgraded, nothing condensed yet");
         const std::int64_t entries = scalar(c, "SELECT count(*) FROM journal_entry;"), days = scalar(c, "SELECT count(*) FROM show_day;");
         CHECK(entries > 500 && days > 1000, "a long past");
         // The careful catch-up: three years at a time.

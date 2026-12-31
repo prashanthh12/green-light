@@ -543,6 +543,26 @@ namespace greenlight::application::career
         return ok;
     }
 
+    bool CareerRuntime::partner_terms_for_player(std::int64_t project_id, std::int64_t studio_id, const PartnerTerms& terms, PartnerQuote& out, std::string& error)
+    {
+        std::int64_t player = 0, now = 0;
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            player = snapshot_.summary.player_company_id;
+            now = snapshot_.summary.current_minute;
+        }
+        std::lock_guard<std::mutex> lock(reader_mutex_);
+        if (!ensure_reader_locked(error)) return false;
+        if (!reader_.execute("BEGIN;"))
+        {
+            error = reader_.last_error();
+            return false;
+        }
+        const bool ok = player > 0 && partner_quote(reader_, player, project_id, studio_id, terms, now, out, &error);
+        reader_.execute("COMMIT;");
+        return ok;
+    }
+
     bool CareerRuntime::crossover_quote_for_player(std::int64_t film_id, CrossoverQuote& out, std::string& error)
     {
         std::int64_t player = 0, now = 0;

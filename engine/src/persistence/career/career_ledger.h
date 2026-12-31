@@ -53,6 +53,11 @@ namespace greenlight::persistence::career
     inline constexpr const char* kAccountEffects = "5250";
     inline constexpr const char* kAccountEffectsRevenue = "4550";
     inline constexpr const char* kAccountFilmShares = "5150"; // T7.7: what directors and leads get of a film (ADR 0032)
+    // T7.19 films of two studios (ADR 0042)
+    inline constexpr const char* kAccountPartnersPaid = "4870";    // the lead: the partner's part of the costs
+    inline constexpr const char* kAccountPartnerIncome = "4880";   // the partner: its part of the income
+    inline constexpr const char* kAccountPartnersPart = "5160";    // the lead: what the partner gets of the income
+    inline constexpr const char* kAccountPartnerCosts = "5170";    // the partner: its part of the costs
     inline constexpr const char* kAccountCompanySales = "4900";
     inline constexpr const char* kAccountRightsPurchases = "5900";
     inline constexpr const char* kAccountCompanyOperations = "5950";

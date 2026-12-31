@@ -16,6 +16,7 @@
 #include "talent_earnings.h"
 #include "film_plan.h"
 #include "film_shares.h"
+#include "coproductions.h"
 #include "dubbing.h"
 #include "film_dates.h"
 #include "studio_economy.h"
@@ -163,6 +164,8 @@ namespace greenlight::application::career
         bool franchise_outlook_for_player(std::int64_t project_id, std::int64_t franchise_id, std::int64_t release_at, FranchiseOutlook& out, std::string& error);
         /** T6.3: what another studio would ask for its characters in a planned crossover. */
         bool crossover_quote_for_player(std::int64_t film_id, CrossoverQuote& out, std::string& error);
+        /** T7.19: what a co-production on these terms would mean for the player's studio. */
+        bool partner_terms_for_player(std::int64_t project_id, std::int64_t studio_id, const PartnerTerms& terms, PartnerQuote& out, std::string& error);
         /** T6.10: how much visual effects cost and take for one of the player's films. */
         bool effects_options_for_player(std::int64_t project_id, EffectsOptions& out, std::string& error);
         /** T6.11: posters, teasers, songs and trailers of one of the player's films, and the days rivals have chosen. */

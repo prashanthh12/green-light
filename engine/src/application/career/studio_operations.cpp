@@ -4,6 +4,7 @@
 #include "businesses.h"
 #include "cinebook.h"
 #include "crew.h"
+#include "coproductions.h"
 #include "dubbing.h"
 #include "exchange_rates.h"
 #include "film_dates.h"
@@ -1459,7 +1460,7 @@ namespace greenlight::application::career
         if (!latest_script_estimate(conn, p.id, estimate, &e)) return from_error(e);
         if (!estimate.has_value()) return OpResult::error("invalid_stage", "A greenlight needs a delivered script.");
         std::string rights;
-        if (!franchise_blocks_greenlight(conn, p.id, ctx.now(), rights, &e)) return from_error(e);
+        if (!franchise_blocks_greenlight(conn, p.id, ctx.now(), rights, &e) || (rights.empty() && !partners_block_greenlight(conn, p.id, rights, &e))) return from_error(e);
         if (!rights.empty()) return OpResult::error("invalid_stage", rights);
 
         std::vector<ContractRow> contracts;
@@ -1503,7 +1504,7 @@ namespace greenlight::application::career
             }
         }
         std::int64_t available = 0;
-        if (!pc::available_cash(conn, actor, c.currency, available, &e)) return from_error(e);
+        if (!partners_greenlit(ctx, p, &e) || !pc::available_cash(conn, actor, c.currency, available, &e)) return from_error(e);
         if (p.production_budget > available)
         {
             return OpResult::error("insufficient_funds",
@@ -2165,7 +2166,7 @@ namespace greenlight::application::career
         Sql st(conn, "UPDATE project SET stage='cancelled' WHERE id=?;");
         st.i(p.id);
         if (!st.exec(&e)) return from_error(e);
-        if (!franchise_cancelled(ctx, p.id, &e) || !effects_cancelled(ctx, p.id, &e) || !publicity_cancelled(ctx, p.id, &e) || !dubs_cancelled(ctx, p.id, &e)) return from_error(e);
+        if (!franchise_cancelled(ctx, p.id, &e) || !effects_cancelled(ctx, p.id, &e) || !publicity_cancelled(ctx, p.id, &e) || !dubs_cancelled(ctx, p.id, &e) || !partners_cancelled(ctx, p.id, &e)) return from_error(e);
         return OpResult::success(p.id, "{\"pay_or_play_minor\":" + num(paid_out) + "}");
     }
 
@@ -2474,6 +2475,7 @@ namespace greenlight::application::career
             {StudioAction::PlanShoot, "plan_shoot"}, {StudioAction::NameCharacter, "name_character"},
             {StudioAction::AddWish, "add_wish"}, {StudioAction::RemoveWish, "remove_wish"}, {StudioAction::ChangePlan, "change_plan"}, {StudioAction::AnnouncePhase, "announce_phase"},
             {StudioAction::SetPartGender, "set_part_gender"}, {StudioAction::OrderDubs, "order_dubs"},
+            {StudioAction::OfferPartnership, "offer_partnership"}, {StudioAction::AcceptPartnership, "accept_partnership"}, {StudioAction::DeclinePartnership, "decline_partnership"},
         };
     }
 
@@ -2572,6 +2574,7 @@ namespace greenlight::application::career
                 for (const std::string& g : a.genders) s += "|" + num(static_cast<std::int64_t>(g.size())) + ":" + g;
             }
             if (a.days != 0) s += "|d" + num(a.crew_level) + ":" + num(a.sets_level) + ":" + num(a.places_level) + ":" + num(a.days);
+            if (a.studio_id != 0 || a.cost_bp != 0) s += "|cp" + num(a.studio_id) + ":" + num(a.cost_bp);
             if (!a.answer.empty()) s += "|aw" + num(static_cast<std::int64_t>(a.answer.size())) + ":" + a.answer;
             if (!a.business_role.empty()) s += "|f" + num(static_cast<std::int64_t>(a.business_role.size())) + ":" + a.business_role + ":" + num(a.business_size) + ":" + num(a.market_id) + ":" + num(static_cast<std::int64_t>(a.title.size())) + ":" + a.title;
             return s;
@@ -2687,6 +2690,9 @@ namespace greenlight::application::career
         case StudioAction::AcceptCrossover: r = op_accept_crossover(ctx, actor, a.negotiation_id); break;
         case StudioAction::DeclineCrossover: r = op_decline_crossover(ctx, actor, a.negotiation_id); break;
         case StudioAction::OrderDubs: r = op_order_dubs(ctx, actor, a.project_id, a.languages); break;
+        case StudioAction::OfferPartnership: r = op_offer_partnership(ctx, actor, a.project_id, a.studio_id, a.negotiation_id, PartnerTerms{a.cost_bp, a.share_bp}); break;
+        case StudioAction::AcceptPartnership: r = op_accept_partnership(ctx, actor, a.negotiation_id); break;
+        case StudioAction::DeclinePartnership: r = op_decline_partnership(ctx, actor, a.negotiation_id); break;
         case StudioAction::OrderEdition: r = op_order_edition(ctx, actor, a.movie_id, a.edition, a.languages.empty() ? std::string() : a.languages.front()); break;
         case StudioAction::PlanRerelease:
         case StudioAction::PlanMarathon:

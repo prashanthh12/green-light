@@ -657,13 +657,15 @@ namespace
         CHECK(books.films(c, films, &e), "films: " + e);
         for (const ac::FilmFinance& f : films)
         {
-            const std::string groups = "je.business_group='project:" + n(f.project_id) + "' OR je.business_group IN(SELECT 'release:'||id FROM release_run WHERE project_id=" + n(f.project_id) + ")";
+            const std::string groups = "je.business_group='project:" + n(f.project_id) + "' OR je.business_group IN(SELECT 'release:'||id FROM release_run WHERE project_id=" + n(f.project_id) +
+                ") OR je.business_group IN(SELECT 'partners:'||id FROM coproduction WHERE project_id=" + n(f.project_id) + ")";
             const std::int64_t extra = booked(c, company, "a.code='4400'", "je.source_key IN(SELECT 'award_prize:'||r.category_id FROM award_result r JOIN award_nomination x ON x.id=r.nomination_id JOIN movie m ON m.id=x.movie_id WHERE m.project_id=" + n(f.project_id) + ")") +
                 booked(c, company, "a.code='5900'", "je.source_key IN(SELECT 'crossover:'||k.id||':paid' FROM crossover_permit k JOIN franchise_film x ON x.id=k.film_id WHERE x.project_id=" + n(f.project_id) + ")");
             CHECK(f.profit_minor() == booked(c, company, "a.code LIKE '4%' OR a.code LIKE '5%' OR a.code='1900'", groups) + extra, "the profit of " + f.title + who);
             CHECK(f.gross_minor >= f.cinemas_minor && f.cinemas_minor <= f.income_minor, "cinemas keep a part of the tickets: " + f.title + who);
             CHECK(!f.even_at.has_value() || f.profit_minor() >= 0, "only a film that earned its costs back has a day for it: " + f.title + who);
-            CHECK(f.cost_minor == 0 || f.profit_minor() < 0 || f.even_at.has_value(), "and every such film has one: " + f.title + who);
+            CHECK(f.cost_minor == 0 || f.profit_minor() < 0 || f.even_at.has_value() || booked(c, company, "a.code LIKE '4%' AND a.code<>'4870'", groups) + extra <= 0, // what a partner pays towards the costs is not earned
+                  "and every such film has one: " + f.title + who);
         }
         // What is agreed.
         std::vector<ac::FinanceDue> dues;

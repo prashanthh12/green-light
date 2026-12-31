@@ -60,6 +60,7 @@ namespace greenlight::application::career
         std::int64_t audience_score = 0;
         std::int64_t reputation_before = 0;
         std::int64_t reputation_after = 0;
+        std::int64_t reputation_delta = 0; // before the limits
         std::int64_t headline_market_id = 0;
         std::vector<TalentMove> talent; // home-market moves first
     };

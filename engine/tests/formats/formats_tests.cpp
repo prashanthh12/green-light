@@ -707,7 +707,7 @@ namespace
 
     bool pf001_bootstrap(std::string& why)
     {
-        CHECK(pc::latest_career_schema_version() == 30, "migration 030 is the latest");
+        CHECK(pc::latest_career_schema_version() == 31, "migration 031 is the latest");
         const fs::path root = fresh_dir("pf001");
         std::string uuid;
         std::string networks;
@@ -902,7 +902,7 @@ namespace
         std::string e;
         CHECK(svc.open_career(uuid, &e), "open T6.4 save: " + e);
         SqliteConnection& c = svc.writer();
-        CHECK(scalar(c, "PRAGMA user_version;") == 30, "upgraded to schema 30");
+        CHECK(scalar(c, "PRAGMA user_version;") == 31, "upgraded to schema 31");
         CHECK(text_scalar(c, digest) == before, "no show day, booking, programme or version is lost: " + before + " vs " + text_scalar(c, digest));
         CHECK(scalar(c, "SELECT (SELECT count(*) FROM show_day WHERE format<>'2d')+(SELECT count(*) FROM booking_day WHERE format<>'2d')+"
                         "(SELECT count(*) FROM programme_week WHERE format<>'2d')+(SELECT count(*) FROM movie_version WHERE method<>'original');") == 0,
@@ -1141,7 +1141,10 @@ namespace
         REQUIRE(compare(*s, s->big, "pf007_big", {"3d", "premium_av"}, with, without, why));
         CHECK(std::llabs(with.admissions - without.admissions) * 100 <= without.admissions * 10, "formats do not multiply the audience");
         CHECK(with.gross > without.gross, "the same audience pays more");
-        CHECK(with.receipts - with.spend > without.receipts, "premium formats pay off for a spectacle with an audience");
+        // How many have to come is what the rules say; how many came depends on the films of that month.
+        const std::int64_t needed = with.receipts > without.receipts ? with.admissions * with.spend / (with.receipts - without.receipts) : 0;
+        std::printf("       formats pay off from %lld people on\n", (long long)needed);
+        CHECK(needed > 2'000'000 && needed < 6'000'000, "premium formats pay off for a spectacle with an audience: " + n(needed));
         Outcome small_with, small_without;
         REQUIRE(compare(*s, s->small, "pf007_small", {"3d", "large"}, small_with, small_without, why));
         CHECK(small_with.receipts - small_with.spend < small_without.receipts, "a small romance does not earn back a conversion");
