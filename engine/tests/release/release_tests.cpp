@@ -1164,6 +1164,161 @@ namespace
         return v != nullptr && v->kind == pc::QueryValue::Kind::Text ? v->s : std::string();
     }
 
+    bool rl023_coming_films(std::string& why)
+    {
+        ac::CareerService svc(fresh_dir("rl023"));
+        REQUIRE(create(svc, setup(dc::WorldSize::Tiny, dc::CapitalTier::Major), why));
+        SqliteConnection& c = svc.writer();
+        const std::int64_t mine = create_project(svc, "Paper Harbour", "drama", "low", why);
+        CHECK(mine > 0, why);
+        auto page = [&](const std::string& kind, const std::string& role = std::string(), std::int64_t entity = 0, std::int64_t market = 0, const std::string& text = std::string()) {
+            pc::PageRequest req;
+            req.kind = kind;
+            req.limit = 500;
+            req.role = role;
+            req.entity_id = entity;
+            req.market_id = market;
+            req.text = text;
+            return pc::query_page(c, req);
+        };
+        auto number = [&](const pc::QueryRow& row, const std::string& name) -> std::int64_t {
+            const pc::QueryValue* v = field(row, name);
+            return v == nullptr ? -2 : (v->kind == pc::QueryValue::Kind::Int ? v->i : -1); // -1: empty, -2: no such column
+        };
+        pc::QueryPage p = page("projects", "unopened");
+        CHECK(p.ok && p.rows.size() == 1U && number(p.rows[0], "finishes_at") == -1 && number(p.rows[0], "opens_at") == -1, "a film in development has neither a last day nor an opening: " + p.error);
+        REQUIRE(staff_core(svc, mine, free_person(c, "director", 0), free_person(c, "writer", 0), free_person(c, "actor", 0), why));
+        for (int week = 0; week < 60 && stage_of(c, mine) != "shooting"; ++week) (void)produce(svc, mine, why, 7);
+        why.clear();
+        p = page("projects", "unopened", mine);
+        CHECK(p.rows.size() == 1U && text_of(p.rows[0], "stage") == "shooting" && number(p.rows[0], "finishes_at") > state_of(svc).current_minute && number(p.rows[0], "opens_at") == -1, "a film on set knows about when it is finished");
+        const std::int64_t expected = number(p.rows[0], "finishes_at");
+        const std::string running = " WHERE project_id=" + n(mine) + " AND state='active';";
+        CHECK(c.execute(("UPDATE production_task SET planned_end=planned_end+" + n(20 * kDay) + running).c_str()), "a delay of twenty days");
+        CHECK(number(page("projects", "unopened", mine).rows.at(0), "finishes_at") == expected + 20 * kDay, "moves the day it is finished");
+        CHECK(c.execute(("UPDATE production_task SET planned_end=planned_end-" + n(20 * kDay) + running).c_str()), "without the delay");
+        REQUIRE(produce(svc, mine, why));
+        CHECK(state_of(svc).current_minute >= expected - kDay && state_of(svc).current_minute < expected + 90 * kDay && number(page("projects", "unopened", mine).rows.at(0), "finishes_at") == -1, "and is not finished before that");
+        CHECK(stage_of(c, mine) == "release_ready", "finished: " + stage_of(c, mine));
+        std::int64_t movie = scalar(c, "SELECT id FROM movie WHERE project_id=" + n(mine) + ";");
+        p = page("movie_profile", "", movie);
+        CHECK(p.ok && p.rows.size() == 1U && number(p.rows[0], "opens_at") == -1 && number(p.rows[0], "streams_at") == -1, "finished, no day yet: " + p.error);
+        CHECK(page("coming_films").ok && page("coming_films", "mine").rows.empty(), "nothing of ours is coming");
+
+        const std::vector<std::int64_t> markets = release_markets(svc);
+        CHECK(markets.size() >= 2U, "two countries");
+        std::vector<std::pair<std::int64_t, std::int64_t>> where; // country, distributor
+        for (const std::int64_t m : markets)
+        {
+            const std::int64_t d = accepting_distributor(svc, mine, m);
+            if (d > 0 && where.size() < 2U) where.push_back({m, d});
+        }
+        CHECK(!where.empty(), "somebody distributes it");
+        const std::int64_t day = friday_after(svc, 21);
+        const ac::CommandResult planned = plan_release(svc, mine, day, where);
+        CHECK(planned.ok, "plan: " + planned.error);
+        const std::int64_t run = run_of(c, mine);
+        const auto count = static_cast<std::int64_t>(where.size());
+
+        // Every page that shows the film says the same day.
+        p = page("projects", "unopened", mine);
+        CHECK(p.rows.size() == 1U && number(p.rows[0], "opens_at") == day && number(p.rows[0], "opens_run_id") == run && text_of(p.rows[0], "opens_kind") == "original" && number(p.rows[0], "opens_countries") == count &&
+                  number(p.rows[0], "opens_booking_at") == day - 7 * kDay && number(p.rows[0], "streams_at") == -1,
+              "the production knows its day");
+        CHECK(page("projects", "active").rows.empty(), "a finished film is no work in progress");
+        p = page("movie_profile", "", movie);
+        CHECK(p.rows.size() == 1U && number(p.rows[0], "opens_at") == day && number(p.rows[0], "opens_countries") == count && text_of(p.rows[0], "opens_kind") == "original", "so does the film's profile");
+        p = page("coming_films", "mine");
+        CHECK(p.ok && p.rows.size() == 1U, "and the release calendar: " + p.error);
+        const pc::QueryRow row = p.rows[0];
+        CHECK(number(row, "opens_at") == day && number(row, "run_id") == run && number(row, "movie_id") == movie && number(row, "project_id") == mine && number(row, "countries") == count && number(row, "is_mine") == 1 &&
+                  text_of(row, "title") == "Paper Harbour" && text_of(row, "run_kind") == "original" && text_of(row, "status") == "planned" && text_of(row, "first_country") != "",
+              "with everything a card shows");
+        CHECK(field(row, "distributor_name")->kind == pc::QueryValue::Kind::Null, "a distributor belongs to one country");
+        p = page("coming_films", "", 0, where[0].first);
+        CHECK(p.rows.size() == 1U && text_of(p.rows[0], "distributor_name") != "", "one country names it");
+        CHECK(page("coming_films", "rivals", 0, where[0].first).rows.empty() && page("coming_films", "", 0, 0, "Harbour").rows.size() == 1U && page("coming_films", "", 0, 0, "Mountain").rows.empty(), "the filters");
+        for (const std::int64_t m : markets)
+        {
+            const bool there = std::any_of(where.begin(), where.end(), [&](const std::pair<std::int64_t, std::int64_t>& x) { return x.first == m; });
+            CHECK(page("coming_films", "mine", 0, m).rows.empty() != there, "only the countries it opens in");
+        }
+
+        // The Fridays of the year ahead: each once, in order, and ours stands on the right one.
+        auto friday = [&](std::int64_t at, std::int64_t market = 0) {
+            const pc::QueryPage weeks = page("coming_fridays", "", 0, market);
+            for (const pc::QueryRow& r : weeks.rows)
+            {
+                if (number(r, "opens_at") == at) return r;
+            }
+            return pc::QueryRow{};
+        };
+        p = page("coming_fridays");
+        CHECK(p.ok && p.rows.size() == 52U, "a year of Fridays: " + p.error);
+        std::int64_t next = cal::start_of_day(state_of(svc).current_minute) + kDay;
+        while (cal::weekday_from_minute(next) != ac::kWeekdayFriday) next += kDay;
+        for (std::size_t i = 0; i < p.rows.size(); ++i)
+        {
+            const std::int64_t at = number(p.rows[i], "opens_at");
+            CHECK(at == next + static_cast<std::int64_t>(i) * 7 * kDay, "every Friday from the next one on");
+            CHECK(number(p.rows[i], "films") == scalar(c, "SELECT count(*) FROM release_run WHERE status IN('planned','booking') AND release_at=" + n(at) + ";"), "with the number of its films");
+        }
+        const pc::QueryRow chosen = friday(day);
+        CHECK(number(chosen, "my_films") == 1 && number(chosen, "new_films") >= 1 && text_of(chosen, "titles").rfind("Paper Harbour", 0) == 0 && text_of(chosen, "genres").find("Drama") != std::string::npos, "ours is named first");
+        for (const std::int64_t m : markets)
+        {
+            const bool there = std::any_of(where.begin(), where.end(), [&](const std::pair<std::int64_t, std::int64_t>& x) { return x.first == m; });
+            CHECK((number(friday(day, m), "my_films") == 1) == there, "the Fridays of one country");
+        }
+
+        // A withdrawn release is no day; a new plan is the new day, once.
+        CHECK(studio(svc, ac::StudioAction::CancelRelease, project_args(mine)).ok, "withdraw");
+        CHECK(page("coming_films", "mine").rows.empty() && number(page("projects", "unopened", mine).rows.at(0), "opens_at") == -1 && number(page("movie_profile", "", movie).rows.at(0), "opens_at") == -1, "no day any more");
+        CHECK(number(friday(day), "my_films") == 0 && text_of(friday(day), "titles").find("Paper Harbour") == std::string::npos, "and its Friday is free again");
+        CHECK(plan_release(svc, mine, day + 7 * kDay, where).ok, "a week later");
+        CHECK(page("coming_films", "mine").rows.size() == 1U && number(page("coming_films", "mine").rows[0], "opens_at") == day + 7 * kDay && number(page("movie_profile", "", movie).rows.at(0), "opens_at") == day + 7 * kDay, "the new day");
+        REQUIRE(advance_to(svc, day + 2 * kDay, why));
+        p = page("coming_films", "mine");
+        CHECK(p.rows.size() == 1U && text_of(p.rows[0], "status") == "booking", "still coming while CineBook sells");
+        REQUIRE(advance_to(svc, day + 8 * kDay, why));
+        CHECK(page("coming_films", "mine").rows.empty() && page("projects", "unopened").rows.empty() && number(page("movie_profile", "", movie).rows.at(0), "opens_at") == -1, "a film in cinemas is no longer coming");
+
+        // Rivals say their day about four weeks before: the list shows every one of them, soonest first, and nothing that is private.
+        std::size_t rivals = 0;
+        for (int i = 0; i < 26 && rivals < 2U; ++i)
+        {
+            REQUIRE(advance_to(svc, state_of(svc).current_minute + 14 * kDay, why));
+            p = page("coming_films", "rivals");
+            rivals = p.rows.size();
+        }
+        CHECK(rivals >= 1U, "a rival's film is coming within a year");
+        CHECK(static_cast<std::int64_t>(rivals) == scalar(c, "SELECT count(*) FROM release_run o JOIN company co ON co.id=o.producer_id WHERE o.status IN('planned','booking') AND co.is_player=0;") +
+                                                      scalar(c, "SELECT count(*) FROM rights_grant g JOIN company co ON co.id=g.grantor_id WHERE g.state='signed' AND co.is_player=0 AND g.starts_at>(SELECT current_minute FROM career WHERE id=1) AND NOT EXISTS(SELECT 1 "
+                                                                "FROM release_run o WHERE o.movie_id=g.movie_id AND o.status<>'cancelled') AND NOT EXISTS(SELECT 1 FROM historical_release h WHERE h.movie_id=g.movie_id);"),
+              "all of them: " + n(static_cast<std::int64_t>(rivals)));
+        for (std::size_t i = 0; i < p.rows.size(); ++i)
+        {
+            CHECK(number(p.rows[i], "opens_at") > state_of(svc).current_minute && number(p.rows[i], "is_mine") == 0 && number(p.rows[i], "countries") >= 1 && (i == 0 || number(p.rows[i], "opens_at") >= number(p.rows[i - 1], "opens_at")), "in order of their day");
+            for (const auto& [k, v] : p.rows[i])
+            {
+                for (const char* f : {"quality", "overall", "wom", "satisfaction", "hidden", "craft", "minor", "awareness", "anticipation", "interest"}) CHECK(k.find(f) == std::string::npos, "coming_films exposes " + k);
+            }
+        }
+        p = page("industry_projects");
+        for (const pc::QueryRow& r : p.rows)
+        {
+            const std::int64_t at = scalar(c, "SELECT COALESCE((SELECT release_at FROM release_run WHERE project_id=" + n(number(r, "id")) + " AND status IN('planned','booking')),-1);");
+            CHECK(number(r, "opens_at") == at, "the list of rival films knows the same days");
+        }
+        // Those without a day, whether finished or being edited, and nobody else.
+        const pc::QueryPage undated = page("industry_projects", "undated");
+        std::size_t without = 0;
+        for (const pc::QueryRow& r : p.rows) without += (text_of(r, "stage") == "release_ready" || text_of(r, "stage") == "postproduction") && number(r, "opens_at") == -1 && number(r, "streams_at") == -1 ? 1U : 0U;
+        CHECK(undated.ok && undated.rows.size() == without, "films without a day: " + n(static_cast<std::int64_t>(undated.rows.size())) + " of " + n(static_cast<std::int64_t>(without)) + " " + undated.error);
+        for (const pc::QueryRow& r : undated.rows) CHECK(number(r, "opens_at") == -1 && number(r, "streams_at") == -1 && (text_of(r, "stage") == "release_ready" || text_of(r, "stage") == "postproduction"), "none of them has one");
+        return true;
+    }
+
     bool rl014_read_models(std::string& why)
     {
         ac::CareerService svc(fresh_dir("rl014"));
@@ -1712,6 +1867,7 @@ namespace
         {"RL-020", "older careers keep their amounts and audience rule", rl020_older_economy},
         {"RL-021", "films count for what their budget is worth in each country", rl021_size_of_films},
         {"RL-022", "a sold-out day can lose shows in the final programme", rl022_fewer_shows_on_a_full_day},
+        {"RL-023", "the release calendar: one day for a film on every page, withdrawn and planned anew, and every rival's day", rl023_coming_films},
         {"RL-018", "different seeds, world sizes and home markets stay consistent for two years", rl018_seeds_and_worlds},
     };
 }

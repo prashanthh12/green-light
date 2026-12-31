@@ -194,6 +194,32 @@ namespace greenlight::persistence::career
             return column.empty() ? column : "(" + column + ")" + (end == std::string::npos ? "" : order.substr(end));
         }
 
+        /** The planned cinema opening, or return, of the film of project `pr`: one of its columns, or NULL. A film never has two at a time. */
+        std::string opening(const std::string& column)
+        {
+            return "(SELECT o9." + column + " FROM release_run o9 WHERE o9.project_id=pr.id AND o9.status IN('planned','booking'))";
+        }
+
+        /** The same for a film of project `pr` that no cinema has shown and that opens on a platform (`g` the licence). */
+        std::string platform_premiere(const std::string& what)
+        {
+            return "(SELECT " + what + " FROM rights_grant g JOIN movie z ON z.id=g.movie_id WHERE z.project_id=pr.id AND g.state='signed' AND NOT EXISTS(SELECT 1 FROM release_run o9 WHERE o9.movie_id=z.id AND o9.status<>'cancelled') "
+                   "AND NOT EXISTS(SELECT 1 FROM historical_release h WHERE h.movie_id=z.id) ORDER BY g.starts_at LIMIT 1)";
+        }
+
+        /** Who directs the film of a project, and who leads its cast: names the trade press prints. `project` is SQL for its id. */
+        std::string director_of(const std::string& project)
+        {
+            return "(SELECT group_concat(p.name,' & ' ORDER BY ro.billing_order) FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
+                   "WHERE k.project_id=" + project + " AND ro.role_kind='director' AND k.status<>'terminated')";
+        }
+
+        std::string lead_of(const std::string& project)
+        {
+            return "(SELECT p.name FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
+                   "WHERE k.project_id=" + project + " AND ro.role_kind='lead_actor' AND ro.billing_order=1 AND k.status<>'terminated')";
+        }
+
         /** Something about the person who last played a character in a finished film (`a` the appearance, `p` the person). */
         std::string last_performer(const std::string& character, const std::string& what, const std::string& more = "")
         {
@@ -649,11 +675,18 @@ namespace greenlight::persistence::career
                     "(SELECT s.anticipation FROM audience_snapshot s JOIN company co ON co.id=pr.lead_company_id WHERE s.project_id=pr.id "
                     " AND s.market_id=co.home_market_id ORDER BY s.id DESC LIMIT 1) AS anticipation,"
                     "(SELECT mv.id FROM movie mv WHERE mv.project_id=pr.id) AS movie_id,"
+                    // A delay moves the end of the stage that is running; the stages after it keep their length.
+                    "CASE WHEN pr.stage IN('preproduction','shooting','postproduction') THEN (SELECT max(CASE WHEN t.state='active' THEN t.planned_end END)+COALESCE(sum(CASE WHEN t.state='planned' THEN t.planned_end-t.planned_start END),0) "
+                    "FROM production_task t WHERE t.project_id=pr.id) END AS finishes_at," +
+                    opening("release_at") + " AS opens_at," + opening("id") + " AS opens_run_id," + opening("kind") + " AS opens_kind," + opening("booking_opens_at") + " AS opens_booking_at,"
+                    "(SELECT count(*) FROM release_market m WHERE m.run_id=" + opening("id") + " AND m.status<>'cancelled') AS opens_countries," +
+                    platform_premiere("g.starts_at") + " AS streams_at," + platform_premiere("(SELECT c.name FROM company c WHERE c.id=g.grantee_id)") + " AS streams_on,"
                     "(SELECT sc.estimate_low FROM screening_report sc JOIN movie mv ON mv.id=sc.movie_id WHERE mv.project_id=pr.id) AS screening_low,"
                     "(SELECT sc.estimate_high FROM screening_report sc JOIN movie mv ON mv.id=sc.movie_id WHERE mv.project_id=pr.id) AS screening_high";
                 q.from = "project pr JOIN project_plan pl ON pl.project_id=pr.id JOIN genre g ON g.code=pr.genre_code";
                 q.where.push_back(own_project);
                 if (r.role == "active") q.where.push_back("pr.stage IN('development','preproduction','shooting','postproduction','suspended')");
+                else if (r.role == "unopened") q.where.push_back("(pr.stage IN('development','preproduction','shooting','postproduction','suspended','release_ready') OR (pr.stage='catalogue' AND EXISTS(SELECT 1 FROM release_run o WHERE o.project_id=pr.id AND o.status IN('planned','booking'))))");
                 else if (r.role == "finished") q.where.push_back("pr.stage IN('release_ready','released','catalogue')");
                 else if (!r.role.empty()) add_text_param_filter(q, "pr.stage=?", r.role);
                 if (r.entity_id > 0) add_int_filter(q, "pr.id=?", r.entity_id);
@@ -668,15 +701,12 @@ namespace greenlight::persistence::career
             if (r.kind == "industry_projects")
             {
                 q.select =
-                    "pr.id,pr.working_title AS title," GREENLIGHT_GENRE_NAMES("pr", ", ") " AS genre_name,co.id AS studio_id,co.name AS studio_name,pr.stage,pl.budget_tier,"
-                    "pl.greenlit_at,pl.announced_at,pl.completed_at,"
+                    "pr.id,pr.working_title AS title," GREENLIGHT_GENRE_NAMES("pr", ", ") " AS genre_name,pr.genre_code AS genre,co.id AS studio_id,co.name AS studio_name,pr.stage,pl.budget_tier,"
+                    "pl.greenlit_at,pl.announced_at,pl.completed_at,(SELECT mv.id FROM movie mv WHERE mv.project_id=pr.id) AS movie_id," + opening("release_at") + " AS opens_at," +
+                    platform_premiere("g.starts_at") + " AS streams_at,"
                     "(SELECT f.id FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_id,"
                     "(SELECT f.name FROM franchise_film x JOIN franchise f ON f.id=x.franchise_id WHERE x.project_id=pr.id) AS franchise_name,"
-                    "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation,"
-                    "(SELECT group_concat(p.name,' & ' ORDER BY ro.billing_order) FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
-                    " WHERE k.project_id=pr.id AND ro.role_kind='director' AND k.status<>'terminated') AS director,"
-                    "(SELECT p.name FROM talent_contract k JOIN project_role ro ON ro.id=k.project_role_id JOIN person p ON p.id=k.person_id "
-                    " WHERE k.project_id=pr.id AND ro.role_kind='lead_actor' AND ro.billing_order=1 AND k.status<>'terminated') AS lead_actor";
+                    "(SELECT x.relation FROM franchise_film x WHERE x.project_id=pr.id) AS relation," + director_of("pr.id") + " AS director," + lead_of("pr.id") + " AS lead_actor";
                 q.from = "project pr JOIN project_plan pl ON pl.project_id=pr.id JOIN company co ON co.id=pr.lead_company_id "
                          "JOIN genre g ON g.code=pr.genre_code";
                 q.count_from = "project pr JOIN project_plan pl ON pl.project_id=pr.id";
@@ -684,7 +714,9 @@ namespace greenlight::persistence::career
                 q.where.push_back("(pl.announced_at IS NOT NULL OR pl.greenlit_at IS NOT NULL)");
                 q.where.push_back("pr.stage<>'cancelled'");
                 if (r.entity_id > 0) add_int_filter(q, "pr.lead_company_id=?", r.entity_id);
-                if (!r.role.empty()) add_text_param_filter(q, "pr.stage=?", r.role);
+                // "undated": finished, or nearly, and nobody has said when or where it opens.
+                if (r.role == "undated") q.where.push_back("pr.stage IN('postproduction','release_ready') AND " + opening("id") + " IS NULL AND " + platform_premiere("g.id") + " IS NULL");
+                else if (!r.role.empty()) add_text_param_filter(q, "pr.stage=?", r.role);
                 add_text_filter(q, "pr.working_title", r.text);
                 q.sorts = {{"greenlit", "pl.greenlit_at"}, {"title", "pr.working_title COLLATE NOCASE"}, {"studio", "co.name COLLATE NOCASE"},
                            {"stage", "pr.stage"}};
@@ -1429,6 +1461,54 @@ namespace greenlight::persistence::career
                 q.default_sort = "reputation";
                 q.default_ascending = false;
                 q.tiebreak = "co.id";
+                return true;
+            }
+            if (r.kind == "coming_films")
+            {
+                // Everything that has a day: films that open in cinemas or return to them, and films that open on a platform instead. All of it is public.
+                const std::string here = std::to_string(r.market_id);
+                q.select =
+                    "x.run_id,x.grant_id,x.movie_id,mv.project_id,mv.title,mv.genre_code AS genre," GREENLIGHT_GENRE_NAMES("mv", ", ") " AS genre_name,co.id AS studio_id,co.name AS studio_name,(co.id=" + player + ") AS is_mine,"
+                    "x.kind AS run_kind,x.status,x.opens_at,x.booking_opens_at,(SELECT c.name FROM company c WHERE c.id=x.platform_id) AS platform_name,"
+                    "(SELECT count(*) FROM release_market m WHERE m.run_id=x.run_id AND m.status<>'cancelled')+(SELECT count(*) FROM rights_market m WHERE m.grant_id=x.grant_id) AS countries,"
+                    "COALESCE((SELECT k.name FROM release_market m JOIN market k ON k.id=m.market_id WHERE m.run_id=x.run_id AND m.status<>'cancelled' ORDER BY k.id LIMIT 1),"
+                    "(SELECT k.name FROM rights_market m JOIN market k ON k.id=m.market_id WHERE m.grant_id=x.grant_id ORDER BY k.id LIMIT 1)) AS first_country,"
+                    "(SELECT f.name FROM franchise_film z JOIN franchise f ON f.id=z.franchise_id WHERE z.project_id=mv.project_id) AS franchise_name," + director_of("mv.project_id") + " AS director," + lead_of("mv.project_id") + " AS lead_actor," +
+                    (r.market_id > 0 ? "(SELECT d.name FROM release_market m JOIN distribution_contract k ON k.id=m.contract_id JOIN company d ON d.id=k.distributor_id WHERE m.run_id=x.run_id AND m.market_id=" + here + ")" : std::string("NULL")) +
+                    " AS distributor_name";
+                q.from =
+                    "(SELECT o.id AS run_id,NULL AS grant_id,o.movie_id,o.producer_id AS studio_id,o.kind,o.status,o.release_at AS opens_at,o.booking_opens_at,NULL AS platform_id FROM release_run o WHERE o.status IN('planned','booking') "
+                    "UNION ALL SELECT NULL,g.id,g.movie_id,g.grantor_id,'streaming','planned',g.starts_at,NULL,g.grantee_id FROM rights_grant g WHERE g.state='signed' AND g.starts_at>" + now + " "
+                    "AND NOT EXISTS(SELECT 1 FROM release_run o WHERE o.movie_id=g.movie_id AND o.status<>'cancelled') AND NOT EXISTS(SELECT 1 FROM historical_release h WHERE h.movie_id=g.movie_id)) x "
+                    "JOIN movie mv ON mv.id=x.movie_id JOIN genre g ON g.code=mv.genre_code JOIN company co ON co.id=x.studio_id";
+                if (r.role == "mine") q.where.push_back("co.id=" + player);
+                else if (r.role == "rivals") q.where.push_back("co.id<>" + player);
+                if (r.market_id > 0)
+                {
+                    q.where.push_back("(EXISTS(SELECT 1 FROM release_market m WHERE m.run_id=x.run_id AND m.market_id=" + here + " AND m.status<>'cancelled') OR EXISTS(SELECT 1 FROM rights_market m WHERE m.grant_id=x.grant_id AND m.market_id=" + here + "))");
+                }
+                add_text_filter(q, "mv.title", r.text);
+                q.sorts = {{"day", "x.opens_at"}, {"title", "mv.title COLLATE NOCASE"}, {"studio", "co.name COLLATE NOCASE"}, {"countries", "countries"}};
+                q.default_sort = "day";
+                q.tiebreak = "x.opens_at,x.movie_id";
+                return true;
+            }
+            if (r.kind == "coming_fridays")
+            {
+                // The Fridays of the year ahead and what is known to open on each in cinemas, in one country or in any.
+                static_assert(core::calendar::weekday_from_minute(0) == 0U, "day 0 is a Monday, so a Friday leaves 4");
+                const std::string on_day = "o.status IN('planned','booking') AND o.release_at>=w.day AND o.release_at<w.day+1440" +
+                    (r.market_id > 0 ? " AND EXISTS(SELECT 1 FROM release_market m WHERE m.run_id=o.id AND m.market_id=" + std::to_string(r.market_id) + " AND m.status<>'cancelled')" : std::string());
+                q.select =
+                    "w.day AS opens_at,(SELECT count(*) FROM release_run o WHERE " + on_day + ") AS films,(SELECT count(*) FROM release_run o WHERE " + on_day + " AND o.kind='original') AS new_films,"
+                    "(SELECT count(*) FROM release_run o WHERE " + on_day + " AND o.producer_id=" + player + ") AS my_films,"
+                    "(SELECT group_concat(DISTINCT g.name) FROM release_run o JOIN movie mv ON mv.id=o.movie_id JOIN genre g ON g.code=mv.genre_code WHERE " + on_day + ") AS genres,"
+                    "(SELECT group_concat(mv.title,', ' ORDER BY (o.producer_id=" + player + ") DESC,o.kind,mv.id) FROM release_run o JOIN movie mv ON mv.id=o.movie_id WHERE " + on_day + ") AS titles";
+                q.from =
+                    "(WITH RECURSIVE f(day) AS (SELECT (t.d+((4-t.d%7+6)%7)+1)*1440 FROM (SELECT " + now + "/1440 AS d) t UNION ALL SELECT day+7*1440 FROM f LIMIT 52) SELECT day FROM f) w";
+                q.sorts = {{"day", "w.day"}, {"films", "films"}};
+                q.default_sort = "day";
+                q.tiebreak = "w.day";
                 return true;
             }
             if (r.kind == "release_calendar")
@@ -2730,7 +2810,9 @@ namespace greenlight::persistence::career
                     "CASE WHEN fr.movie_id IS NOT NULL THEN 'release' WHEN hi.movie_id IS NOT NULL THEN 'history' END AS origin,mk.code AS market_code,mk.name AS market_name," GREENLIGHT_RESULT_COLUMN("released_at") "," GREENLIGHT_RESULT_COLUMN("gross_minor") "," GREENLIGHT_RESULT_COLUMN("currency_code") ","
                     GREENLIGHT_RESULT_COLUMN("admissions") "," GREENLIGHT_RESULT_COLUMN("audience_score") ",f.markets AS result_markets,f.total_admissions,f.completed_at," +
                     latest_run + " AS run_id,(SELECT r3.status FROM release_run r3 WHERE r3.id=" + latest_run + ") AS run_status,"
-                    "(SELECT r3.release_at FROM release_run r3 WHERE r3.id=" + latest_run + ") AS release_at,"
+                    "(SELECT r3.release_at FROM release_run r3 WHERE r3.id=" + latest_run + ") AS release_at," + opening("release_at") + " AS opens_at," + opening("kind") + " AS opens_kind," +
+                    opening("booking_opens_at") + " AS opens_booking_at,(SELECT count(*) FROM release_market m WHERE m.run_id=" + opening("id") + " AND m.status<>'cancelled') AS opens_countries," +
+                    platform_premiere("g.starts_at") + " AS streams_at," + platform_premiere("(SELECT c.name FROM company c WHERE c.id=g.grantee_id)") + " AS streams_on,"
                     "(SELECT k.house_id FROM effects_contract k WHERE k.project_id=pr.id AND k.status='delivered') AS effects_id,"
                     "(SELECT c.name FROM effects_contract k JOIN company c ON c.id=k.house_id WHERE k.project_id=pr.id AND k.status='delivered') AS effects_name,"
                     "(SELECT CAST(avg(v.score) AS INTEGER) FROM press_review v WHERE v.movie_id=mv.id) AS critics,(SELECT count(*) FROM press_review v WHERE v.movie_id=mv.id) AS reviews";
@@ -2802,6 +2884,9 @@ namespace greenlight::persistence::career
                          "JOIN distribution_contract k ON k.id=rm.contract_id JOIN company d ON d.id=k.distributor_id";
                 add_int_filter(q, "r.movie_id=?", r.entity_id);
                 q.where.push_back("rm.status<>'cancelled'");
+                // "coming": where it opens or returns next; "shown": where it has been in cinemas.
+                if (r.role == "coming") q.where.push_back("r.status IN('planned','booking')");
+                else if (r.role == "shown") q.where.push_back("r.status NOT IN('planned','booking')");
                 q.sorts = {{"admissions", "rm.admissions_total"}, {"market", "mk.id"}};
                 q.default_sort = "admissions";
                 q.default_ascending = false;

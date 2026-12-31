@@ -9,6 +9,7 @@ const SHAPES := {
 	"my_studio": "<path d='M4.5 20V9.5l7.5-3 7.5 3V20z'/><path d='M9.5 20v-5.5h5V20M12 6.5V2.5M12 3h4.2l-1.2 1.4 1.2 1.4H12M7.3 12h.1M16.6 12h.1'/>",
 	"inbox": "<rect x='3.5' y='5.5' width='17' height='13' rx='1.5'/><path d='m4 7 8 6 8-6'/>",
 	"calendar": "<rect x='4' y='5.5' width='16' height='14' rx='1.5'/><path d='M4 10h16M8.5 3.5v4M15.5 3.5v4'/>",
+	"release_calendar": "<rect x='4' y='5.5' width='16' height='14' rx='1.5'/><path d='M4 10h16M8.5 3.5v4M15.5 3.5v4M10.4 12.4v4.4l3.9-2.2z'/>",
 	"news": "<path d='M4 5h12.5v12.8a1.8 1.8 0 0 0 1.8 1.8H5.8A1.8 1.8 0 0 1 4 17.8z'/><path d='M16.5 9H20v8.8a1.8 1.8 0 0 1-3.5 0M7 8.5h6.5v3.3H7zM7 15h6.5'/>",
 	"rumour": "<path d='M4 5h16v10.5h-8.5L7.5 19v-3.5H4z'/><path d='M10 8.6c.3-.9 1-1.4 2-1.4 1.2 0 2 .7 2 1.6 0 1.3-2 1.4-2 2.5M12 13.2v.1'/>",
 	"productions": "<path d='M4 10h16v9.5H4z'/><path d='m4 10-.8-3.8L19 3.5l.8 3.3z'/><path d='m8 5.4 2 3.4M13 4.6l2 3.3'/>",

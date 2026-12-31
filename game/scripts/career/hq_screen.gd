@@ -25,6 +25,8 @@ const ShowcaseShow = preload("res://scripts/career/showcase_show.gd")
 const PhaseShow = preload("res://scripts/career/phase_show.gd")
 const TalentPage = preload("res://scripts/career/talent_page.gd")
 const WishlistPage = preload("res://scripts/career/wishlist_page.gd")
+const ReleaseCalendarPage = preload("res://scripts/career/release_calendar_page.gd")
+const Opening = preload("res://scripts/career/opening_day.gd")
 const UiSettings = preload("res://scripts/career/ui_settings.gd")
 const FirstSteps = preload("res://scripts/career/first_steps.gd")
 const LoadScreen = preload("res://scripts/career/load_screen.gd")
@@ -40,7 +42,7 @@ const BarStrip = preload("res://components/bar_strip.gd")
 const GOAL_LOOK_MS := 40.0 # a look at the goals that takes longer is not taken after every step
 const LOW_ROOM_BYTES := 200 * 1024 * 1024 # Home warns below this
 
-const PAGES := ["Home", "My Studio", "Inbox", "Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Wishlist", "Film Library", "Finances"]
+const PAGES := ["Home", "My Studio", "Inbox", "Calendar", "Release Calendar", "News", "Productions", "Franchises", "CineBook", "Box Office", "Back Catalogue", "Streaming", "Other Rights", "Owned Businesses", "Awards", "Industry", "World", "Companies", "Talent", "Wishlist", "Film Library", "Finances"]
 # Pages after which the navigation leaves a gap: your studio, the wider world, the books.
 const NAV_BREAKS := ["Awards", "Film Library"]
 const ADVANCES := ["hour", "day", "week", "month", "event"] # Ctrl+1 to Ctrl+5
@@ -122,6 +124,8 @@ var _leave: ConfirmationDialog
 var _unread_before := 0
 var _page_idx: int = 0
 var _my_studio = null
+var _release_calendar = null
+var _calendar_market := 0 # the country it opens at; 0: all of them
 var _studio_report: Dictionary = {}
 var _studio_state := ""
 var _studio_cost_ms := 0.0
@@ -537,6 +541,7 @@ func show_page(idx: int) -> void:
 	_awards = null
 	_news = null
 	_my_studio = null
+	_release_calendar = null
 	var page := VBoxContainer.new()
 	page.add_theme_constant_override("separation", 10)
 	_content.add_child(page)
@@ -545,6 +550,7 @@ func show_page(idx: int) -> void:
 		"My Studio": _page_my_studio(page)
 		"Inbox": _page_inbox(page)
 		"Calendar": _page_calendar(page)
+		"Release Calendar": _page_release_calendar(page)
 		"News": _page_news(page)
 		"Productions": _page_productions(page)
 		"Franchises": _page_franchises(page)
@@ -637,6 +643,8 @@ func _refresh_page() -> void:
 		_news.refresh()
 	if _my_studio != null and is_instance_valid(_my_studio):
 		_my_studio.refresh()
+	if _release_calendar != null and is_instance_valid(_release_calendar):
+		_release_calendar.refresh()
 	if _industry != null and is_instance_valid(_industry):
 		_industry.refresh()
 	if _year_strip != null and is_instance_valid(_year_strip):
@@ -939,7 +947,11 @@ func _slate_card(p: Dictionary) -> Button:
 	b.mouse_entered.connect(func() -> void: v.modulate = Color(1.14, 1.14, 1.14))
 	b.mouse_exited.connect(func() -> void: v.modulate = Color.WHITE)
 	v.add_child(StageTrack.make(stage, true))
-	var state := CareerTheme.one_line(CareerTheme.muted(String(STAGE_LABELS.get(stage, stage)), 12))
+	var opens := Opening.tag(client, p)
+	var state := CareerTheme.one_line(CareerTheme.muted(opens if opens != "" else String(STAGE_LABELS.get(stage, stage)), 12))
+	if opens != "":
+		state.add_theme_color_override("font_color", CareerTheme.ICE_PASS)
+		b.tooltip_text = "%s\n%s" % [p.get("title", ""), Opening.headline(client, Opening.of(p))]
 	state.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if stage == "suspended":
 		state.add_theme_color_override("font_color", CareerTheme.AMBER_WARN)
@@ -1066,15 +1078,17 @@ func next_steps(projects: Array = _newest_projects()) -> Array:
 		var status := String(r.get("status", ""))
 		var text := ""
 		match status:
-			"planned": text = "%s %s on %s; CineBook starts selling a week before." % [r.get("title", ""), "returns to cinemas" if String(r.get("run_kind", "")) == "re_release" else "opens", String(r.get("release_at_date", ""))]
+			"planned": text = "%s %s on %s, %s; CineBook starts selling a week before." % [r.get("title", ""), "returns to cinemas" if String(r.get("run_kind", "")) == "re_release" else "opens", Opening.long_date(client, int(r.get("release_at", 0))), Opening.countdown(client, int(r.get("release_at", 0)))]
 			"booking": text = "CineBook is selling tickets for %s, opening %s." % [r.get("title", ""), String(r.get("release_at_date", ""))]
 			_: text = "%s is in cinemas: %s collected in all countries so far." % [r.get("title", ""), money_text(int(r.get("total_minor", 0)), String(r.get("total_currency", "")))]
 		if int(r.get("seats_short", 0) if r.get("seats_short") != null else 0) == 1:
 			steps.append(seats_step(r))
 		elif status == "playing":
 			steps.append({"text": text, "page": "Box Office", "button": "Box Office", "run_id": int(r.get("id", 0))})
+		elif status == "planned":
+			steps.append({"text": text, "page": "Release Calendar", "button": "Release Calendar"})
 		else:
-			steps.append({"text": text, "page": "CineBook", "button": "CineBook", "cinebook_run": int(r.get("id", 0)), "tab": CineBookPage.TABS[2 if status == "planned" else 0]})
+			steps.append({"text": text, "page": "CineBook", "button": "CineBook", "cinebook_run": int(r.get("id", 0)), "tab": CineBookPage.TABS[0]})
 	var films: Array = client.query({"kind": "license_films", "limit": 50}).get("rows", [])
 	for f in films:
 		# A film that opens on a platform has found its release.
@@ -1338,7 +1352,7 @@ func _follow_step(st: Dictionary) -> void:
 	elif _productions != null and String(st.get("view", "")) == "new_film":
 		_productions.open_new_film()
 	elif _productions != null and String(st.get("view", "")) == "release":
-		_productions.open_release_plan(selected_project_id)
+		_productions.open_release_plan(selected_project_id, int(st.get("day", 0)))
 	elif _productions != null and String(st.get("view", "")) == "dubs":
 		_productions.open_dubs(selected_project_id, String(st.get("title", "")))
 	if int(st.get("cinebook_run", 0)) > 0:
@@ -1600,13 +1614,78 @@ func _decide(decision_id: int, option_key: String) -> void:
 
 func _page_calendar(page: VBoxContainer) -> void:
 	var cur: Dictionary = _summary().get("current", {})
-	page.add_child(CareerTheme.heading("Calendar", 24))
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	page.add_child(head)
+	var title := CareerTheme.one_line(CareerTheme.heading("Calendar", 24))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var films := CareerTheme.style_button(Button.new(), "", "release_calendar")
+	films.text = "Release Calendar"
+	films.tooltip_text = "Which films open when, yours and everybody's"
+	films.custom_minimum_size = Vector2(0, 40)
+	films.pressed.connect(func() -> void: open_release_calendar())
+	head.add_child(films)
 	page.add_child(CareerTheme.muted("Today is %s. Time only moves when you advance it, and it stops for any decision that needs you - and for new mail when 'Pause on mail' is on." % cur.get("long_date", ""), 13))
+	_calendar_openings(page)
 	_table(page, {"kind": "events"}, [
 		{"key": "due_minute", "title": "When", "fmt": "datetime", "sort": "due", "width": 150, "expand": false},
 		{"key": "kind", "title": "Event", "labels": EVENT_LABELS, "width": 300, "art": "event"},
 		{"key": "detail", "title": "About", "width": 220, "blank": true},
 	], "due", true)
+
+
+# Above the list of events: the next of the player's own films to open.
+func _calendar_openings(page: VBoxContainer) -> void:
+	var coming: Array = client.query({"kind": "coming_films", "role": "mine", "limit": 3}).get("rows", [])
+	if coming.is_empty():
+		return
+	var card := CareerTheme.panel()
+	card.name = "Openings"
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page.add_child(card)
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 5)
+	card.add_child(list)
+	for f in coming:
+		var o := Opening.of(f)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		list.add_child(row)
+		row.add_child(Icons.rect("release_calendar", 20, CareerTheme.ICE_PASS))
+		var says := CareerTheme.muted("%s: %s, %s." % [f.get("title", ""), Opening.headline(client, o), Opening.countdown(client, int(o["at"]))], 15)
+		says.add_theme_color_override("font_color", CareerTheme.TEXT_PRIMARY)
+		says.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(film_link(says, f))
+
+
+func _page_release_calendar(page: VBoxContainer) -> void:
+	_release_calendar = ReleaseCalendarPage.new()
+	page.add_child(_release_calendar)
+	_release_calendar.setup(self, _calendar_market)
+	_calendar_market = 0
+
+
+func release_calendar():
+	return _release_calendar
+
+
+## Which films open when; in one country, or in all of them.
+func open_release_calendar(market_id: int = 0) -> void:
+	_calendar_market = market_id
+	show_page_named("Release Calendar")
+
+
+## The page on which a day is chosen for one of the studio's finished films; `day` is chosen already where one is given.
+func open_release_plan(project_id: int, day: int = 0) -> void:
+	_follow_step({"page": "Productions", "view": "release", "project_id": project_id, "day": day})
+
+
+## The lists of coming films in Box Office: 0 every film, 1 by Friday, 2 those without a day.
+func open_upcoming(list: int = 0) -> void:
+	show_page_named("Box Office")
+	_box_office.show_tab("Upcoming Films")
+	_box_office.upcoming().show_list(list)
 
 
 func _page_productions(page: VBoxContainer) -> void:

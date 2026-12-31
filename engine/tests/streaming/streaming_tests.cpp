@@ -1375,7 +1375,18 @@ namespace
             CHECK(!r.ok, "nor at home while it streams there");
         }
         CHECK(stage_of(c, s->small) == "release_ready", "still waiting");
+        // Its day is on the release calendar and on its own page: it opens on the platform, not in cinemas.
+        auto coming = [&]() -> pc::QueryPage { return query(*svc, "coming_films", 0, "mine"); };
+        const pc::QueryPage ahead = coming();
+        const auto online = std::find_if(ahead.rows.begin(), ahead.rows.end(), [&](const pc::QueryRow& row) { return int_of(row, "movie_id") == s->small_movie; });
+        CHECK(online != ahead.rows.end() && text_of(*online, "run_kind") == "streaming" && int_of(*online, "opens_at") == starts && int_of(*online, "grant_id") == premiere && text_of(*online, "platform_name") != "" && int_of(*online, "countries") >= 1,
+              "the calendar shows a streaming premiere");
+        CHECK(std::count_if(ahead.rows.begin(), ahead.rows.end(), [&](const pc::QueryRow& row) { return int_of(row, "movie_id") == s->big_movie; }) == 1, "a film with a cinema run is there once, whatever it has licensed");
+        const pc::QueryPage profile = query(*svc, "movie_profile", s->small_movie);
+        CHECK(profile.rows.size() == 1U && int_of(profile.rows[0], "streams_at") == starts && text_of(profile.rows[0], "streams_on") == text_of(*online, "platform_name"), "and so does its profile");
         REQUIRE(advance_to(*svc, starts + 600, why));
+        const pc::QueryPage after = coming();
+        CHECK(std::none_of(after.rows.begin(), after.rows.end(), [&](const pc::QueryRow& row) { return int_of(row, "movie_id") == s->small_movie; }), "once it streams it is no longer coming");
         CHECK(stage_of(c, s->small) == "catalogue" && grant_text(c, premiere, "state") == "streaming", "a finished release without cinemas");
         ac::StudioArgs show;
         show.movie_id = s->small_movie;

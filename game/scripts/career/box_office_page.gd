@@ -11,13 +11,14 @@ const BarStrip = preload("res://components/bar_strip.gd")
 const FilmPoster = preload("res://components/film_poster.gd")
 const Words = preload("res://scripts/career/film_words.gd")
 const CineBookPage = preload("res://scripts/career/cinebook_page.gd")
+const UpcomingLists = preload("res://scripts/career/upcoming_lists.gd")
 
 const RUN_LABELS := {"planned": "Planned", "booking": "Booking open", "playing": "In cinemas", "completed": "Completed",
 	"cancelled": "Withdrawn", "ended": "Ended"}
 const RUN_TONES := {"playing": CareerTheme.ICE_PASS, "booking": CareerTheme.ICE_PASS, "cancelled": CareerTheme.TEXT_MUTED}
 const KIND_LABELS := {"original": "New", "re_release": "Return"}
 const VERDICT_LABELS := {"blockbuster": "Blockbuster", "hit": "Hit", "average": "Average", "flop": "Flop", "disaster": "Disaster"}
-const TABS := ["Weekly Chart", "All Countries", "Your Releases", "Release Calendar", "Cinemas", "Premium Formats"]
+const TABS := ["Weekly Chart", "All Countries", "Your Releases", "Upcoming Films", "Cinemas", "Premium Formats"]
 const SHOWN_LABELS := {"original": "Original", "subtitles": "Subtitles", "dub": "Dubbed"}
 const MOST_SHARES := 7 # countries with a bar of their own
 const MANY_COUNTRIES := 6 # a film in more countries than this lists them in a table
@@ -37,7 +38,7 @@ var _runs_table = null
 var _totals_table = null
 var _run_detail: VBoxContainer
 var _selected_run: int = 0
-var _calendar_table = null
+var _upcoming = null
 var _circuits_table = null
 var _networks_table = null
 var _premium_table = null
@@ -62,6 +63,11 @@ func _build() -> void:
 	var title := CareerTheme.heading("Box Office", 24)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
+	var days := CareerTheme.style_button(Button.new(), "", "release_calendar")
+	days.text = "Release Calendar"
+	days.tooltip_text = "Which films open when in this country"
+	days.pressed.connect(func() -> void: hq.open_release_calendar(_market_id))
+	head.add_child(days)
 	var markets := OptionButton.new()
 	var idx := 0
 	for m in hq._markets:
@@ -132,21 +138,10 @@ func _build() -> void:
 	_run_detail.add_theme_constant_override("separation", 8)
 	scroll.add_child(_run_detail)
 
-	var cal := VBoxContainer.new()
-	cal.name = TABS[3]
-	_tabs.add_child(cal)
-	cal.add_child(CareerTheme.muted("Every film dated to open, yours and your rivals'. Films open on Fridays; CineBook opens bookings a week before.", 13))
-	_calendar_table = _table(cal, {"kind": "release_calendar", "market_id": _market_id}, [
-		{"key": "release_at", "title": "Opens", "fmt": "date", "sort": "release", "width": 105, "expand": false},
-		{"key": "title", "title": "Film", "width": 210, "art": "poster"},
-		{"key": "run_kind", "title": "Run", "width": 60, "labels": KIND_LABELS},
-		{"key": "genre_name", "title": "Genre", "width": 90, "spare": 1},
-		{"key": "studio_name", "title": "Studio", "width": 130},
-		{"key": "distributor_name", "title": "Distributor", "width": 130, "spare": 1},
-		{"key": "status", "title": "Status", "width": 110, "labels": RUN_LABELS, "tones": RUN_TONES},
-	], "release", true, 50)
-	_calendar_table.row_activated.connect(func(r: Dictionary) -> void: hq.show_movie(int(r.get("movie_id", 0))))
-	cal.add_child(CareerTheme.muted("Double-click a film for its profile.", 12))
+	_upcoming = UpcomingLists.new()
+	_upcoming.name = TABS[3]
+	_tabs.add_child(_upcoming)
+	_upcoming.setup(hq, _market_id)
 
 	var cinemas := VBoxContainer.new()
 	cinemas.name = TABS[4]
@@ -243,15 +238,20 @@ func _build_totals() -> void:
 func refresh() -> void:
 	for t in _tables:
 		t.refresh()
+	_upcoming.refresh()
 	_render_run()
 
 
 func tables() -> Array:
-	return _tables + _detail_tables
+	return _tables + _upcoming.tables() + _detail_tables
 
 
 func show_tab(tab_name: String) -> void:
 	_tabs.current_tab = maxi(0, TABS.find(tab_name))
+
+
+func upcoming():
+	return _upcoming
 
 
 func select_run(run_id: int) -> void:
@@ -261,7 +261,7 @@ func select_run(run_id: int) -> void:
 	_render_run()
 
 
-# Shows the chart, calendar and cinemas for one market, keeping the selector in step.
+# Shows the chart, the coming films and cinemas for one market, keeping the selector in step.
 func select_market(market_id: int) -> void:
 	for i in _market_opt.item_count:
 		if int(_market_opt.get_item_metadata(i)) == market_id:
@@ -277,7 +277,7 @@ func market_id() -> int:
 
 func _apply_market() -> void:
 	_chart_table.set_filter("market_id", _market_id)
-	_calendar_table.set_filter("market_id", _market_id)
+	_upcoming.set_market(_market_id)
 	_circuits_table.set_filter("market_id", _market_id)
 	_networks_table.set_filter("market_id", _market_id)
 	_premium_table.set_filter("market_id", _market_id)

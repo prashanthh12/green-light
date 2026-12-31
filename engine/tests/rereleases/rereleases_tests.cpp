@@ -1435,6 +1435,12 @@ namespace
         }
         CHECK(query(*svc, "edition_jobs").rows.size() == 1U && query(*svc, "movie_versions", s->old).rows.size() == 1U, "editions");
         CHECK(text_of(query(*svc, "release_calendar", 0, "", home).rows.at(0), "run_kind") != "<missing>", "the calendar tells returns apart");
+        // The release calendar and the film's own page speak of a return, not of an opening.
+        const pc::QueryPage coming = query(*svc, "coming_films", 0, "mine");
+        CHECK(coming.rows.size() == 1U && text_of(coming.rows[0], "run_kind") == "re_release" && int_of(coming.rows[0], "opens_at") == at && int_of(coming.rows[0], "movie_id") == s->old, "our film returns");
+        const pc::QueryPage profile = query(*svc, "movie_profile", s->old);
+        CHECK(profile.rows.size() == 1U && text_of(profile.rows[0], "opens_kind") == "re_release" && int_of(profile.rows[0], "opens_at") == at, "its profile says the same day");
+        CHECK(query(*svc, "movie_markets", s->old, "coming").rows.size() == 1U && query(*svc, "movie_markets", s->old, "shown").rows.empty() && query(*svc, "movie_markets", s->old).rows.size() == 1U, "and where it returns");
         const pc::QueryPage records = query(*svc, "all_time", 0, "", home);
         CHECK(records.rows.size() >= 20U, "records of the market");
         for (std::size_t i = 1; i < records.rows.size(); ++i) CHECK(int_of(records.rows[i], "lifetime_admissions") <= int_of(records.rows[i - 1], "lifetime_admissions"), "best first");

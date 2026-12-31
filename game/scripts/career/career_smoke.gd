@@ -29,6 +29,7 @@ const AuditionResult = preload("res://components/audition_result.gd")
 const FilmWords = preload("res://scripts/career/film_words.gd")
 const PortraitArt = preload("res://components/portrait_art.gd")
 const ScoreRing = preload("res://components/score_ring.gd")
+const OpeningDay = preload("res://scripts/career/opening_day.gd")
 const SMOKE_DIR := "user://careers_smoke"
 const SAVES_DIR := "user://careers_smoke_saves"
 const EXPORT_PATH := "user://careers_smoke_exports/smoke.glcareer"
@@ -705,7 +706,7 @@ func _run_t4(uuid: String) -> void:
 		for row in chart.get("rows", []):
 			if int(row.get("run_id", 0)) == run_id:
 				chart_found = true
-	for kind in ["releases", "release_markets", "box_office_daily", "cinebook", "settlements", "programme", "release_calendar"]:
+	for kind in ["releases", "release_markets", "box_office_daily", "cinebook", "settlements", "programme", "release_calendar", "coming_films", "coming_fridays"]:
 		var leak := _leaks(client.query({"kind": kind, "limit": 200}))
 		if leak != "":
 			leaks = leak
@@ -986,6 +987,321 @@ func _release_plan_shows(hq, project: int) -> void:
 		entry["check"].button_pressed = before
 	_check("GD-T7-061", "the release page counts the films of every Friday, lights each country as its distributor answers, and opens or leaves a country at a press on the map", faults.is_empty() and plan.date.item_count >= 24,
 		"%d Fridays; %s" % [plan.date.item_count, "; ".join(faults)])
+
+
+# The day a film opens, on every page that speaks of it (T7.18): not known yet, chosen with the button, and withdrawn.
+func _opening_day_shows(hq, project: int, assignments: Array, day: int) -> void:
+	var faults: PackedStringArray = []
+	var film := _project_row(project)
+	var movie := int(film.get("movie_id", 0))
+	var title := String(film.get("title", ""))
+	var prof = hq.profile()
+	hq.show_page_named("Release Calendar")
+	await _frames(3)
+	var page = hq.release_calendar()
+	var own: Node = page.find_child("Own%d" % project, true, false)
+	if own == null or not _says(own, "No day yet") or not _has_button(own, "Plan Release"):
+		faults.append("the calendar shows a finished film without a day")
+	await _shot("180_calendar_no_day")
+	if own != null and (not _press(own, "Plan Release") or hq.current_page_name() != "Productions" or hq._productions.release_page() == null or int(hq._productions.release_page().project_id) != project):
+		faults.append("the calendar does not lead to the release plan")
+	hq._productions.close_view()
+	await _frames(2)
+	if not _says(hq._productions._detail, "No day yet") or not _has_button(hq._productions._detail, "Plan Release"):
+		faults.append("Productions says nothing about the missing day")
+	hq.show_movie(movie)
+	await _frames(3)
+	if not _says(prof, "has no day in cinemas yet") or not _press(prof, "Plan Release") or prof.visible or hq._productions.release_page() == null:
+		faults.append("the profile does not lead to the release plan")
+	prof.hide()
+	await _frames(3)
+	_check("GD-T7-075", "a finished film without a day says so in the release calendar, on its production page and in its profile, and each leads to the release plan", faults.is_empty(), "; ".join(faults))
+
+	# Planned with the button, for the first day on offer and the countries it begins with.
+	faults.clear()
+	var plan = hq._productions.release_page()
+	if plan == null:
+		hq.open_release_plan(project)
+		await _frames(3)
+		plan = hq._productions.release_page()
+	var first_day: int = plan.opening_day()
+	if not _press(plan, "Plan Release") or not await _until(func() -> bool: return _project_row(project).get("opens_at") != null and not client.is_busy()):
+		faults.append("the button plans nothing")
+	await _frames(4)
+	var said: String = OpeningDay.long_date(client, first_day)
+	var tag: String = "Opens %s" % OpeningDay.short_date(client, first_day)
+	if not String(app._toast.text).begins_with("%s opens on %s, in " % [title, said]):
+		faults.append("the notice: %s" % app._toast.text)
+	if hq._productions.release_page() != null or not _says(hq._productions._detail, "Opens in cinemas on %s" % said) or _has_button(hq._productions._detail, "Plan Release"):
+		faults.append("the production page after planning")
+	if not Array(_all_text(hq._productions._projects)).any(func(t: String) -> bool: return t == tag):
+		faults.append("the list of productions does not say %s" % tag)
+	await _shot("181_production_with_day")
+	if not _press(hq._productions._detail, "Release Calendar") or hq.current_page_name() != "Release Calendar":
+		faults.append("Productions does not lead to the calendar")
+	hq.show_page_named("Home")
+	await _frames(3)
+	if not _says(hq, tag) or not _says(hq, "%s opens on %s, %s" % [title, said, OpeningDay.countdown(client, first_day)]):
+		faults.append("Home does not say %s" % tag)
+	hq.show_page_named("Calendar")
+	await _frames(3)
+	if not _says(hq, "%s: Opens in cinemas on %s" % [title, said]) or not _press(hq, "Release Calendar") or hq.current_page_name() != "Release Calendar":
+		faults.append("the calendar of events")
+	hq.open_my_studio("Overview")
+	await _frames(3)
+	var maker: Node = hq.my_studio().find_child("Making", true, false)
+	if maker == null or not Array(_all_text(maker)).has(tag) and not maker.find_children("*", "Button", true, false).any(func(b: Button) -> bool: return b.get("note") == tag):
+		faults.append("My Studio does not say %s" % tag)
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.show_movie(movie)
+		await _frames(4)
+		var spots: Array = prof.find_children("*", "VBoxContainer", true, false).filter(func(t: Node) -> bool: return t is PagedTable and String(t.base_request.get("kind", "")) == "movie_markets")
+		if not _says(prof, "Opens in cinemas on %s" % said) or not _says(prof, "Where it opens") or spots.size() != 1 or spots[0].rows().size() != int(_project_row(project).get("opens_countries", 0)):
+			faults.append("the profile at %d%%" % int(scale * 100.0))
+		if not _cut_values(prof).is_empty() or (not spots.is_empty() and _scrolls_sideways(spots[0]) > 0):
+			faults.append("the profile at %d%% cuts %s" % [int(scale * 100.0), str(_cut_values(prof))])
+		await _shot("182_profile_with_day_%d" % int(scale * 100.0))
+		if scale == 1.0 and (not _press(prof, "Release Calendar") or prof.visible or hq.current_page_name() != "Release Calendar"):
+			faults.append("the profile does not lead to the calendar")
+		prof.hide()
+	_check("GD-T7-076", "once a release is planned its day stands in the notice, on the production page and its list, on Home, in the calendar, in My Studio and in the film's profile with its countries", faults.is_empty(), "; ".join(faults))
+
+	# Withdrawn, and planned for many countries: the calendar follows.
+	faults.clear()
+	await _wait(client.studio_command("cancel_release", {"project_id": project}, _cb))
+	await _frames(3)
+	page = hq.release_calendar()
+	own = page.find_child("Own%d" % project, true, false)
+	if own == null or not _says(own, "No day yet") or page.openings().any(func(f: Dictionary) -> bool: return int(f["movie_id"]) == movie):
+		faults.append("a withdrawn release is still in the calendar")
+	await _wait(client.studio_command("plan_release", {"project_id": project, "release_at": day, "assignments": assignments}, _cb))
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		await _frames(2)
+		hq.open_release_calendar()
+		await _frames(4)
+		page = hq.release_calendar()
+		faults.append_array(_calendar_faults(hq, page, project, movie, day, "%d%%" % int(scale * 100.0)))
+		await _shot("183_release_calendar_%d" % int(scale * 100.0))
+		var scroll: ScrollContainer = page._scroll
+		var n := 2
+		while _takes_pictures() and scroll.scroll_vertical + int(scroll.size.y) < int(page._body.size.y) and n < 7:
+			scroll.scroll_vertical += int(scroll.size.y) - 60
+			await _frames(2)
+			await _shot("183_release_calendar_%d_%d" % [int(scale * 100.0), n])
+			n += 1
+	# The filters: whose films, and one country.
+	page._whose_opt.item_selected.emit(1)
+	if page._body.find_children("Day*", "HBoxContainer", true, false).size() != 1 or page.find_child("WithoutADay", true, false) != null:
+		faults.append("your films alone")
+	page._whose_opt.item_selected.emit(2)
+	if page.openings().any(func(f: Dictionary) -> bool: return int(f["is_mine"]) == 1) or page.find_child("YourFilms", true, false) != null:
+		faults.append("the films of others alone")
+	page._whose_opt.item_selected.emit(0)
+	var chosen: Array = assignments.map(func(x: Dictionary) -> int: return int(x["market_id"]))
+	for i in range(1, page._market_opt.item_count):
+		page._market_opt.item_selected.emit(i)
+		if page.openings().any(func(f: Dictionary) -> bool: return int(f["movie_id"]) == movie) != chosen.has(int(hq._market_items()[i][1])):
+			faults.append("the calendar of %s" % page._market_opt.get_item_text(i))
+	hq.show_page_named("Box Office")
+	await _frames(2)
+	hq.box_office().select_market(int(chosen[-1]))
+	if not _press(hq.box_office(), "Release Calendar") or hq.current_page_name() != "Release Calendar" or hq.release_calendar().market != int(chosen[-1]):
+		faults.append("Box Office does not lead to the calendar of its country")
+	hq.open_release_calendar()
+	await _frames(3)
+	page = hq.release_calendar()
+	# A poster opens the profile; the film of a studio that has none yet opens the studio.
+	var posters: Array = page.find_child("Day%d" % (day / 1440), true, false).find_children("Film*", "Button", true, false)
+	posters[0].pressed.emit()
+	await _frames(3)
+	if not prof.visible or int(prof.current.get("id", 0)) != movie:
+		faults.append("a poster opens %s" % str(prof.current))
+	prof.hide()
+	var none: Node = page.find_child("WithoutADay", true, false)
+	if none != null:
+		none.get_child(0).pressed.emit()
+		await _frames(3)
+		if not prof.visible or not String(prof.current.get("kind", "")) in ["movie", "company"]:
+			faults.append("a film without a day opens %s" % str(prof.current))
+		prof.hide()
+	_check("GD-T7-077", "the release calendar shows every coming film under its day, yours first and framed, follows its filters and every change, and leads on; it fits at 100% and 130%", faults.is_empty(), "; ".join(faults.slice(0, 10)))
+	await _upcoming_lists_show(hq, project, title, day, chosen)
+
+
+# The schedule of the cinemas as lists, and from a quiet Friday straight to the release plan.
+func _upcoming_lists_show(hq, project: int, title: String, day: int, countries: Array) -> void:
+	var faults: PackedStringArray = []
+	hq.show_page_named("CineBook")
+	await _frames(2)
+	if not _press(hq, "Upcoming Films") or hq.current_page_name() != "Box Office" or hq.box_office().upcoming() == null or not hq.box_office().upcoming().is_visible_in_tree():
+		faults.append("CineBook does not lead to the lists")
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_upcoming()
+		await _frames(3)
+		for i in 3:
+			var at := "list %d at %d%%" % [i, int(scale * 100.0)]
+			if not _press(hq.box_office().upcoming(), hq.box_office().upcoming().LISTS[i]):
+				faults.append("%s cannot be chosen" % at)
+			await _frames(4)
+			if hq.box_office().upcoming()._buttons.map(func(b: Button) -> bool: return b.button_pressed) != [i == 0, i == 1, i == 2]:
+				faults.append("%s: the wrong button is lit" % at)
+			var t = hq.box_office().upcoming().tables()[i]
+			if not t.is_visible_in_tree() or t._error.visible or t.rows().is_empty() or _scrolls_sideways(t) > 0 or not _cut_values(hq.box_office().upcoming()).is_empty() or not hq.layout_fits() or not _inside(hq.box_office()):
+				faults.append("%s: %d rows, %s, %s" % [at, t.rows().size(), t._error.text, ", ".join(_cut_values(hq.box_office().upcoming()))])
+			await _shot("186_upcoming_%s_%d" % [["films", "fridays", "undated"][i], int(scale * 100.0)])
+	var lists = hq.box_office().upcoming()
+	var films: Array = client.query({"kind": "coming_films", "limit": 500}).get("rows", [])
+	if lists.tables()[0].total() != films.size() or not Array(_all_text(lists.tables()[0])).has("Your studio"):
+		faults.append("%d films of %d" % [lists.tables()[0].total(), films.size()])
+	if lists.tables()[1].rows().size() != 52:
+		faults.append("%d Fridays" % lists.tables()[1].rows().size())
+	if lists.tables()[2].total() != int(client.query({"kind": "industry_projects", "role": "undated", "limit": 1}).get("total", -1)):
+		faults.append("films without a day")
+	# One country, as chosen at the top of Box Office.
+	hq.box_office().select_market(int(countries[0]))
+	lists._where.item_selected.emit(1)
+	await _frames(2)
+	if lists.tables()[0].total() != int(client.query({"kind": "coming_films", "market_id": int(countries[0]), "limit": 1}).get("total", -1)):
+		faults.append("the films of one country")
+	lists._where.select(0)
+	lists._where.item_selected.emit(0)
+	lists._film_filters[0].item_selected.emit(1)
+	if lists.tables()[0].rows().size() != 1 or int(lists.tables()[0].rows()[0].get("is_mine", 0)) != 1:
+		faults.append("your films alone")
+	lists._film_filters[0].item_selected.emit(0)
+	lists._film_filters[1].text_changed.emit(title.left(5))
+	if lists.tables()[0].rows().size() != films.filter(func(f: Dictionary) -> bool: return String(f["title"]).to_lower().contains(title.left(5).to_lower())).size():
+		faults.append("the search")
+	lists._film_filters[1].text_changed.emit("")
+	# The day of your film names it first.
+	lists.show_list(1)
+	for r in lists.tables()[1].rows():
+		if int(r["opens_at"]) == day:
+			lists.tables()[1].row_selected.emit(r)
+			if int(r["my_films"]) != 1 or not _says(lists._day_box, OpeningDay.long_date(client, day)) or not _says(lists._day_box, title) or not _says(lists._day_box, "your film") or _has_button(lists._day_box, "Plan "):
+				faults.append("the Friday of your film: %s" % str(r))
+	await _shot("187_upcoming_your_friday")
+	# Without a day it can be planned for a Friday from here; the plan opens with that day.
+	await _wait(client.studio_command("cancel_release", {"project_id": project}, _cb))
+	await _frames(3)
+	lists = hq.box_office().upcoming()
+	lists.show_list(1)
+	var weeks: Array = lists.tables()[1].rows()
+	lists.tables()[1].row_selected.emit(weeks[0])
+	if _has_button(lists._day_box, "Plan ") or not _says(lists._day_box, "Too soon"):
+		faults.append("the next Friday is too soon")
+	var quiet: Dictionary = {}
+	for r in weeks.slice(4):
+		if quiet.is_empty() and int(r["films"]) == 0:
+			quiet = r
+	lists.tables()[1].row_selected.emit(quiet)
+	await _frames(2)
+	if not _says(lists._day_box, "Nobody has taken this Friday yet"):
+		faults.append("a free Friday")
+	await _shot("188_upcoming_free_friday")
+	if not _press(lists._day_box, "Plan %s for This Friday" % title) or hq._productions.release_page() == null or hq._productions.release_page().opening_day() != int(quiet.get("opens_at", 0)):
+		faults.append("the release plan does not open with the Friday")
+	hq._productions.close_view()
+	_check("GD-T7-080", "Box Office lists every coming film, every Friday of the year ahead and the films without a day, for all countries or one; a finished film is planned for a Friday from there; CineBook leads to it; it fits at 100% and 130%",
+		faults.is_empty(), "; ".join(faults.slice(0, 10)))
+
+
+# A film that is still being made stands in the release calendar with the day it should be finished.
+func _making_is_dated(hq, project: int) -> void:
+	var faults: PackedStringArray = []
+	var film := _project_row(project)
+	var ready := int(film.get("finishes_at", 0)) if film.get("finishes_at") != null else 0
+	for scale in [1.3, 1.0]:
+		UiSettings.apply_scale(get_tree(), scale)
+		hq.open_release_calendar()
+		await _frames(4)
+		var page = hq.release_calendar()
+		if not hq.layout_fits() or not _inside(page) or not _cut_values(page).is_empty():
+			faults.append("at %d%%: %s" % [int(scale * 100.0), ", ".join(_cut_values(page))])
+		var flow: Node = page.find_child("InTheMaking", true, false)
+		var card: Node = flow.get_node_or_null("Own%d" % project) if flow != null else null
+		if card == null or card.note != OpeningDay.short_date(client, ready) or page.find_child("YourFilms", true, false) != null:
+			faults.append("at %d%%: %s" % [int(scale * 100.0), card.note if card != null else "no card"])
+		elif scale == 1.0:
+			await _shot("185_calendar_in_the_making")
+			card.pressed.emit()
+			await _frames(3)
+			if hq.current_page_name() != "Productions" or hq.selected_project_id != project:
+				faults.append("the card does not open the film")
+	_check("GD-T7-079", "a film in the making stands in the release calendar with the day it should be finished", ready > int(client.summary().get("current_minute", 0)) and faults.is_empty(), "; ".join(faults))
+
+
+# The page against the engine's own list: every film under its day, soonest first, nothing twice, nothing cut.
+func _calendar_faults(hq, page, project: int, movie: int, day: int, at: String) -> PackedStringArray:
+	var out: PackedStringArray = []
+	var listed: Array = client.query({"kind": "coming_films", "limit": 500}).get("rows", [])
+	var under := {}
+	var last := 0
+	for row in page._body.find_children("Day*", "HBoxContainer", true, false):
+		var d := int(String(row.name).substr(3))
+		if d <= last:
+			out.append("%s: the days are not in order" % at)
+		last = d
+		for c in row.get_node("Films").get_children():
+			under["%s %d" % [c.name, d]] = true
+	for f in listed:
+		if not under.has("Film%d %d" % [int(f["movie_id"]), int(f["opens_at"]) / 1440]):
+			out.append("%s: %s is not under its day" % [at, f["title"]])
+	if under.size() != listed.size():
+		out.append("%s: %d films, the engine knows %d" % [at, under.size(), listed.size()])
+	var mine: Node = page.find_child("Day%d" % (day / 1440), true, false)
+	if mine == null or mine.get_node("Films").get_child(0).name != "Film%d" % movie:
+		out.append("%s: your film is not the first of its day" % at)
+	elif mine.get_node("Films").get_child(0).get_node_or_null("Frame") == null or not _says(mine, OpeningDay.countdown(client, day)):
+		out.append("%s: the day does not say how long it is until then" % at)
+	var own: Node = page.find_child("Own%d" % project, true, false)
+	if own == null or not _says(own, "Opens in cinemas on %s" % OpeningDay.long_date(client, day)) or not _says(own, "%s, %s." % [_first_big(OpeningDay.countdown(client, day)), OpeningDay.in_countries(int(_project_row(project).get("opens_countries", 0)))]):
+		out.append("%s: your film's card" % at)
+	for p in page.without_a_day():
+		if not p.get("opens_at") == null or listed.any(func(f: Dictionary) -> bool: return int(f["project_id"]) == int(p["id"])):
+			out.append("%s: %s has a day" % [at, p["title"]])
+	if not hq.layout_fits() or not _inside(page) or page._body.get_combined_minimum_size().x > page._scroll.size.x + 0.5:
+		out.append("%s: needs %d of %d: %s" % [at, int(page._body.get_combined_minimum_size().x), int(page._scroll.size.x), _widest(page._body)])
+	for v in _cut_values(page):
+		out.append("%s: %s" % [at, v])
+	return out
+
+
+func _first_big(text: String) -> String:
+	return text.left(1).to_upper() + text.substr(1)
+
+
+# A film that comes back says "returns", on its own page and in the calendar.
+func _return_is_dated(hq, old: Dictionary, run: Dictionary) -> void:
+	var faults: PackedStringArray = []
+	var project := int(old.get("project_id", 0))
+	var day := int(run.get("release_at", 0))
+	var says := "Returns to cinemas on %s" % OpeningDay.long_date(client, day)
+	hq.open_project(project)
+	await _frames(3)
+	if not _says(hq._productions._detail, says):
+		faults.append("the production page")
+	hq.show_movie(int(run.get("movie_id", 0)))
+	await _frames(3)
+	var places: Array = hq.profile().find_children("*", "VBoxContainer", true, false).filter(func(t: Node) -> bool: return t is PagedTable and String(t.base_request.get("kind", "")) == "movie_markets")
+	if not _says(hq.profile(), says) or not _says(hq.profile(), "Where it returns") or places.size() != 2 or places[0].rows().size() != int(client.query({"kind": "coming_films", "role": "mine", "limit": 5}).get("rows", [{}])[0].get("countries", 0)) \
+			or places[1].rows().any(func(x: Dictionary) -> bool: return int(x["run_id"]) == int(run.get("run_id", 0))) or places[1].rows().is_empty():
+		faults.append("the profile, %s" % str(places.map(func(t) -> int: return t.rows().size())))
+	await _shot("184_profile_returns")
+	hq.profile().hide()
+	hq.open_release_calendar()
+	await _frames(3)
+	var own: Node = hq.release_calendar().find_child("Own%d" % project, true, false)
+	if own == null or not _says(own, says) or hq.release_calendar().find_child("Day%d" % (day / 1440), true, false) == null:
+		faults.append("the release calendar")
+	# The same words for a film that opens on a platform.
+	var online: Dictionary = OpeningDay.of({"opens_at": null, "streams_at": day, "streams_on": "Lantern"})
+	if OpeningDay.headline(client, online) != "Opens on Lantern on %s" % OpeningDay.long_date(client, day) or not OpeningDay.of({"opens_at": null, "streams_at": null}).is_empty() or OpeningDay.tag(client, {}) != "":
+		faults.append("a streaming premiere: %s" % OpeningDay.headline(client, online))
+	_check("GD-T7-078", "a film that returns to cinemas has its day in its profile, on its production page and in the release calendar, and it says that it returns", day > 0 and faults.is_empty(), "; ".join(faults))
 
 
 # Hardly any two people look alike; a face is the same everywhere, and it greys with the years.
@@ -2985,6 +3301,7 @@ func _run_catalogue(hq) -> void:
 	_check("GD-T6-039", "a return is planned in the dialog; exactly the cost it names is set aside, and the film can be advertised again",
 		willing and cost > 0 and kept == cost and said.find(hq._home_money(cost)) >= 0 and String(run.get("status", "")) == "planned" and String(run.get("edition", "")) == "directors_cut" and ads,
 		"willing=%s cost=%d kept=%d said=%s run=%s ads=%s" % [str(willing), cost, kept, said, str(run), str(ads)])
+	await _return_is_dated(hq, old, run)
 
 	var opens := int(run.get("release_at", 0))
 	for _i in 70:
@@ -3081,7 +3398,7 @@ func _run_catalogue(hq) -> void:
 			d.hide()
 		hq.show_page_named("Box Office")
 		await _frames(3)
-		for tab in ["Weekly Chart", "All Countries", "Your Releases", "Release Calendar", "Cinemas", "Premium Formats"]:
+		for tab in ["Weekly Chart", "All Countries", "Your Releases", "Upcoming Films", "Cinemas", "Premium Formats"]:
 			hq.box_office().show_tab(tab)
 			await _frames(3)
 			for v in _cut_values(hq.box_office()):
@@ -3791,6 +4108,7 @@ func _run_countries() -> void:
 		counts.append(prod.release_page().count.text)
 		if scale > 1.0:
 			prod.close_view()
+	await _opening_day_shows(hq, project, chosen, int(hq._productions.release_page().date.get_item_metadata(1)) if hq._productions.release_page() != null else 0)
 	await _release_plan_shows(hq, project)
 	var plan = hq._productions
 	var release_at := int(plan.release_page().date.get_item_metadata(plan.release_page().date.selected))
@@ -3798,8 +4116,7 @@ func _run_countries() -> void:
 	var planned := chosen.size()
 	plan.close_view()
 	r = await _wait(client.studio_command("plan_release", {"project_id": project, "release_at": release_at, "assignments": chosen}, _cb))
-	var runs: Array = client.query({"kind": "releases", "role": "mine", "entity_id": project, "limit": 1}).get("rows", [])
-	var run_id := int(runs[0].get("id", 0)) if not runs.is_empty() else 0
+	var run_id := int(_project_row(project).get("opens_run_id", 0)) if bool(r.get("ok", false)) else 0 # the withdrawn ones are still in the list of releases
 	_check("GD-T6-059", "the release planner lists nineteen countries, home first, and chooses all that take the film or home alone with one press",
 		String(made["stage"]) == "release_ready" and first == "China" and counts == PackedStringArray(["Opens in 1 of 19 markets.", "Opens in %d of 19 markets." % maxi(1, planned), "Opens in 1 of 19 markets."])
 		and planned >= 1 and fits and bool(r.get("ok", false)) and run_id > 0,
@@ -4787,6 +5104,7 @@ func _run_dubs() -> void:
 			break
 	if not early or String(_project_row(project).get("stage", "")) != "postproduction":
 		faults.append("before the edit: said=%s, stage %s" % [early, _project_row(project).get("stage", "")])
+	await _making_is_dated(hq, project)
 
 	# ---- While the film is edited
 	var native = client.native
@@ -5442,7 +5760,7 @@ func _run_profiles(hq, franchise: int) -> void:
 	var lists := 0
 	var stops: Array = hq.PAGES.map(func(p: String) -> Array: return [p, ""])
 	for x in [["Box Office", "_box_office"], ["CineBook", "_cinebook"], ["Back Catalogue", "_catalogue"], ["Streaming", "_streaming"], ["Other Rights", "_rights"], ["News", "_news"], ["Franchises", "_franchises"]]:
-		var tabs: Array = {"Box Office": ["All Countries", "Your Releases", "Release Calendar", "Premium Formats"], "CineBook": ["Clashes", "Records"], "Back Catalogue": ["Proposals", "Back in Cinemas", "All-Time Records"],
+		var tabs: Array = {"Box Office": ["All Countries", "Your Releases", "Upcoming Films", "Premium Formats"], "CineBook": ["Clashes", "Records"], "Back Catalogue": ["Proposals", "Back in Cinemas", "All-Time Records"],
 			"Streaming": ["Weekly Chart", "Who Streams What"], "Other Rights": ["On Television", "Who Holds What"], "News": ["What People Say", "Records"], "Franchises": ["Industry"]}[x[0]]
 		for t in tabs:
 			stops.append([x[0], t, x[1]])

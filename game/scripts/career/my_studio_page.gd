@@ -22,6 +22,7 @@ const MoneyChart = preload("res://components/money_chart.gd")
 const ShareBars = preload("res://components/share_bars.gd")
 const CountryTakings = preload("res://scripts/career/country_takings.gd")
 const Words = preload("res://scripts/career/film_words.gd")
+const Opening = preload("res://scripts/career/opening_day.gd")
 const OwnedPage = preload("res://scripts/career/owned_businesses_page.gd")
 
 const TABS := ["Overview", "Films", "Rank", "Achievements", "Box Office", "Rights"]
@@ -326,7 +327,7 @@ func _overview(box: VBoxContainer) -> void:
 		var flow := _flow(box, "Making")
 		for p in making.slice(0, 8):
 			var id := int(p.get("id", 0))
-			var card := PosterCard.make(id, String(p.get("title", "")), p.get("genre"), String(hq.STAGE_LABELS.get(String(p.get("stage", "")), "")), 108.0, true)
+			var card := PosterCard.make(id, String(p.get("title", "")), p.get("genre"), Opening.tag(client, p) if Opening.tag(client, p) != "" else String(hq.STAGE_LABELS.get(String(p.get("stage", "")), "")), 108.0, true)
 			card.tooltip_text = "Open %s in Productions" % p.get("title", "")
 			card.pressed.connect(func() -> void: hq.open_project(id))
 			flow.add_child(card)
